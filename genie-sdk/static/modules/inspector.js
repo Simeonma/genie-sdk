@@ -171,10 +171,12 @@ export function PARAM_SCHEMA(names, params, setValue, removeParam,
         ? _parseParamInput(t).err || null : null),
       onSet: (t) => { ghost.value = t; maybeCreate(); } },
   ] });
-  /* 无节标题、无页顶说明（2026-11-29 站长拍）：表题就是 Parameters。 */
-  return { sections: [{ type: "section", key: "params", title: "",
-    open: true, headless: true, items: [
-      { type: "table", caption: "Parameters",
+  /* 节头恢复（2026-11-29 站长拍，与其他 setting 页对称）；表题留空——
+   * 节头已经叫 Parameters，同一句话不写第二遍（表题只在"与节头不同名"
+   * 时出现）。页顶说明继续删除。 */
+  return { sections: [{ type: "section", key: "params", title: "Parameters",
+    open: true, items: [
+      { type: "table", caption: "",
         cols: [{ label: "name" }, { label: "value" }],
         rows,
         deleteRow: { title: "删除参数（引用它的表达式需要另行处理）",
