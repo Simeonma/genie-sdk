@@ -365,6 +365,7 @@ export const KIT = {
         inp.className = "mtx-in mtx-in-str";
         if (c.path) inp.dataset.path = c.path;
         inp.value = c.value == null ? "" : String(c.value);
+        if (c.placeholder) inp.placeholder = c.placeholder;
         if (c.aria) inp.setAttribute("aria-label", c.aria);
         if (c.hint) inp.title = c.hint;
         if (c.onSet) {

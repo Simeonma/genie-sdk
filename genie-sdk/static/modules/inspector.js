@@ -106,23 +106,46 @@ export function renderParamsPane() {
   const removeParam = (k) => exec(
     "genie.remove(" + JSON.stringify("parameter." + k) + ")",
     { echo: true }).catch(() => {});
-  const addParam = () => {
-    const taken = new Set(names);
-    let n = 1, name = "param_" + n;
-    while (taken.has(name)) { n += 1; name = "param_" + n; }
-    exec("genie.add_parameter(" + JSON.stringify(name) + ")",
-      { echo: true }).catch(() => {});
+  /* 幽灵行提交：名字可省（自动 param_N）；值必须能解析（解析失败不建，
+   * 避免造出 None 值参数——wire 的 parameters 只收 float/int/str）。 */
+  const createParam = (name, val) => {
+    const nm = String(name || "").trim();
+    if (nm) {
+      if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(nm)) return;
+      if (names.includes(nm)) return;
+    }
+    const finalName = nm || (() => {
+      let n = 1, cand = "param_" + n;
+      while (names.includes(cand)) { n += 1; cand = "param_" + n; }
+      return cand;
+    })();
+    exec("genie.add_parameter(" + JSON.stringify(finalName) + ")\n"
+      + "genie.set_named(" + JSON.stringify("parameter." + finalName)
+      + ", value=" + py(val) + ")", { echo: true }).catch(() => {});
   };
   FormPanel.renderPage(PARAM_SCHEMA(names, params, setValue,
-    removeParam, addParam), body);
+    removeParam, createParam), body);
 }
 
-/* 参数卡（2026-11-29 站长拍）：一张表（Name 只读 / Value 可编 / 行尾 ✕），
- * 页内 Add。不显示 SI 列——单位直接写在值里（0.5[um]），与脚本同源。
- * Name 不改名——改名会断所有引用它的表达式与 sweep 轴（要换名 = 删 + 建）。
- * Value 三类：纯数 / 带单位 / 表达式（表达式原样存，求值归服务端）。 */
+/* 参数卡（2026-11-29 站长拍）：一张表（Name 只读 / Value 可编 / 行尾 ✕）；
+ * 表底**常驻一行空行**——name 可填（空 = 自动 param_N）、value 填完
+ * （失焦/回车）就建参数，表格重画后空行自动回到末尾。不显示 SI 列：
+ * 单位直接写在值里（0.5[um]）。Name 不改名——改名断引用（删 + 建）。 */
 export function PARAM_SCHEMA(names, params, setValue, removeParam,
-                             addParam) {
+                             createParam) {
+  const ghost = { name: "", value: "" };
+  const maybeCreate = () => {
+    const t = String(ghost.value || "").trim();
+    if (!t) return;
+    const p = _parseParamInput(t);
+    if (p.err) return;
+    const nm = ghost.name;
+    /* 立刻清本地（不等重画）：焦点在输入框时快照不重建面板，闭包不重置
+     * 会让下一次"填值"复用上一次的名字（实测 ~ parameter.L2 已存在）。 */
+    ghost.name = "";
+    ghost.value = "";
+    createParam(nm, p.val);
+  };
   const rows = names.map((k) => ({ cells: [
     { kind: "str", path: "param." + k + ".name", value: k },
     { kind: "str", path: "param." + k + ".value",
@@ -138,17 +161,26 @@ export function PARAM_SCHEMA(names, params, setValue, removeParam,
       aria: "删除参数 " + k,
       onClick: () => removeParam(k) },
   ] }));
-  const items = names.length
-    ? [{ type: "table", caption: "Values",
+  rows.push({ cells: [
+    { kind: "str", path: "param.new.name", value: "",
+      placeholder: "name（可省 → param_N）",
+      hint: "参数名：字母开头，字母/数字/_/-；留空自动编号",
+      onSet: (t) => { ghost.name = t; maybeCreate(); } },
+    { kind: "str", path: "param.new.value", value: "",
+      placeholder: "值：0.5[um] / 表达式 d/4",
+      hint: "填完这个格子就建参数（失焦或回车）",
+      validate: (t) => (String(t || "").trim()
+        ? _parseParamInput(t).err || null : null),
+      onSet: (t) => { ghost.value = t; maybeCreate(); } },
+    { kind: "text", text: "" },
+  ] });
+  return { sections: [{ type: "section", key: "params",
+    title: "Parameters", open: true, items: [
+      { type: "table", caption: "Values",
         cols: [{ label: "name" }, { label: "value" },
                { label: "", w: 44 }],
-        rows }]
-    : [{ type: "note", text: "尚无参数——点下面的 Add parameter 加一个。" }];
-  items.push({ type: "row", label: "",
-    controls: [{ kind: "button", text: "＋ Add parameter", cls: "mini",
-      onClick: () => addParam() }] });
-  return { sections: [{ type: "section", key: "params",
-    title: "Parameters", open: true, items }] };
+        rows },
+    ] }] };
 }
 
 /* 后处理配方面板（Q11）：代码正本在档，编辑即写档（set_named script），
