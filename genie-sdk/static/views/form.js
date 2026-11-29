@@ -1226,58 +1226,73 @@ export const FormPanel = {
 
   /* 材料场编辑器（L-35 拔线后 = 只读；写腿随 M4）。2026-11-25 收编：
    * 形态与值行都走 _row（表单行唯一资产），不再手搓 .frow。 */
-  /* ε/μ 编辑块（M3 2026-11-29）：基值可编；diag 材料每轴可编（空 = 回落
-   * 基值，等同删命名键）。写腿 = set_named(<addr>, eps=…)。 */
+  /* ε/μ 编辑块（2026-11-29 站长拍）：**一行 4 列**——首列 isotropic/
+   * anisotropic 下拉，后三列 x/y/z 分量。isotropic 时只有 x 可编（y/z
+   * 只显示基值）；anisotropic 时三格可编（写 eps_xx/yy/zz 命名键）。
+   * 判定 = 有任一轴向命名键即 anisotropic。写腿 = set_named(addr, …)。 */
   _matEditor(addr, mt, base, label) {
-    const frag = document.createDocumentFragment();
-    const AX = ["xx", "yy", "zz"];
-    const mode = AX.some((a) => mt[base + "_" + a] !== undefined)
-      ? "diag" : "iso";
-    const commit = (field, literal) => exec(
-      "genie.set_named(" + JSON.stringify(addr) + ", " + field + "="
-      + literal + ")", { echo: false }).catch(() => {});
-    frag.appendChild(this._row("Shape", this._el("span", "tag",
-      mode === "diag" ? "diagonal" : "isotropic")));
-    const cell = (field, value, ph, title) => {
-      const wrap = this._input(addr + "." + field, value, "num");
-      const inp = wrap.querySelector("input");
-      if (ph) inp.placeholder = ph;
-      if (title) inp.title = title;
-      inp.setAttribute("aria-label", label + " " + field);
-      this._edit(inp);
-      inp.addEventListener("change", () => {
-        const t = String(inp.value || "").trim();
-        const v = t ? this._numFromInput(inp, null) : null;
-        if (t && v == null) {
-          this._reject(inp, "not a number");
-          return;
-        }
-        this._clearFieldError(inp);
-        if (!t) {                       /* 空：diag 槽删命名键；基值不删 */
-          if (field !== base) commit(field, "None");
-          return;
-        }
-        commit(field, py(v));
-      });
-      return wrap;
+    const AX = ["x", "y", "z"];
+    const suf = ["xx", "yy", "zz"];
+    const commit = (fields) => {
+      const parts = Object.entries(fields)
+        .map(([k, v]) => k + "=" + v).join(", ");
+      exec("genie.set_named(" + JSON.stringify(addr) + ", " + parts + ")",
+        { echo: false }).catch(() => {});
     };
-    if (mode === "iso") {
-      frag.appendChild(this._row(label, cell(base, mt[base], null,
-        label + " 基值（无量纲；空 = 未设）")));
-    } else {
-      const bv = mt[base];
-      const wraps = AX.map((a) => cell(base + "_" + a, mt[base + "_" + a],
-        bv != null ? String(bv) : "",
-        "空 = 回落基值 " + (bv == null ? "（未设）" : bv)));
-      frag.appendChild(this._row(label, ...wraps));
+    const shapeKey = addr + "." + base;
+    const hasKeys = suf.some((k) => mt[base + "_" + k] !== undefined
+      && mt[base + "_" + k] !== null);
+    if (this._matShape[shapeKey] == null) {
+      this._matShape[shapeKey] = hasKeys ? "anisotropic" : "isotropic";
     }
-    return frag;
+    const aniso = this._matShape[shapeKey] === "anisotropic";
+    const shapeSel = {
+      kind: "select", path: addr + "." + base + ".shape",
+      value: aniso ? "anisotropic" : "isotropic",
+      options: ["isotropic", "anisotropic"],
+      /* 形态是编辑态（iso 只写基值；aniso 写命名键）。切 iso = 清命名键，
+       * 切 aniso = 什么都不写（命名键 None 本就回落基值）；rerender 让
+       * 可编性格即时跟着变。 */
+      rerender: true,
+      onSet: (v) => {
+        this._matShape[shapeKey] = v;
+        if (v === "isotropic") {
+          commit({ [base + "_xx"]: "None", [base + "_yy"]: "None",
+                   [base + "_zz"]: "None" });
+        }
+      } };
+    const cell = (a, i) => {
+      const key = base + "_" + suf[i];
+      const known = mt[key] != null ? mt[key] : null;
+      const value = known != null ? known : mt[base];
+      const c = {
+        kind: "num", path: addr + "." + key, value,
+        onSet: (v) => {
+          if (!aniso) {                /* iso：只有 x 能编 → 写基值 */
+            commit({ [base]: py(v) });
+            return;
+          }
+          commit({ [key]: py(v) });
+        },
+      };
+      if (!aniso && i > 0) {
+        c.disabled = true;             /* iso：y/z 只显示（基值），不可编 */
+        c.value = mt[base];
+      }
+      return c;
+    };
+    return {
+      type: "table", caption: label,
+      cols: [{ label: "shape" }].concat(AX.map((a) => ({ label: a }))),
+      rows: [{ cells: [shapeSel, cell("x", 0), cell("y", 1), cell("z", 2)] }],
+    };
   },
 
   /* 字段序号（label for/id 配对用，2026-09-02 审查修复 a11y） */
   _fldSeq: 0,
   _msecOpen: {},      // 折叠组 open 状态（key 持久，rerender 不复位）
   _poleOpen: {},      // 单 pole 折叠状态（两级折叠）
+  _matShape: {},      // 材料 ε/μ 形态 UI 态（键 addr.base；2.0.8a1）
 
   /* 卡头身份名（2026 统一语言）：四个对象族（geometry/source/monitor/materials）
    * 共用同一可编辑 name 输入，写回 cfg.<list>.<i>.name；复用 `_input` 的
@@ -1466,10 +1481,10 @@ export const FormPanel = {
       if (mt.type === "const") {
         const bE = this._msec("mat" + i + ":eps", "ε · permittivity", false);
         inner.appendChild(bE.head); inner.appendChild(bE.body);
-        bE.body.appendChild(this._matEditor(addr, mt, "eps", "ε"));
+        this._item({}, this._matEditor(addr, mt, "eps", "ε"), bE.body);
         const bM = this._msec("mat" + i + ":mu", "μ · permeability", true);
         inner.appendChild(bM.head); inner.appendChild(bM.body);
-        bM.body.appendChild(this._matEditor(addr, mt, "mu", "μ"));
+        this._item({}, this._matEditor(addr, mt, "mu", "μ"), bM.body);
       } else if (mt.type === "lorentz") {
         const poles = Array.isArray(mt.poles) ? mt.poles : [];
         const muPoles = Array.isArray(mt.mu_poles) ? mt.mu_poles : [];
@@ -1553,7 +1568,7 @@ export const FormPanel = {
           if (listNow.length) sec.head.appendChild(
             this._el("span", "sec-badge", String(listNow.length)));
           inner.appendChild(sec.head); inner.appendChild(sec.body);
-          sec.body.appendChild(this._matEditor(addr, mt, base, label));
+          this._item({}, this._matEditor(addr, mt, base, label), sec.body);
           const listEl = this._el("div", "pole-list");
           listNow.forEach((pl, j) =>
             listEl.appendChild(poleItem(listKey, listNow, pl, j)));

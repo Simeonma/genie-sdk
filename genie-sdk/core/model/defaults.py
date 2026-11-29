@@ -350,6 +350,17 @@ def effective_model(model: dict, *, with_global_source: bool = False,
             _set(g, "priority", 0)
             if g.get("type") != "polygon_z":
                 _set(g, "center", [0.0, 0.0, 0.0])
+    # 材料默认（2026-11-29 站长拍）：const 的 eps/mu、lorentz 的 eps_inf/
+    # mu_inf 都是 wire 声明默认 1——补 effective，卡片显示 1 / isotropic。
+    # 轴向命名键（eps_xx…）不补：None = 回落基值。
+    for m in out.get("materials") or []:
+        if isinstance(m, dict):
+            if m.get("type") == "const":
+                _set(m, "eps", 1.0)
+                _set(m, "mu", 1.0)
+            elif m.get("type") == "lorentz":
+                _set(m, "eps_inf", 1.0)
+                _set(m, "mu_inf", 1.0)
     if with_global_source:
         gs = out.get("global_source")
         if not isinstance(gs, dict):
