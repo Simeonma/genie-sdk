@@ -624,10 +624,29 @@ export const KIT = {
                cells: built.map((b) => b.el) };
     });
     const mtx = this._matrix({ cols: t.cols, rows, min: t.min });
-    if (!t.caption) return mtx;
-    /* 每张表有自己的题目（2026-11-25 站长拍）：与字段说明同一套字（12px 次级）。 */
+    if (!t.caption && !(t.actions && t.actions.length)) return mtx;
+    /* 每张表有自己的题目（2026-11-25 站长拍）：与字段说明同一套字（12px 次级）。
+     * actions（2026-11-29）：表题行右侧的动作钮——"Add pole" 这种加行动作
+     * 必须挂在表上（贴在表下会读成表外的第二件事）。 */
     const wrap = this._el("div", "tbl");
-    wrap.appendChild(this._el("div", "mtx-cap", t.caption));
+    const cap = this._el("div", "mtx-cap", t.caption || "");
+    if (t.actions && t.actions.length) {
+      cap.style.display = "flex";
+      cap.style.justifyContent = "space-between";
+      cap.style.alignItems = "baseline";
+      const box = this._el("span");
+      for (const a of t.actions) {
+        const b = document.createElement("button");
+        b.className = "mini";
+        b.type = "button";
+        b.textContent = a.text || "";
+        if (a.title) b.title = a.title;
+        b.addEventListener("click", (e) => { e.stopPropagation(); a.onClick(b); });
+        box.appendChild(b);
+      }
+      cap.appendChild(box);
+    }
+    wrap.appendChild(cap);
     wrap.appendChild(mtx);
     return wrap;
   },

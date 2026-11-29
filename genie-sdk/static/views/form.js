@@ -1521,7 +1521,7 @@ export const FormPanel = {
          * ——一张表装全部，不再按轴分表。添加 = 表底 ＋ 行（幽灵行不适用
          * 于下拉开头的表：下拉必须有值，空行没有"空"这个状态）。 */
         const POLE_COLS = [
-          { label: "ax", w: 56 }, { label: "kind", w: 92 },
+          { label: "axis", w: 72 }, { label: "kind", w: 92 },
           { label: "ω0", unit: "THz" }, { label: "ωp", unit: "THz" },
           { label: "Δε" }, { label: "γ", unit: "THz" },
           { label: "", w: 44 }];
@@ -1538,9 +1538,10 @@ export const FormPanel = {
             onSet: (v) => put({ [field]: v }) });
           const axSel = { kind: "select",
             path: `material.${mt.name}.${listKey}.${idx}.axis`,
-            value: pl.axis || "all", options: ["all", "x", "y", "z"],
-            aria: "方向 " + (pl.axis || "all"),
-            onSet: (v) => put({ axis: v === "all" ? null : v }) };
+            value: pl.axis || "isotropic",
+            options: ["isotropic", "x", "y", "z"],
+            aria: "方向 " + (pl.axis || "isotropic"),
+            onSet: (v) => put({ axis: v === "isotropic" ? null : v }) };
           const kindSel = { kind: "select",
             path: `material.${mt.name}.${listKey}.${idx}.kind`,
             value: pl.kind || "lorentz", options: ["lorentz", "drude"],
@@ -1568,15 +1569,11 @@ export const FormPanel = {
             ? listNow.map((pl, j) => poleRow(listKey, listNow, pl, j))
             : [{ cells: [{ kind: "text", text: "（无 pole）" }] }];
           this._item({}, { type: "table", caption: "Poles",
-            cols: POLE_COLS, rows }, sec.body);
-          const add = document.createElement("button");
-          add.className = "mini";
-          add.type = "button";
-          add.textContent = "＋ 行";
-          add.title = "加一行 pole（方向 all、1 µm 处 Lorentz 振子起手）";
-          add.addEventListener("click", () => commit(listKey,
-            py(listNow.concat([DEFAULT_POLE]))));
-          sec.body.appendChild(add);
+            cols: POLE_COLS, rows,
+            actions: [{ text: "Add pole",
+              title: "加一行 pole（方向 isotropic、1 µm 处 Lorentz 振子起手）",
+              onClick: () => commit(listKey,
+                py(listNow.concat([DEFAULT_POLE]))) }] }, sec.body);
           if (!listNow.length) sec.body.appendChild(this._el("div", "note",
             base === "eps_inf"
               ? "No ε poles yet — ＋ 行 加一个；留空 = 无色散"
