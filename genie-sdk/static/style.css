@@ -2635,6 +2635,12 @@ option:checked { background: var(--bg-tertiary); color: var(--text-primary); }
   outline: 2px solid var(--border-active); outline-offset: -1px;
 }
 #config-content .mtx-in[readonly] { color: var(--text-secondary); }
+/* 不可编格（如 iso 材料的 y/z 分量，2026-11-29）：灰字 + 弱底，与可编格
+ * 一眼可分。必须盖过上面 readonly 的深色字（ID 特异性 > 该条）。 */
+#config-content .mtx .mtx-in:disabled {
+  color: var(--text-muted);
+  background: var(--bg-tertiary);
+}
 #config-content .mtx-in:not([readonly]):hover { background: var(--bg-hover); }
 
 

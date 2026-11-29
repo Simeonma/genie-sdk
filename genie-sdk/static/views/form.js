@@ -1281,8 +1281,9 @@ export const FormPanel = {
       }
       return c;
     };
+    /* 无 caption：节标题已写 "ε · permittivity"，表题再写一遍是重复 */
     return {
-      type: "table", caption: label,
+      type: "table",
       cols: [{ label: "shape" }].concat(AX.map((a) => ({ label: a }))),
       rows: [{ cells: [shapeSel, cell("x", 0), cell("y", 1), cell("z", 2)] }],
     };
