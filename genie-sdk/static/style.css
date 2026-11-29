@@ -2647,13 +2647,19 @@ option:checked { background: var(--bg-tertiary); color: var(--text-primary); }
   display: flex; gap: 6px; margin-top: 2px; padding: 0;
   justify-content: flex-start; align-items: center;
 }
-/* 删除动作列（2026-11-29 站长拍，第一性原理）：它就是表格的最后一列，
- * 白底、无格线色 → 视觉上读作表格右侧的动作区；表格本身照旧 100% 宽。 */
+/* 删除动作列（2026-11-29 站长拍，第一性原理）：它就是表格的最后一列。
+ * 整列纯白：无格线灰缝（grid 的 1px 缝在左/上用白 shadow 盖掉）、表头
+ * 也是白格（不是表头灰带）——读作表格右侧的动作区，不是数据列。 */
 .mtx .mtx-action {
   display: flex; align-items: center; justify-content: center;
   background: var(--bg-secondary);
+  box-shadow: -1px 0 0 var(--bg-secondary), 0 -1px 0 var(--bg-secondary),
+              1px 0 0 var(--bg-secondary);   /* 右也盖：动作列连表格右外框都不显 */
 }
-.mtx-h-action { background: transparent; }
+.mtx-h-action {
+  background: var(--bg-secondary);
+  box-shadow: -1px 0 0 var(--bg-secondary);
+}
 /* 空表的占位行（2026-11-29）：完全空——白底、无字，只占一行高。 */
 .mtx .mtx-empty { height: 29px; background: var(--bg-secondary); }
 #config-content .mtx-in:not([readonly]):hover { background: var(--bg-hover); }
