@@ -2653,12 +2653,19 @@ option:checked { background: var(--bg-tertiary); color: var(--text-primary); }
 .mtx .mtx-action {
   display: flex; align-items: center; justify-content: center;
   background: var(--bg-secondary);
-  box-shadow: -1px 0 0 var(--bg-secondary), 0 -1px 0 var(--bg-secondary),
-              1px 0 0 var(--bg-secondary);   /* 右也盖：动作列连表格右外框都不显 */
+  /* 左缝**保留**（与数据列之间的竖线在）；上/右白：整列仍读作白，行间
+   * 不出现灰线。 */
+  box-shadow: 0 -1px 0 var(--bg-secondary), 1px 0 0 var(--bg-secondary);
 }
 .mtx-h-action {
   background: var(--bg-secondary);
-  box-shadow: -1px 0 0 var(--bg-secondary);
+  /* 右上角格：上方线与右侧线删除；左侧线保留。 */
+  box-shadow: 0 -1px 0 var(--bg-secondary), 1px 0 0 var(--bg-secondary);
+}
+/* 右下角格（动作列最后一行）：下方线也删——动作列底边不画表格外框。 */
+.mtx > .mtx-action:last-child {
+  box-shadow: 0 -1px 0 var(--bg-secondary), 1px 0 0 var(--bg-secondary),
+              0 1px 0 var(--bg-secondary);
 }
 /* 空表的占位行（2026-11-29）：完全空——白底、无字，只占一行高。 */
 .mtx .mtx-empty { height: 29px; background: var(--bg-secondary); }
