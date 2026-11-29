@@ -1489,80 +1489,44 @@ export const FormPanel = {
       } else if (mt.type === "lorentz") {
         const poles = Array.isArray(mt.poles) ? mt.poles : [];
         const muPoles = Array.isArray(mt.mu_poles) ? mt.mu_poles : [];
-        /* ＋pole 的初值：1 µm 处一个 Lorentz 振子（ω₀ = 2πc/1µm、Δε = 1、
-         * γ = ω₀/100）——wire 的 pole 字段必须数值才成立，这是"加一个
-         * pole"唯一诚实的起点（用户改 ω₀ 即成自己的材料）。 */
+        /* ＋行 的初值：1 µm 处一个 Lorentz 振子（ω₀ = 2πc/1µm、Δε = 1、
+         * γ = ω₀/100）——wire 的 pole 字段必须数值才成立，这是"加一行"
+         * 唯一诚实的起点（用户改 ω₀ 即成自己的材料）。 */
         const DEFAULT_POLE = { kind: "lorentz",
           omega_0: 1.8849555921538759e15, delta_eps: 1.0,
           gamma: 1.8849555921538759e13 };
-        const poleItem = (listKey, listNow, pl, j) => {
-          const P = `material.${mt.name}.${listKey}.${j}`;
-          const shape = typeof pl.axis === "string" ? "axis" : "iso";
-          const row = document.createDocumentFragment();
-          const write = (next) => commit(listKey, py(next));
-          const put = (patch) => write(listNow.map((p, k2) =>
-            (k2 === j ? Object.assign({}, p, patch) : p)));
-          const replace = (obj) => write(listNow.map((p, k2) =>
-            (k2 === j ? obj : p)));
-          row.appendChild(this._row("Shape", this._el("span", "tag",
-            shape === "axis" ? "axial" : "isotropic")));
-          const kindSel = this._select(P + ".kind", pl.kind,
-            ["lorentz", "drude"]);
-          kindSel.disabled = false;
-          kindSel.addEventListener("change", () => {
-            const k = kindSel.value;
-            const next = { kind: k, gamma: pl.gamma, axis: pl.axis };
-            if (k === "drude") next.omega_p = pl.omega_p;
-            else { next.omega_0 = pl.omega_0; next.delta_eps = pl.delta_eps; }
-            replace(next);
-          });
-          row.appendChild(this._row("kind", kindSel));
-          const num = (field, unitKind, hint) => {
-            const wrap = this._input(P + "." + field, pl[field], "num",
-              unitKind);
-            const inp = wrap.querySelector("input");
-            if (hint) inp.title = hint;
-            this._edit(inp);
-            inp.addEventListener("change", () => {
-              const t = String(inp.value || "").trim();
-              const v = t ? this._numFromInput(inp,
-                this._fieldUnit(unitKind)) : null;
-              if (t && v == null) {
-                this._reject(inp, "not a number — try 0.5um / 300THz");
-                return;
-              }
-              this._clearFieldError(inp);
-              put({ [field]: v });
-            });
-            return wrap;
-          };
-          if (pl.kind === "drude") {
-            row.appendChild(this._row("ω_p",
-              num("omega_p", "ang", "等离子体角频率")));
-          } else {
-            row.appendChild(this._row("ω_0",
-              num("omega_0", "ang", "振子角频率")));
-            row.appendChild(this._row("Δε",
-              num("delta_eps", null, "振子强度（无量纲）")));
-          }
-          row.appendChild(this._row("γ",
-            num("gamma", "ang", "阻尼角频率")));
-          if (shape === "axis") {
-            const ax = this._select(P + ".axis", pl.axis || "",
-              ["", "x", "y", "z"]);
-            ax.disabled = false;
-            ax.addEventListener("change", () => put({ axis: ax.value || null }));
-            row.appendChild(this._row("axis", ax));
-          }
-          const del = document.createElement("button");
-          del.className = "mini";
-          del.type = "button";
-          del.textContent = "✕";
-          del.title = "删除这个 pole";
-          del.addEventListener("click", () =>
-            write(listNow.filter((p, k2) => k2 !== j)));
-          row.appendChild(this._row("", del));
-          return row;
+        /* 每行一个 pole（2026-11-29 站长拍）：列 = kind / ω₀ / ω_p / Δε /
+         * γ / ✕。lorentz 行填 ω₀+Δε、drude 行填 ω_p（另一组留空）。
+         * 形态按轴分组：无 axis pole → 一张 iso 表；有 → x/y/z 三张表。 */
+        const POLE_COLS = [
+          { label: "kind" }, { label: "ω0 (THz)" }, { label: "ωp (THz)" },
+          { label: "Δε" }, { label: "γ (THz)" }, { label: "", w: 44 }];
+        const writeList = (listKey, next) => commit(listKey, py(next));
+        const poleRow = (listKey, listNow, pl, idx) => {
+          const put = (patch) => writeList(listKey, listNow.map((p, k2) =>
+            (k2 === idx ? Object.assign({}, p, patch) : p)));
+          const replace = (obj) => writeList(listKey, listNow.map((p, k2) =>
+            (k2 === idx ? obj : p)));
+          const num = (field, unitKind) => ({
+            kind: "num", unit: unitKind,
+            path: `material.${mt.name}.${listKey}.${idx}.${field}`,
+            value: pl[field],
+            onSet: (v) => put({ [field]: v }) });
+          const kindSel = { kind: "select",
+            path: `material.${mt.name}.${listKey}.${idx}.kind`,
+            value: pl.kind || "lorentz", options: ["lorentz", "drude"],
+            onSet: (v) => {
+              const next = { kind: v, gamma: pl.gamma, axis: pl.axis };
+              if (v === "drude") next.omega_p = pl.omega_p;
+              else { next.omega_0 = pl.omega_0; next.delta_eps = pl.delta_eps; }
+              replace(next);
+            } };
+          const del = { kind: "button", text: "✕", title: "删除这一行",
+            aria: "删除 pole",
+            onClick: () => writeList(listKey,
+              listNow.filter((p, k2) => k2 !== idx)) };
+          return { cells: [kindSel, num("omega_0", "ang"), num("omega_p", "ang"),
+            num("delta_eps", null), num("gamma", "ang"), del] };
         };
         const poleSection = (listKey, base, label, title, listNow, open) => {
           const sec = this._msec("mat" + i + ":" + listKey, title, open);
@@ -1570,21 +1534,61 @@ export const FormPanel = {
             this._el("span", "sec-badge", String(listNow.length)));
           inner.appendChild(sec.head); inner.appendChild(sec.body);
           this._item({}, this._matEditor(addr, mt, base, label), sec.body);
-          const listEl = this._el("div", "pole-list");
-          listNow.forEach((pl, j) =>
-            listEl.appendChild(poleItem(listKey, listNow, pl, j)));
-          sec.body.appendChild(listEl);
-          const add = document.createElement("button");
-          add.className = "mini";
-          add.type = "button";
-          add.textContent = "＋ pole";
-          add.title = "追加一个 pole（1 µm 处 Lorentz 振子起手，改 ω₀ 即可）";
-          add.addEventListener("click", () =>
-            commit(listKey, py(listNow.concat([DEFAULT_POLE]))));
-          sec.body.appendChild(add);
+          const byAx = { x: [], y: [], z: [] };
+          const iso = [];
+          listNow.forEach((pl) => {
+            if (pl.axis && byAx[pl.axis]) byAx[pl.axis].push(pl);
+            else iso.push(pl);
+          });
+          const hasAxis = listNow.some((p) => p.axis);
+          const mkTable = (caption, group) => {
+            const rowsData = listNow.filter((pl) =>
+              group === "iso" ? !pl.axis : pl.axis === group);
+            const rows = rowsData.map((pl) =>
+              poleRow(listKey, listNow, pl, listNow.indexOf(pl)));
+            const item = { type: "table", caption, cols: POLE_COLS,
+              rows: rows.length ? rows
+                : [{ cells: [{ kind: "text", text: "（无 pole）" }] }] };
+            this._item({}, item, sec.body);
+          };
+          if (hasAxis) {
+            mkTable("Poles · x", "x");
+            mkTable("Poles · y", "y");
+            mkTable("Poles · z", "z");
+            ["x", "y", "z"].forEach((ax) => {
+              const add = document.createElement("button");
+              add.className = "mini";
+              add.type = "button";
+              add.textContent = "＋ " + ax + " 行";
+              add.title = "在 " + ax + " 轴组加一行 pole";
+              add.addEventListener("click", () => commit(listKey,
+                py(listNow.concat([Object.assign({}, DEFAULT_POLE,
+                  { axis: ax })]))));
+              sec.body.appendChild(add);
+            });
+          } else {
+            mkTable("Poles", "iso");
+            const add = document.createElement("button");
+            add.className = "mini";
+            add.type = "button";
+            add.textContent = "＋ 行";
+            add.title = "加一行各向同性 pole（axis = 三轴展开）";
+            add.addEventListener("click", () => commit(listKey,
+              py(listNow.concat([DEFAULT_POLE]))));
+            sec.body.appendChild(add);
+            const addAx = document.createElement("button");
+            addAx.className = "mini";
+            addAx.type = "button";
+            addAx.textContent = "＋ 轴向 pole";
+            addAx.title = "起手一条 x 轴 pole（之后出现 x/y/z 三张表）";
+            addAx.addEventListener("click", () => commit(listKey,
+              py(listNow.concat([Object.assign({}, DEFAULT_POLE,
+                { axis: "x" })]))));
+            sec.body.appendChild(addAx);
+          }
           if (!listNow.length) sec.body.appendChild(this._el("div", "note",
             base === "eps_inf"
-              ? "No ε poles yet — ＋ pole 加一个；留空 = 无色散"
+              ? "No ε poles yet — ＋ 行 加一个；留空 = 无色散"
               : "No μ poles yet — μ 无色散时留空即可"));
         };
         poleSection("poles", "eps_inf", "ε∞",
