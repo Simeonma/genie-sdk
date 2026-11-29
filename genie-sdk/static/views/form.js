@@ -1369,14 +1369,22 @@ export const FormPanel = {
   /* 值显示入口（同理）：SI → 友好单位字符串。 */
   _dispVal(kind, v) { return _dispValue(v, FIELD_UNITS[kind] || null); },
 
+  /* 数字格输入解析（全卡唯一入口）：数字 / 带单位 → SI 数；**表达式原样
+   * 透传**（`a`、`L/2`、`2*pi/a`）——文档层本来就存表达式串（draft 允许
+   * str），求值归服务端 resolve。返回 number | string | null（null = 非法
+   * 输入，就地报错）。旧实现把表达式当 parseFloat 失败直接丢（注释说
+   * "透传"、代码没做），所以参数名在 GUI 里一处都引用不了。 */
   _numFromInput(inp, unit) {
     const t = String(inp && inp.value != null ? inp.value : "").trim();
     if (!t) return null;
     const suf = parseSuffixed(t);
     if (!isNaN(suf)) return suf;
-    const f = parseFloat(t);
-    if (!isFinite(f)) return null;
-    return unit ? unit.toSI(f) : f;
+    if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(t))
+      return unit ? unit.toSI(Number(t)) : Number(t);
+    /* 像表达式（标识符 / 运算符 / 括号）：原样写模型。拼错的数字
+     * （1.2.3）不碰字母也不带运算符，落到这里仍是 null → 就地报错。 */
+    if (/^[A-Za-z_(]/.test(t) || /[+\-*/()]/.test(t)) return t;
+    return null;
   },
 
   /* mode 卡片（2026-11-24 站长拍：与 fdtd 卡片对称，2D）：

@@ -480,6 +480,12 @@ export const KIT = {
         });
         return;
       }
+      /* 行级写回（多格合成一个字段/向量）要求数字；表达式只走单值格。 */
+      const exprIdx = vals.findIndex((v) => typeof v === "string");
+      if (exprIdx >= 0) {
+        this._reject(ins[exprIdx], "这行只接受数字；表达式请填单值参数格");
+        return;
+      }
       const bad = it.validate ? it.validate(vals) : null;
       if (bad) { this._reject(ins[bad.index], bad.msg); return; }
       it.onRow(vals, ins);
@@ -553,6 +559,14 @@ export const KIT = {
         for (const name of ORDER) {
           if (String(ins[name].value).trim() && v[name] == null)
             this._reject(ins[name], "not a number — try 0.5um or 500nm");
+        }
+        /* range 表四列互算（center/size/min/max）要求数字：表达式只能填单
+         * 值格（表达式槽归服务端求值，四列反算在这里做不了）。 */
+        const exprSlot = ORDER.find((n) => typeof v[n] === "string");
+        if (exprSlot) {
+          this._reject(ins[exprSlot],
+            "range 表只接受数字；表达式请填单值参数格");
+          return;
         }
         let lo, hi;
         if (which === "center" || which === WIDTH) {
