@@ -2641,6 +2641,11 @@ option:checked { background: var(--bg-tertiary); color: var(--text-primary); }
   color: var(--text-muted);
   background: var(--bg-tertiary);
 }
+/* 表下动作条（2026-11-29）：加行动作贴在表格下方、左缘与表格对齐；
+ * 与行内动作（✕）同款 mini 钮，间距只留 2px。 */
+.tbl-actions {
+  display: flex; gap: 6px; margin-top: 2px; justify-content: flex-start;
+}
 #config-content .mtx-in:not([readonly]):hover { background: var(--bg-hover); }
 
 
