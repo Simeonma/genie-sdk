@@ -98,7 +98,6 @@ export function renderParamsPane() {
   c.textContent = "";
   const body = document.createElement("div");
   body.className = "pane-body";
-  c.appendChild(body);
   const params = (cfg.parameters && typeof cfg.parameters === "object")
     ? cfg.parameters : {};
   const names = Object.keys(params);
@@ -127,6 +126,10 @@ export function renderParamsPane() {
   };
   FormPanel.renderPage(PARAM_SCHEMA(names, params, setValue,
     removeParam, createParam), body);
+  /* 卡头 "Settings"（2026-11-29 站长拍）：与 mesh / domain 等非对象页同一
+   * 种卡头；节头 Parameters 在下，不再重复说明文字。 */
+  c.appendChild(FormPanel._card(
+    [FormPanel._el("span", "pane-id-name", "Settings")], body));
 }
 
 /* 参数卡（2026-11-29 站长拍）：一张表（Name 只读 / Value 可编 / 行尾 ✕）；
