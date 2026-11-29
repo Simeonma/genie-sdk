@@ -126,10 +126,10 @@ export function renderParamsPane() {
   };
   FormPanel.renderPage(PARAM_SCHEMA(names, params, setValue,
     removeParam, createParam), body);
-  /* 卡头 "Settings"（2026-11-29 站长拍）：与 mesh / domain 等非对象页同一
-   * 种卡头；节头 Parameters 在下，不再重复说明文字。 */
+  /* 卡头 = 区块名 Parameters（2026-11-29 站长拍：非对象页卡头写"哪一块"，
+   * 不写 Settings——每张卡都是 settings 卡，那句话信息量为零）。 */
   c.appendChild(FormPanel._card(
-    [FormPanel._el("span", "pane-id-name", "Settings")], body));
+    [FormPanel._el("span", "pane-id-name", "Parameters")], body));
 }
 
 /* 参数卡（2026-11-29 站长拍）：一张表（Name 只读 / Value 可编 / 行尾 ✕）；
@@ -174,11 +174,10 @@ export function PARAM_SCHEMA(names, params, setValue, removeParam,
         ? _parseParamInput(t).err || null : null),
       onSet: (t) => { ghost.value = t; maybeCreate(); } },
   ] });
-  /* 节头恢复（2026-11-29 站长拍，与其他 setting 页对称）；表题留空——
-   * 节头已经叫 Parameters，同一句话不写第二遍（表题只在"与节头不同名"
-   * 时出现）。页顶说明继续删除。 */
-  return { sections: [{ type: "section", key: "params", title: "Parameters",
-    open: true, items: [
+  /* 卡头已写 Parameters：无节头（同名不写第二遍）、表题空、无页顶
+   * 说明（2026-11-29 站长拍）。 */
+  return { sections: [{ type: "section", key: "params", title: "",
+    open: true, headless: true, items: [
       { type: "table", caption: "",
         cols: [{ label: "name" }, { label: "value" }],
         rows,

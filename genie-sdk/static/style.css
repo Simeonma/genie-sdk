@@ -1982,6 +1982,12 @@ body.result-mode #submit .pv-img { display: none; }
   white-space: nowrap;
 }
 .card-head .card-name.card-name-ro { cursor: default; }
+/* 对象名退为次要小字（2026-11-29 站长拍：卡头主标题 = 固定类型标签） */
+.card-head .card-name-sub {
+  font-size: var(--fs-xs); color: var(--text-muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  max-width: 40%; flex: 0 1 auto; cursor: default;
+}
 /* 类型 chip（四对象族同一 .tag.type，身份度高于次级 detail chip） */
 .card-head .tag.type {
   flex: 0 0 auto; font-weight: 600; color: var(--text-secondary);

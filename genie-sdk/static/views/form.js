@@ -1,6 +1,14 @@
 import { exec } from "../core/bus.js";
 import { py, parseComplex, formatComplex, fdtdConfig } from "../modules/util.js";
 import { GEO_TYPE_LABEL, previewEl } from "./previews.js";
+
+/* 卡头类型标签（2026-11-29 站长拍：卡头 = 固定类型名，不随对象改名变；
+ * 对象名退为次要小字。表一处一份，全站卡头共用 _objHead）。 */
+const MAT_TYPE_LABEL = { const: "Const material", lorentz: "Lorentz material" };
+const SRC_TYPE_LABEL = { soft_source: "Soft source", plane_wave: "Plane wave",
+  gaussian_beam: "Gaussian beam" };
+const MON_TYPE_LABEL = { time: "Time monitor", freq: "Frequency monitor",
+  index: "Index monitor", mode: "Mode monitor" };
 import { matColor } from "./scene3d.js";
 import { KIT } from "./kit.js";
 import { C0 } from "../modules/constants.js";
@@ -1077,8 +1085,8 @@ export const FormPanel = {
        * dx/dy/dz 就在这里——domain 是求解器包络的单件，不单独成页）；
        * mode = mode 求解器卡片（与 fdtd 对称，2D）。2026-11-25：身份行
        * 只留名字（图标多余，删）。 */
-      const ID = { domain: "Settings", mode: "Settings",
-                   mesh: "Mesh", run: "Settings" }[this.current];
+      const ID = { domain: "FDTD solver", mode: "Mode solver",
+                   run: "Run" }[this.current];
       if (ID) body.appendChild(this._paneId(ID));
     }
 
@@ -1305,18 +1313,23 @@ export const FormPanel = {
   _poleOpen: {},      // 单 pole 折叠状态（两级折叠）
   _matShape: {},      // 材料 ε/μ 形态 UI 态（键 addr.base；2.0.8a1）
 
-  /* 卡头身份名（2026 统一语言）：四个对象族（geometry/source/monitor/materials）
-   * 共用同一可编辑 name 输入，写回 cfg.<list>.<i>.name；复用 `_input` 的
-   * 写回/onChange 链（→ 树/F2/3D label 同步）。placeholder 兜底未命名
-   * （沿用原 card-title 的 "type #n" 回退），空名不写死到 cfg。 */
-  _headName(path, value, placeholder, ariaLabel) {
-    /* 身份名只读：name 是身份不是字段（改名 = 断引用，见上）；要换名就
-     * 重建对象（或脚本里删+建）。 */
-    const span = this._el("span", "card-name card-name-ro",
-                          value || placeholder || "(unnamed)");
-    span.title = "Rename in the tree (click to select, then click the name)";
-    span.setAttribute("aria-label", ariaLabel || (value || "name") + " name");
-    return span;
+  /* 对象卡头（2026-11-29 站长拍，全站统一）：[预览图标] [类型标签（主，
+   * 固定——box 就说 Box，改名不改头）] [对象名（次，只读小字；改名走左
+   * 树）] [附加 chip 由调用方追加]。非对象页的卡头 = 区块名（Parameters /
+   * FDTD solver / Domain…）。 */
+  _objHead(iconKey, label, name) {
+    const head = [];
+    head.push(this._preview(iconKey));
+    const t = this._el("span", "card-title", label);
+    t.title = label;
+    head.push(t);
+    if (name) {
+      const n = this._el("span", "card-name card-name-sub", name);
+      n.title = "对象名（改名走左侧树）";
+      n.setAttribute("aria-label", name + " name");
+      head.push(n);
+    }
+    return head;
   },
 
   /* 渲染风卡头缩略图（previews.js R2 统一）：geometry/source/monitor 共用，
@@ -1427,8 +1440,7 @@ export const FormPanel = {
       };
       const wrap = this._el("div", "pane-body");
       this.renderPage(MESH_SCHEMA(this.cfg || {}, commit, m), wrap);
-      body.appendChild(this._card(
-        [this._el("span", "pane-id-name", "Settings")], wrap));
+      body.appendChild(this._card(this._objHead("mesh", "Mesh", m.name), wrap));
     }
   },
 
@@ -1487,14 +1499,8 @@ export const FormPanel = {
           + literal + ")", { echo: false }).catch(() => {});
       };
       const inner = document.createDocumentFragment();
-      /* 卡头 = 材料身份：名字只读 + 类型 chip（四对象族同构） */
-      const headChildren = [];
-      headChildren.push(this._preview("mat_" + mt.type));
-      headChildren.push(this._headName(`materials.${i}.name`, mt.name,
-        "material name", (mt.name || "material " + (i + 1)) + " name"));
-      const chip = this._el("span", "tag type", mt.type || "material");
-      chip.title = "Material type (decided by the toolbar button / script)";
-      headChildren.push(chip);
+      const headChildren = this._objHead("mat_" + mt.type,
+        MAT_TYPE_LABEL[mt.type] || mt.type, mt.name);
       headChildren.push(this._delBtn("materials", i));
       inner.appendChild(this._colorRow(mt, addr));
       if (mt.type === "const") {
@@ -1621,12 +1627,8 @@ export const FormPanel = {
       const inner = this._el("div", "pane-body");
       this.renderPage(GEOMETRY_SCHEMA(this.cfg || {}, commit, g, matNames),
         inner);
-      const gHead = [
-        this._preview(g.type),
-        this._headName(`geometry.${i}.name`, g.name,
-          `${GEO_TYPE_LABEL[g.type] || g.type} #${i + 1}`,
-          (g.name || `${GEO_TYPE_LABEL[g.type] || g.type} #${i + 1}`) + " name"),
-      ];
+      const gHead = this._objHead(g.type,
+        GEO_TYPE_LABEL[g.type] || g.type, g.name);
       if (g.material) gHead.push(this._el("span", "tag", g.material));
       gHead.push(this._delBtn("geometry", i));
       body.appendChild(this._card(gHead, inner));
@@ -1653,8 +1655,8 @@ export const FormPanel = {
       };
       const wrap = this._el("div", "pane-body");
       this.renderPage(SOURCE_SCHEMA(this.cfg || {}, commit, src, addr), wrap);
-      body.appendChild(this._card(
-        [this._el("span", "pane-id-name", "Settings")], wrap));
+      body.appendChild(this._card(this._objHead(src.type,
+        SRC_TYPE_LABEL[src.type] || src.type, src.name), wrap));
     }
   },
 
@@ -1679,10 +1681,8 @@ export const FormPanel = {
       };
       const wrap = this._el("div", "pane-body");
       this.renderPage(MONITOR_SCHEMA(this.cfg || {}, commit, m, addr), wrap);
-      /* 卡头学 source 卡（2026-11-28 站长拍）：只有 "Settings" 行——
-       * 不放图标 / 类型字样 / 名称编辑（删除走左树，改名走属性面板）。 */
-      body.appendChild(this._card(
-        [this._el("span", "pane-id-name", "Settings")], wrap));
+      body.appendChild(this._card(this._objHead("mon_" + m.type,
+        MON_TYPE_LABEL[m.type] || m.type, m.name), wrap));
     }
   },
 
