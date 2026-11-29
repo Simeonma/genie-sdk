@@ -1521,10 +1521,9 @@ export const FormPanel = {
          * ——一张表装全部，不再按轴分表。添加 = 表题行右侧 Add pole（幽灵行不适用
          * 于下拉开头的表：下拉必须有值，空行没有"空"这个状态）。 */
         const POLE_COLS = [
-          { label: "axis", w: 72 }, { label: "kind", w: 92 },
+          { label: "axis", w: 84 }, { label: "kind", w: 96 },
           { label: "ω0", unit: "THz" }, { label: "ωp", unit: "THz" },
-          { label: "Δε" }, { label: "γ", unit: "THz" },
-          { label: "", w: 44 }];
+          { label: "Δε" }, { label: "γ", unit: "THz" }];
         const writeList = (listKey, next) => commit(listKey, py(next));
         const poleRow = (listKey, listNow, pl, idx) => {
           const put = (patch) => writeList(listKey, listNow.map((p, k2) =>
@@ -1551,13 +1550,9 @@ export const FormPanel = {
               else { next.omega_0 = pl.omega_0; next.delta_eps = pl.delta_eps; }
               replace(next);
             } };
-          const del = { kind: "button", text: "✕", title: "删除这一行",
-            aria: "删除 pole",
-            onClick: () => writeList(listKey,
-              listNow.filter((p, k2) => k2 !== idx)) };
           return { cells: [axSel, kindSel, num("omega_0", "ang"),
-            num("omega_p", "ang"), num("delta_eps", null), num("gamma", "ang"),
-            del] };
+            num("omega_p", "ang"), num("delta_eps", null),
+            num("gamma", "ang")] };
         };
         const poleSection = (listKey, base, label, title, listNow, open) => {
           const sec = this._msec("mat" + i + ":" + listKey, title, open);
@@ -1570,6 +1565,9 @@ export const FormPanel = {
             : [{ cells: [{ kind: "text", text: "（无 pole）" }] }];
           this._item({}, { type: "table", caption: "Poles",
             cols: POLE_COLS, rows,
+            deleteRow: { title: "删除这个 pole", max: listNow.length,
+              onClick: (idx) => writeList(listKey,
+                listNow.filter((p, k2) => k2 !== idx)) },
             actions: [{ text: "Add pole",
               title: "加一行 pole（方向 isotropic、1 µm 处 Lorentz 振子起手）",
               onClick: () => commit(listKey,

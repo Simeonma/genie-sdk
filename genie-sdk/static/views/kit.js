@@ -624,15 +624,44 @@ export const KIT = {
                cells: built.map((b) => b.el) };
     });
     const mtx = this._matrix({ cols: t.cols, rows, min: t.min });
-    const hasActions = t.actions && t.actions.length;
-    if (!t.caption && !hasActions) return mtx;
-    /* 每张表有自己的题目（2026-11-25 站长拍）：与字段说明同一套字（12px 次级）。
-     * actions（2026-11-29 站长拍）：加行动作挂在**表格下方左侧**（贴表、
-     * 左缘与表格对齐、与行内动作同一款 mini 钮）——右上角是把"表内动作"
-     * 错放成"表头动作"。 */
+    const hasDel = !!t.deleteRow;
+    const hasActions = !!(t.actions && t.actions.length);
+    if (!t.caption && !hasActions && !hasDel) return mtx;
+    /* 一纸规矩（2026-11-29 站长拍，所有表共用）：
+     *   题在上（每张表都有）→ 表格 → 行删除在表格右侧外（逐行对齐）→
+     *   加行动作在表格下方左侧（无底色、mini 钮）。
+     * 删除不占格、加行不塞进表格——到处一个位置，别按表改。 */
     const wrap = this._el("div", "tbl");
     if (t.caption) wrap.appendChild(this._el("div", "mtx-cap", t.caption));
-    wrap.appendChild(mtx);
+    const body = this._el("div", "tbl-body");
+    body.appendChild(mtx);
+    if (hasDel) {
+      const col = this._el("div", "tbl-del-col");
+      col.appendChild(this._el("div", "tbl-del-spacer"));   /* 对齐表头行 */
+      (t.rows || []).forEach((r, i) => {
+        const cell = this._el("div", "tbl-del-cell");
+        /* deleteRow.max = 前 N 行才给删除钮（幽灵行/占位行没有数据可删；
+         * 仍占等高 spacer，保持逐行对齐） */
+        if (t.deleteRow.max != null && i >= t.deleteRow.max) {
+          col.appendChild(cell);
+          return;
+        }
+        const b = document.createElement("button");
+        b.className = "mini";
+        b.type = "button";
+        b.textContent = "✕";
+        b.title = (t.deleteRow.title || "删除这一行") + "（第 " + (i + 1) + " 行）";
+        b.setAttribute("aria-label", "删除第 " + (i + 1) + " 行");
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          t.deleteRow.onClick(i);
+        });
+        cell.appendChild(b);
+        col.appendChild(cell);
+      });
+      body.appendChild(col);
+    }
+    wrap.appendChild(body);
     if (hasActions) {
       const bar = this._el("div", "tbl-actions");
       for (const a of t.actions) {

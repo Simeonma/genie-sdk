@@ -2641,14 +2641,18 @@ option:checked { background: var(--bg-tertiary); color: var(--text-primary); }
   color: var(--text-muted);
   background: var(--bg-tertiary);
 }
-/* 表下动作条（2026-11-29 站长拍）：加行动作贴在表格下方、左缘与表格
- * 对齐；**铺与格底同色的灰带**（延伸一行的高度）——否则同款 mini 钮在
- * 白底上永远是"表格外的文字"，行内 ✕ 才是灰底上的钮（subagent 像素实测：
- * 底面不同 = 视觉不同款）。 */
+/* 表下动作条（2026-11-29 站长拍）：加行按钮在**表格外、下方左侧**，
+ * 不铺底（与删除钮同款 mini 钮，透明、hover 显底）。 */
 .tbl-actions {
-  display: flex; gap: 6px; margin: 0; padding: 0;
-  justify-content: flex-start; align-items: center; min-height: 29px;
-  background: var(--border);
+  display: flex; gap: 6px; margin-top: 2px; padding: 0;
+  justify-content: flex-start; align-items: center;
+}
+/* 行删除列（2026-11-29 站长拍：删除在表格右侧外，逐行对齐，不占格）。
+ * 行高与 .mtx 数据行一致（29px = 输入 26 + 线）。 */
+.tbl-body { display: flex; align-items: flex-start; }
+.tbl-del-col { display: flex; flex-direction: column; padding: 0 0 0 2px; }
+.tbl-del-spacer, .tbl-del-cell {
+  height: 29px; flex: none; display: flex; align-items: center;
 }
 #config-content .mtx-in:not([readonly]):hover { background: var(--bg-hover); }
 

@@ -153,6 +153,8 @@ export function PARAM_SCHEMA(names, params, setValue, removeParam,
     ghost.value = "";
     createParam(nm, p.val);
   };
+  /* 行 = 已有参数（2 格）；表底常驻一行纯空幽灵行（2026-11-29 站长拍：
+   * 不带任何提示词）；删除在表格右侧外（kit deleteRow）。 */
   const rows = names.map((k) => ({ cells: [
     { kind: "str", path: "param." + k + ".name", value: k },
     { kind: "str", path: "param." + k + ".value",
@@ -163,30 +165,26 @@ export function PARAM_SCHEMA(names, params, setValue, removeParam,
         const p = _parseParamInput(t);
         if (!p.err) setValue(k, p.val);
       } },
-    { kind: "button", text: "✕",
-      title: "删除参数 " + k + "（引用它的表达式需要另行处理）",
-      aria: "删除参数 " + k,
-      onClick: () => removeParam(k) },
   ] }));
   rows.push({ cells: [
     { kind: "str", path: "param.new.name", value: "",
-      placeholder: "name（可省 → param_N）",
-      hint: "参数名：字母开头，字母/数字/_/-；留空自动编号",
+      hint: "参数名：字母开头；留空 → 自动 param_N",
       onSet: (t) => { ghost.name = t; maybeCreate(); } },
     { kind: "str", path: "param.new.value", value: "",
-      placeholder: "值：0.5[um] / 表达式 d/4",
       hint: "填完这个格子就建参数（失焦或回车）",
       validate: (t) => (String(t || "").trim()
         ? _parseParamInput(t).err || null : null),
       onSet: (t) => { ghost.value = t; maybeCreate(); } },
-    { kind: "text", text: "" },
   ] });
   return { sections: [{ type: "section", key: "params",
     title: "Parameters", open: true, items: [
       { type: "table", caption: "Values",
-        cols: [{ label: "name" }, { label: "value" },
-               { label: "", w: 44 }],
-        rows },
+        cols: [{ label: "name" }, { label: "value" }],
+        rows,
+        deleteRow: { title: "删除参数（引用它的表达式需要另行处理）",
+          max: names.length,
+          onClick: (i) => { if (names[i]) removeParam(names[i]); } },
+      },
     ] }] };
 }
 
