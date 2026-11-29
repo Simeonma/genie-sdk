@@ -2641,10 +2641,14 @@ option:checked { background: var(--bg-tertiary); color: var(--text-primary); }
   color: var(--text-muted);
   background: var(--bg-tertiary);
 }
-/* 表下动作条（2026-11-29）：加行动作贴在表格下方、左缘与表格对齐；
- * 与行内动作（✕）同款 mini 钮，间距只留 2px。 */
+/* 表下动作条（2026-11-29 站长拍）：加行动作贴在表格下方、左缘与表格
+ * 对齐；**铺与格底同色的灰带**（延伸一行的高度）——否则同款 mini 钮在
+ * 白底上永远是"表格外的文字"，行内 ✕ 才是灰底上的钮（subagent 像素实测：
+ * 底面不同 = 视觉不同款）。 */
 .tbl-actions {
-  display: flex; gap: 6px; margin-top: 2px; justify-content: flex-start;
+  display: flex; gap: 6px; margin: 0; padding: 0;
+  justify-content: flex-start; align-items: center; min-height: 29px;
+  background: var(--border);
 }
 #config-content .mtx-in:not([readonly]):hover { background: var(--bg-hover); }
 
