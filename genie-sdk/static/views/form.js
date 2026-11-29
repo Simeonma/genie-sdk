@@ -1558,6 +1558,16 @@ export const FormPanel = {
             mkTable("Poles · x", "x");
             mkTable("Poles · y", "y");
             mkTable("Poles · z", "z");
+            /* 每张轴表都能加行；iso 表同理（删掉唯一 iso pole 后要能
+             * 再加回——否则又是"数据有路、界面无门"的反向缺口）。 */
+            const addIso = document.createElement("button");
+            addIso.className = "mini";
+            addIso.type = "button";
+            addIso.textContent = "＋ iso 行";
+            addIso.title = "加一行各向同性 pole（三轴展开）";
+            addIso.addEventListener("click", () => commit(listKey,
+              py(listNow.concat([DEFAULT_POLE]))));
+            sec.body.appendChild(addIso);
             ["x", "y", "z"].forEach((ax) => {
               const add = document.createElement("button");
               add.className = "mini";
