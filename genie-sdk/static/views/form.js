@@ -1552,6 +1552,9 @@ export const FormPanel = {
             this._item({}, item, sec.body);
           };
           if (hasAxis) {
+            /* 有轴 pole 时 iso pole 仍可能共存（wire 允许混合）——它必须
+             * 有归宿（否则被静默藏掉，模型里多一条看不见的振子）。 */
+            if (iso.length) mkTable("Poles (isotropic)", "iso");
             mkTable("Poles · x", "x");
             mkTable("Poles · y", "y");
             mkTable("Poles · z", "z");
