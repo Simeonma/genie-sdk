@@ -1520,10 +1520,10 @@ export const FormPanel = {
          * Δε / γ / ✕。方向 = axis 下拉（all = 三轴展开，x/y/z = 轴挂载）
          * ——一张表装全部，不再按轴分表。添加 = 表题行右侧 Add pole（幽灵行不适用
          * 于下拉开头的表：下拉必须有值，空行没有"空"这个状态）。 */
+        /* 列宽交给 grid 的 1fr（表格铺满卡片宽；动作列在 _table 里追加） */
         const POLE_COLS = [
-          { label: "axis", w: 84 }, { label: "kind", w: 96 },
-          { label: "ω0", unit: "THz" }, { label: "ωp", unit: "THz" },
-          { label: "Δε" }, { label: "γ", unit: "THz" }];
+          { label: "axis" }, { label: "kind" }, { label: "ω0", unit: "THz" },
+          { label: "ωp", unit: "THz" }, { label: "Δε" }, { label: "γ", unit: "THz" }];
         const writeList = (listKey, next) => commit(listKey, py(next));
         const poleRow = (listKey, listNow, pl, idx) => {
           const put = (patch) => writeList(listKey, listNow.map((p, k2) =>

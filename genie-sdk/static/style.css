@@ -2647,13 +2647,13 @@ option:checked { background: var(--bg-tertiary); color: var(--text-primary); }
   display: flex; gap: 6px; margin-top: 2px; padding: 0;
   justify-content: flex-start; align-items: center;
 }
-/* 行删除列（2026-11-29 站长拍：删除在表格右侧外，逐行对齐，不占格）。
- * 行高与 .mtx 数据行一致（29px = 输入 26 + 线）。 */
-.tbl-body { display: flex; align-items: flex-start; }
-.tbl-del-col { display: flex; flex-direction: column; padding: 0 0 0 2px; }
-.tbl-del-spacer, .tbl-del-cell {
-  height: 29px; flex: none; display: flex; align-items: center;
+/* 删除动作列（2026-11-29 站长拍，第一性原理）：它就是表格的最后一列，
+ * 白底、无格线色 → 视觉上读作表格右侧的动作区；表格本身照旧 100% 宽。 */
+.mtx .mtx-action {
+  display: flex; align-items: center; justify-content: center;
+  background: var(--bg-secondary);
 }
+.mtx-h-action { background: transparent; }
 /* 空表的占位行（2026-11-29）：完全空——白底、无字，只占一行高。 */
 .mtx .mtx-empty { height: 29px; background: var(--bg-secondary); }
 #config-content .mtx-in:not([readonly]):hover { background: var(--bg-hover); }

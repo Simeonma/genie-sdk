@@ -267,7 +267,7 @@ export const KIT = {
     }
     if (hasLab) grid.appendChild(this._el("span", "mtx-corner"));
     for (const c of cols) {
-      grid.appendChild(this._el("span", "mtx-h",
+      grid.appendChild(this._el("span", "mtx-h" + (c.action ? " mtx-h-action" : ""),
         c.unit ? `${c.label} (${c.unit})` : String(c.label)));
     }
     for (const r of spec.rows || []) {
@@ -617,40 +617,15 @@ export const KIT = {
   },
 
   _table(spec, t) {
-    const rows = (t.rows || []).map((r) => {
-      const built = (r.cells || []).map((c) => this._ctl(spec, c, true));
-      if (r.onRow) this._bindRowChange(built, Object.assign({ unit: r.unit }, r));
-      return { label: r.label, unit: r.unitLabel,
-               cells: built.map((b) => b.el) };
-    });
-    /* 空表也有一行"完全空"的占位行（2026-11-29 站长拍：无字、无灰底）——
-     * 表格结构不塌，但什么都不写；行高与数据行一致。 */
-    if (!rows.length) {
-      rows.push({ cells: (t.cols || []).map(() => this._el("div", "mtx-empty")) });
-    }
-    const mtx = this._matrix({ cols: t.cols, rows, min: t.min });
+    /* 删除 = 表格的最后一列（动作列，2026-11-29 站长拍）：不是表格外的
+     * 第二层布局——grid 本来就管列，表格照旧 100% 宽。 */
     const hasDel = !!t.deleteRow;
-    const hasActions = !!(t.actions && t.actions.length);
-    if (!t.caption && !hasActions && !hasDel) return mtx;
-    /* 一纸规矩（2026-11-29 站长拍，所有表共用）：
-     *   题在上（每张表都有）→ 表格 → 行删除在表格右侧外（逐行对齐）→
-     *   加行动作在表格下方左侧（无底色、mini 钮）。
-     * 删除不占格、加行不塞进表格——到处一个位置，别按表改。 */
-    const wrap = this._el("div", "tbl");
-    if (t.caption) wrap.appendChild(this._el("div", "mtx-cap", t.caption));
-    const body = this._el("div", "tbl-body");
-    body.appendChild(mtx);
-    if (hasDel) {
-      const col = this._el("div", "tbl-del-col");
-      col.appendChild(this._el("div", "tbl-del-spacer"));   /* 对齐表头行 */
-      (t.rows || []).forEach((r, i) => {
-        const cell = this._el("div", "tbl-del-cell");
-        /* deleteRow.max = 前 N 行才给删除钮（幽灵行/占位行没有数据可删；
-         * 仍占等高 spacer，保持逐行对齐） */
-        if (t.deleteRow.max != null && i >= t.deleteRow.max) {
-          col.appendChild(cell);
-          return;
-        }
+    const cols = (t.cols || []).slice();
+    if (hasDel) cols.push({ label: "", w: 44, action: true });
+    const delCell = (i) => {
+      const cell = this._el("div", "mtx-action");
+      const max = t.deleteRow.max;
+      if (max == null || i < max) {
         const b = document.createElement("button");
         b.className = "mini";
         b.type = "button";
@@ -662,11 +637,29 @@ export const KIT = {
           t.deleteRow.onClick(i);
         });
         cell.appendChild(b);
-        col.appendChild(cell);
-      });
-      body.appendChild(col);
+      }
+      return cell;
+    };
+    const rows = (t.rows || []).map((r, i) => {
+      const built = (r.cells || []).map((c) => this._ctl(spec, c, true));
+      if (r.onRow) this._bindRowChange(built, Object.assign({ unit: r.unit }, r));
+      const cells = built.map((b) => b.el);
+      if (hasDel) cells.push(delCell(i));
+      return { label: r.label, unit: r.unitLabel, cells };
+    });
+    /* 空表也有一行"完全空"的占位行（2026-11-29 站长拍：无字、无灰底）。 */
+    if (!rows.length) {
+      rows.push({ cells: cols.map(() => this._el("div", "mtx-empty")) });
     }
-    wrap.appendChild(body);
+    const mtx = this._matrix({ cols, rows, min: t.min });
+    const hasActions = !!(t.actions && t.actions.length);
+    if (!t.caption && !hasActions && !hasDel) return mtx;
+    /* 一纸规矩（2026-11-29 站长拍，所有表共用）：
+     *   题在上（每张表都有）→ 表格（删除列是它最后一列）→
+     *   加行动作在表格下方左侧（无底色、mini 钮）。 */
+    const wrap = this._el("div", "tbl");
+    if (t.caption) wrap.appendChild(this._el("div", "mtx-cap", t.caption));
+    wrap.appendChild(mtx);
     if (hasActions) {
       const bar = this._el("div", "tbl-actions");
       for (const a of t.actions) {
