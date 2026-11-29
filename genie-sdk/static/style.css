@@ -394,8 +394,8 @@ button:not(:disabled):active,.tool-btn:not(:disabled):active,.tb-btn:not(:disabl
 /* 面板身份行（2026-11-25 去图标）：只留名字——单例面板的身份就是它的
  * 名字，图标是多余装饰（站长拍）。 */
 .pane-id {
-  display: flex; align-items: center; gap: 10px;
-  padding: 0 0 6px;
+  display: flex; align-items: center; gap: 8px;   /* 与 .card-head 同 gap */
+  padding: 8px 0 4px;                             /* 与 .card-head 同内距 = 卡头同高 */
 }
 .pane-id-name {
   font-size: var(--fs-base); font-weight: 600; color: var(--text-primary);
@@ -1564,7 +1564,8 @@ body.auth-locked #v2-conn { background: transparent; }
 /* 图标素材（2026-11-24 定型 34 枚）：PNG 那套与上面 svg 同尺寸规则。
  * previewEl() 有素材就出 <img class="pv-img">，没有才回退内联 SVG。 */
 .pv-img { display: block; object-fit: contain; width: 26px; height: 26px; }
-.obj-preview .pv-img { width: 40px; height: 40px; }
+/* 卡头/身份行图标（2026-11-29 站长拍：小一号、全站同一尺寸）：22px 图 / 26px 框 */
+.obj-preview .pv-img { width: 22px; height: 22px; }
 .pane-empty-state .empty-ic .pv-img { width: 34px; height: 34px; }
 .empty-state .empty-ic .pv-img { width: 44px; height: 44px; }
 .tool-btn .pv-img { width: 20px; height: 20px; }
@@ -1965,29 +1966,6 @@ body.result-mode #submit .pv-img { display: none; }
  * 其余（如行内其它控件）的 .inwrap 仍走 flex:1。
  * 2026-10-21：chip/删除钮钉死不可压缩（此前名字输入吃掉整行，类型 chip
  * 被挤成 "co…" 三个字母+省略号）。 */
-/* 卡头名字 = 身份（只读，2026-11-23）：改名会断引用，GUI 不再提供
- * 原地编辑；显示成与卡片标题同字重的静态文本。 */
-.card-head .card-name {
-  display: inline-flex;
-  align-items: center;
-  color: var(--text-primary);
-  font: 600 13px/1.3 var(--font-ui, inherit);
-  font-size: var(--fs-base);
-  height: 26px;
-  padding: 0 6px;
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.card-head .card-name.card-name-ro { cursor: default; }
-/* 对象名退为次要小字（2026-11-29 站长拍：卡头主标题 = 固定类型标签） */
-.card-head .card-name-sub {
-  font-size: var(--fs-xs); color: var(--text-muted);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  max-width: 40%; flex: 0 1 auto; cursor: default;
-}
 /* 类型 chip（四对象族同一 .tag.type，身份度高于次级 detail chip） */
 .card-head .tag.type {
   flex: 0 0 auto; font-weight: 600; color: var(--text-secondary);
@@ -2006,12 +1984,12 @@ body.result-mode #submit .pv-img { display: none; }
  * 2026-10-21：去掉底与描边——带框的 56px 方块读作一个"按钮"，而它其实是
  * 这枚对象的缩略图；留白靠 gap 而不是边框。 */
 .obj-preview {
-  flex: none; width: 44px; height: 44px;
+  flex: none; width: 26px; height: 26px;
   display: inline-flex; align-items: center; justify-content: center;
   background: none; border: 0;
   border-radius: var(--radius-sm); overflow: hidden;
 }
-.obj-preview svg { width: 40px; height: 40px; display: block; }
+.obj-preview svg { width: 22px; height: 22px; display: block; }
 
 /* 块头升级为分组带：2026-10-21 统一到全局 .sec-head 刻度（28px / 12px / 600）。
  * 旧覆盖把卡内节头放大到 15px + 34px 色块，与检查器"范围/求解/边界"两套语言。 */

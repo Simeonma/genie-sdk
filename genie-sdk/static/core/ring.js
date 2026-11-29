@@ -22,7 +22,8 @@ export function snapshot(batch) {
   const evs = batch.events || [];
   const base = (batch.since || 0) - evs.length;
   const lines = [];
-  let cfg = null, cfgSeq = (batch.since || 0), lastProgress = null;
+  let cfg = null, resolved = null, cfgSeq = (batch.since || 0),
+      lastProgress = null;
   for (let i = 0; i < evs.length; i++) {
     const ev = evs[i], seq = base + i;
     if (ev.ev === "out") {
@@ -49,6 +50,9 @@ export function snapshot(batch) {
       if (!ev.ok && ev.err) lines.push({ seq, kind: "stderr", text: nl(ev.err) });
     } else if (ev.ev === "cfg") {
       cfg = ev.cfg;
+      /* 求值孪生（2026-11-29）：worker 随 cfg 发来的同形状视图，表达式槽
+       * 已解成数值——3D/派生读数吃 displayCfg，不吃文档形状。 */
+      resolved = ev.resolved || null;
       cfgSeq = seq;
     }
   }
@@ -56,6 +60,7 @@ export function snapshot(batch) {
     lines,
     busy: !!batch.busy,
     cfg,
+    resolved,
     cfg_seq: cfg ? cfgSeq : (batch.since || 0),
     job_progress: lastProgress,
   };

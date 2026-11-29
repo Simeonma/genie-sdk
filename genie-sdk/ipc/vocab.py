@@ -105,9 +105,18 @@ def out(text, kind=None, data=None):
     return m
 
 
-def cfg(snapshot):
-    """Model projection (a SimConfig-shaped dict, sent up the pipe unchanged; snapshot fields only, no meta fields)."""
-    return {"ev": EV_CFG, "cfg": snapshot}
+def cfg(snapshot, resolved=None):
+    """Model projection (a SimConfig-shaped dict, sent up the pipe unchanged;
+    snapshot fields only, no meta fields).
+
+    ``resolved`` (2026-11-29) is the same projection with every expression
+    slot evaluated — the rendering twin (3D / derived readouts). Omitted when
+    absent (evaluation failed: a half-evaluated twin would be a second truth).
+    """
+    m = {"ev": EV_CFG, "cfg": snapshot}
+    if resolved is not None:
+        m["resolved"] = resolved
+    return m
 
 
 def done(id, ok, err=None):

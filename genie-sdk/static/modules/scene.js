@@ -175,7 +175,8 @@ export function renderRibbonMeta() {
   const el = $("ribbon-meta");
   if (!el) return;
   if (!cfg) { el.replaceChildren(); return; }
-  const conf = fdtdConfig(cfg);
+  /* 派生读数吃 displayCfg（求值孪生）：表达式域的尺寸遥测也是数，不是字串 */
+  const conf = fdtdConfig(displayCfg || cfg);
   const dom = conf.domain || {};
   /* 放置词汇 v2（2.0.6a1）：域 = center + size（µm 遥测读三轴全幅） */
   const sizeOf = (i) => {

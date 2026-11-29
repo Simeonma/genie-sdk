@@ -126,10 +126,10 @@ export function renderParamsPane() {
   };
   FormPanel.renderPage(PARAM_SCHEMA(names, params, setValue,
     removeParam, createParam), body);
-  /* 卡头 = 区块名 Parameters（2026-11-29 站长拍：非对象页卡头写"哪一块"，
-   * 不写 Settings——每张卡都是 settings 卡，那句话信息量为零）。 */
+  /* 卡头 = [图标][Parameters]（2026-11-29 站长拍：非对象页卡头写"哪一块"，
+   * 且与对象卡头同一套 [预览图标][类型标签]——纯文字行在图标旁是断档）。 */
   c.appendChild(FormPanel._card(
-    [FormPanel._el("span", "pane-id-name", "Parameters")], body));
+    FormPanel._objHead("params", "Parameters"), body));
 }
 
 /* 参数卡（2026-11-29 站长拍）：一张表（Name 只读 / Value 可编 / 行尾 ✕）；
@@ -174,10 +174,10 @@ export function PARAM_SCHEMA(names, params, setValue, removeParam,
         ? _parseParamInput(t).err || null : null),
       onSet: (t) => { ghost.value = t; maybeCreate(); } },
   ] });
-  /* 卡头已写 Parameters：无节头（同名不写第二遍）、表题空、无页顶
-   * 说明（2026-11-29 站长拍）。 */
-  return { sections: [{ type: "section", key: "params", title: "",
-    open: true, headless: true, items: [
+  /* 卡头 Parameters（页身份）+ 节 Global parameter settings（设置块），
+   * 与 FDTD solver 页同构；表题空、无页顶说明（2026-11-29 站长拍）。 */
+  return { sections: [{ type: "section", key: "params",
+    title: "Global parameter settings", open: true, items: [
       { type: "table", caption: "",
         cols: [{ label: "name" }, { label: "value" }],
         rows,

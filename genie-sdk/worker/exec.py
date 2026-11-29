@@ -84,6 +84,20 @@ class ExecContext:
             for n, rec in getattr(self, "post_recipes", {}).items()]
         return snap
 
+    def gui_snapshot_resolved(self):
+        """Evaluated twin of :meth:`gui_snapshot` for rendering (3D / ribbon).
+
+        Same view shape, every expression slot resolved by
+        ``genie_protocol.resolve`` — the GUI never evaluates expressions
+        (one evaluator only). ``None`` when any expression fails: a
+        half-evaluated twin would be a second truth, so the display layer
+        falls back to the document shape (errors surface at validate/run).
+        """
+        try:
+            return self.model.to_view(resolved=True)
+        except Exception:  # noqa: BLE001 — bad expression: no resolved twin
+            return None
+
     # -- exec (the execution plane, the only write channel)------------------------------------
 
     def exec_op(self, op: dict) -> None:
@@ -91,7 +105,7 @@ class ExecContext:
         ok, err = self._run(op["code"], op.get("fresh", False),
                             op.get("echo", True))
         # unconditional cfg snapshot: emitted even on failure (the current live model)
-        self.emit(ipc.cfg(self.gui_snapshot()))
+        self.emit(ipc.cfg(self.gui_snapshot(), self.gui_snapshot_resolved()))
         self.emit(ipc.done(op["id"], ok, err))
 
     def _run(self, code: str, fresh: bool, echo: bool):

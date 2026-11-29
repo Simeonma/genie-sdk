@@ -207,24 +207,6 @@ export const KIT = {
     return this._row(label, ...parts);
   },
 
-  /* 范围两槽：行与单位规则全走 _row（唯一行资产），这里只补 min/max 角色
-   * （placeholder + aria）——旧版自建 label/fctl 是第二套行实现。
-   * data-path 保持 .0/.1：cfg 仍是 [lo, hi] 数组（校验/线格式不受扰）。 */
-  _rangeRow(label, path, arr, hintKind) {
-    const mk = (slot, tag) => {
-      const wrap = this._input(path + "." + slot,
-        Array.isArray(arr) ? arr[slot] : undefined, "num", hintKind);
-      const inp = wrap.querySelector("input");
-      if (inp) {
-        inp.placeholder = tag;
-        inp.setAttribute("aria-label", label + " " + tag);
-        inp.title = label + " " + tag;
-      }
-      return wrap;
-  };
-    return this._row(label, mk(0, "min"), mk(1, "max"));
-  },
-
   /* L-35 拔线：_matMode/_writeBack 的写腿已删（随 M4 重接）。 */
 
   _card(headChildren, bodyEl) {
@@ -300,7 +282,6 @@ export const KIT = {
       return;
     }
     if (it.type === "table") { host.appendChild(this._table(spec, it)); return; }
-    if (it.type === "range") { host.appendChild(this._rangeTable(spec, it)); return; }
     if (it.type === "note") {
       host.appendChild(this._el("div", "note", it.text)); return;
     }
@@ -494,129 +475,6 @@ export const KIT = {
       it.onRow(vals, ins);
   };
     for (const i of ins) i.addEventListener("change", fire);
-  },
-
-  /* 范围编辑器（2026-11-25 站长拍，公共件）：min / max / center / size 四列
-   * **同时可编辑**——改任一个，另两个派生值立即重算；写回仍是 (lo, hi) 元组。
-   * fdtd 域、mode 截面、monitor/source/geometry 的窗口都用它。 */
-  _rangeTable(spec, it) {
-    const unitKind = it.unit || null;
-    const u = this._fieldUnit(unitKind);
-    const ul = u ? u.label : "";
-    /* 列序是**卡片内容**（2026-11-25 站长拍）：必须由 spec.order 给出，
-     * kit 不预设、不兜底（缺了就是 schema 写错，直接大声报）。 */
-    const ORDER = it.order;
-    if (!Array.isArray(ORDER) || !ORDER.length)
-      throw new Error("range item needs `order` (e.g. [\"center\",\"size\",\"min\",\"max\"])");
-    /* 第二列两种叫法：size（fdtd 域范围）或 span（频段）；同一套换算。 */
-    const WIDTH = ORDER.includes("span") ? "span" : "size";
-    /* 可选首格（2026-11-27 站长拍）：一行 5 列——首格放一个控件（如
-     * frequency/wavelength 下拉），后面仍是 range 四列互算。 */
-    const lead = it.lead || null;
-    const cols = (lead ? [{ label: lead.header || "" }] : [])
-      .concat(ORDER.map((label) => ({ label, unit: ul })));
-    const rows = (it.rows || []).map((r) => {
-      if (r.centerOnly) {
-        /* 传播轴那一行：只有 center 可编（它就是这个轴的 position），
-         * 其余三格不提供输入（空白、不可编辑，2026-11-25 站长拍）。 */
-        const cells = ORDER.map((name) => {
-          const inp = this._mtxInput(
-            name === "center" ? r.position : undefined, unitKind);
-          if (name !== "center") {
-            inp.disabled = true;
-            inp.placeholder = "—";   /* 不提供的栏：横杠，不留空 */
-          }
-          return inp;
-        });
-        const center = cells[ORDER.indexOf("center")];
-        this._edit(center);
-        center.addEventListener("change", () => {
-          const v = this._numFromInput(center, u);
-          if (v == null) {
-            this._reject(center, "not a number — try 0.5[um] or 500[nm]");
-            return;
-          }
-          this._clearFieldError(center);
-          r.onCenter(v);
-        });
-        if (lead) cells.unshift(this._ctl(it, lead, true).el);
-        return { label: r.label, cells };
-      }
-      const v0 = Array.isArray(r.value) ? r.value.map(Number) : [NaN, NaN];
-      const val = {
-        center: (v0[0] + v0[1]) / 2, size: v0[1] - v0[0],
-        span: v0[1] - v0[0], min: v0[0], max: v0[1],
-      };
-      const ins = {};
-      for (const name of ORDER) ins[name] = this._mtxInput(val[name], unitKind);
-      const apply = (lo, hi) => {
-        ins.min.value = this._dispVal(unitKind, lo);
-        ins.max.value = this._dispVal(unitKind, hi);
-        ins.center.value = this._dispVal(unitKind, (lo + hi) / 2);
-        ins[WIDTH].value = this._dispVal(unitKind, hi - lo);
-        for (const name of ORDER) this._clearFieldError(ins[name]);
-      };
-      const fire = (which) => () => {
-        const v = {};
-        for (const name of ORDER) v[name] = this._numFromInput(ins[name], u);
-        for (const name of ORDER) {
-          if (String(ins[name].value).trim() && v[name] == null)
-            this._reject(ins[name], "not a number — try 0.5[um] or 500[nm]");
-        }
-        /* range 表四列互算（center/size/min/max）要求数字：表达式只能填单
-         * 值格（表达式槽归服务端求值，四列反算在这里做不了）。 */
-        const exprSlot = ORDER.find((n) => typeof v[n] === "string");
-        if (exprSlot) {
-          this._reject(ins[exprSlot],
-            "range 表只接受数字；表达式请填单值参数格");
-          return;
-        }
-        let lo, hi;
-        if (which === "center" || which === WIDTH) {
-          /* 改中心/宽度：只需这两格有值；min/max 由 apply 回填。
-           * （旧版要求四格全有值——新建对象的空行永远写不进去。） */
-          if (v.center == null || v[WIDTH] == null) {
-            if (v.center == null) this._reject(ins.center, "need center and size (or min and max)");
-            else this._reject(ins[WIDTH], "need center and size (or min and max)");
-            return;
-          }
-          const s = v[WIDTH];
-          const zok = it.allowZero === true;
-          if (zok ? s < 0 : !(s > 0)) {
-            this._reject(ins[WIDTH],
-              zok ? "span must be ≥ 0" : "span must be > 0");
-            return;
-          }
-          lo = v.center - s / 2; hi = v.center + s / 2;
-        } else {
-          /* 改边界：只需 min/max 两格有值。 */
-          if (v.min == null || v.max == null) {
-            this._reject(ins[which], "need min and max (or center and size)");
-            return;
-          }
-          if (it.allowZero === true ? v.max < v.min : !(v.max > v.min)) {
-            this._reject(ins[which],
-              it.allowZero === true ? "min must be ≤ max" : "min must be < max");
-            return;
-          }
-          lo = v.min; hi = v.max;
-        }
-        apply(lo, hi);
-        r.onSet([lo, hi]);
-      };
-      for (const name of ORDER) {
-        this._edit(ins[name]);
-        ins[name].addEventListener("change", fire(name));
-      }
-      const cells = ORDER.map((name) => ins[name]);
-      if (lead) cells.unshift(this._ctl(it, lead, true).el);
-      return { label: r.label, cells };
-    });
-    const mtx = this._matrix({ cols, rows, min: 52 });
-    const wrap = this._el("div", "tbl");
-    if (it.caption) wrap.appendChild(this._el("div", "mtx-cap", it.caption));
-    wrap.appendChild(mtx);
-    return wrap;
   },
 
   _table(spec, t) {

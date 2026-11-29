@@ -125,21 +125,42 @@ export const MODE_FIELDS = ["axis", "position", "center", "size",
   "boundary", "wavelength", "n_modes", "n_ref",
   "rotate_axis", "rotate_angle", "rotate_radius"];
 
-/* 放置词汇 v2（2.0.6a1）：center+size 槽对 → (lo, hi) 互算（UI 表仍以
- * min/max 形展示，落盘写 center/size）。fdtd 全槽；mode 槽级 null。
- * allowZero（2.0.8a1，仅 domain）：size=0 的轴仍显示零宽行（min=max=
- * center）——该轴=一格，用户可直接改长度。 */
-function csRange(center, size, i, allowZero) {
-  const ci = Array.isArray(center) ? Number(center[i]) : NaN;
-  const si = Array.isArray(size) ? Number(size[i]) : NaN;
-  return isFinite(ci) && isFinite(si) && (allowZero ? si >= 0 : si > 0)
-    ? [ci - si / 2, ci + si / 2] : null;
+/* 原生对表（2026-11-29 站长拍，A 案）：范围表 = wire 原生对（center/size），
+ * 2 行 × x/y/z 3 列；格子是单值格——数字或表达式（表达式槽原样写模型，
+ * 求值归服务端 resolve，生效值看 resolved 遥测）。min/max 词汇退役：
+ * 四列互算与本地 size 守卫删除（守卫归 run 时 validate_for_ui 红框）。
+ * centerOnly 轴（传播轴/非活动轴）只编 center，size 格显 —。 */
+function CS_PAIR_TABLE({ caption, path, center, size, setSlot, centerOnly }) {
+  const AX = ["x", "y", "z"];
+  const val = (arr, i) => (Array.isArray(arr) ? arr[i] : undefined);
+  const cell = (field, i) => {
+    const c = {
+      kind: "num", path: path + "." + field + "." + i, unit: "len",
+      value: val(field === "center" ? center : size, i),
+      onSet: (v) => setSlot(i, field, v),
+    };
+    if (field === "size" && centerOnly && centerOnly.includes(i))
+      c.disabled = true;
+    return c;
+  };
+  return { type: "table", caption,
+    cols: AX.map((a) => ({ label: a, unit: "µm" })),
+    rows: [
+      { label: "center", cells: AX.map((a, i) => cell("center", i)) },
+      { label: "size", cells: AX.map((a, i) => cell("size", i)) },
+    ] };
 }
 
-function csCommit(commit, cur, key, i, val) {
-  const arr = (Array.isArray(cur) ? cur.slice() : [null, null, null]);
-  arr[i] = val;
-  commit(key, `[${arr.map((x) => x == null ? "None" : py(x)).join(", ")}]`);
+/* 整对物化的公共读法：槽位保真（表达式串原样保留，不做 typeof number
+ * 强转——否则改一格会把别的格的表达式悄悄冲成 0）；center 未设槽补
+ * fill（fdtd/source/monitor = 0，mode = null），size 未设槽写 None。 */
+function csPair(center, size, fill = 0) {
+  return {
+    c: [0, 1, 2].map((k) =>
+      (Array.isArray(center) && center[k] != null) ? center[k] : fill),
+    z: [0, 1, 2].map((k) =>
+      (Array.isArray(size) && size[k] != null) ? size[k] : null),
+  };
 }
 
 /* range 行写回 = 一条 exec 写 center+size（一次往返；source 的
@@ -155,7 +176,6 @@ const MODE_FACES = { x: ["y_min", "y_max", "z_min", "z_max"],
 
 export function DOMAIN_SCHEMA(cfg, commit, gs, setGs, gmon, setGm) {
   const d = (cfg && cfg.domain) || {};
-  const range = (a) => csRange(d.center, d.size, "xyz".indexOf(a));
   const hasTable = ["x", "y", "z"].some((a) => d[`${a}_spacing`]);
   const bnd = d.boundary || {};
   const kindOf = (f) => (bnd[f] || {}).kind || "";
@@ -171,26 +191,18 @@ export function DOMAIN_SCHEMA(cfg, commit, gs, setGs, gmon, setGm) {
    * 按 kind 补/清（L-62，GUI 不写默认值）。 */
   const setFaceKind = (f, kind) => commitFace(f, { kind });
 
-  /* 1. General settings —— 域放置（center/size，表内 min/max 互算）+ 时间步进 */
-  const rangeRows = ["x", "y", "z"].map((a, i) => ({
-    label: a,
-    value: range(a),
-    onSet: (v) => {
-      const c = [0, 1, 2].map((k) =>
-        (Array.isArray(d.center) ? Number(d.center[k]) : 0) || 0);
-      const z = [0, 1, 2].map((k) =>
-        (Array.isArray(d.size) && d.size[k] != null) ? d.size[k] : null);
-      c[i] = (v[0] + v[1]) / 2;
-      z[i] = v[1] - v[0];
-      csWrite("fdtd", c, z);        /* 一条 exec 写对（同 source 先例） */
-    },
-  }));
+  /* 1. General settings —— 域放置（center/size 原生对表）+ 时间步进 */
+  const setSlot = (i, field, v) => {
+    const { c, z } = csPair(d.center, d.size);
+    (field === "center" ? c : z)[i] = v;
+    csWrite("fdtd", c, z);          /* 一条 exec 写对（同 source 先例） */
+  };
 
   const sections = [{
     type: "section", key: "domain:general", title: "General settings", open: true,
     items: [
-      { type: "range", caption: "Domain range", unit: "len",
-        order: ["center", "size", "min", "max"], rows: rangeRows },
+      CS_PAIR_TABLE({ caption: "Domain range", path: "domain",
+        center: d.center, size: d.size, setSlot }),
       { type: "table", caption: "fdtd solver control",
         cols: [{ label: "time", unit: "fs" }, { label: "CFL" },
                { label: "auto shutoff" }],
@@ -353,7 +365,8 @@ export function DOMAIN_SCHEMA(cfg, commit, gs, setGs, gmon, setGm) {
 }
 
 /* ══════════════════ mode 卡（2026-11-25 站长拍）══════════════════
- * 与 fdtd 同一副面板：节 → 题目 → 控件/表；范围四列公共件；Boundary
+ * 与 fdtd 同一副面板：节 → 题目 → 控件/表；范围 = center/size 原生对
+ * 表（传播轴只编 center）；Boundary
  * type → Bloch → PML；Auto/Manual 基础网格。数据来自 mode 求解器自己的
  * 包络（cfg.solvers 里 kind=mode），不是扁平 config。 */
 export function MODE_SCHEMA(cfg, commit, solverName) {
@@ -366,7 +379,6 @@ export function MODE_SCHEMA(cfg, commit, solverName) {
   const [t1, t2] = [edges[0][0], edges[2][0]];
   const bo = mc.boundary || {};
   const kindOf = (f) => (bo[f] || {}).kind || "";
-  const range = (a) => csRange(d.center, d.size, "xyz".indexOf(a));
   const commitFace = (f, face) => {
     const cur = mc.boundary || {};
     const nb = {};
@@ -380,6 +392,7 @@ export function MODE_SCHEMA(cfg, commit, solverName) {
   const nRef = (v) => (typeof v === "string" ? v : (v == null ? "" : String(v)));
 
   const IDX = { x: 0, y: 1, z: 2 };
+  const propI = "xyz".indexOf(axis);
   /* 换轴 = 只写 axis；新轴的横轴窗口/网格/边界与失效旋转由
    * core/model 的 resolver 按 axis 产出（L-62，GUI 不写默认值）。 */
   const switchAxis = (v) => commit("axis", py(v));
@@ -390,16 +403,17 @@ export function MODE_SCHEMA(cfg, commit, solverName) {
       { type: "row", label: "Propagation axis", controls: [{
           kind: "select", value: axis, options: ["x", "y", "z"], rerender: true,
           onPick: (v) => switchAxis(v) }] },
-      { type: "range", caption: "Domain range", unit: "len",
-        order: ["center", "size", "min", "max"],
-        rows: ["x", "y", "z"].map((a, i) => (a === axis
-          ? { label: a, centerOnly: true, position: d.position,
-              onCenter: (v) => commit("position", py(v)) }
-          : { label: a, value: range(a),
-              onSet: (v) => {
-                csCommit(commit, d.center, "center", i, (v[0] + v[1]) / 2);
-                csCommit(commit, d.size, "size", i, v[1] - v[0]);
-              } })) },
+      CS_PAIR_TABLE({ caption: "Domain range", path: "mode",
+        center: [0, 1, 2].map((k) => (k === propI ? d.position
+          : (Array.isArray(d.center) ? d.center[k] : undefined))),
+        size: d.size,
+        centerOnly: [propI],       /* 传播轴 = position，只编 center */
+        setSlot: (i, field, v) => {
+          if (i === propI) { commit("position", py(v)); return; }
+          const { c, z } = csPair(d.center, d.size, null);  /* mode 槽级 null */
+          (field === "center" ? c : z)[i] = v;
+          csWrite(name, c, z);     /* 一条 exec 写对（同 domain 先例） */
+        } }),
       { type: "table", caption: "mode solver control",
         cols: [{ label: "Wavelength", unit: "µm" }, { label: "Modes" },
                { label: "Search index" }],
@@ -609,14 +623,15 @@ function wavelengthLiteral(s) {
 
 
 /* ══════════════════ FDTD ▸ mesh（2026-11-25 站长拍）═════════════════
- * 与 fdtd/mode 同一副面板：General settings = Domain range（四列）+ Refine
- * method（factor | absolute）+ Refinement（一行 x/y/z）+ Growth。 */
+ * 与 fdtd/mode 同一副面板：General settings = Range（center/size 原生对
+ * 表）+ Refine method（factor | absolute）+ Refinement（一行 x/y/z）+
+ * Growth。addr = 实例地址（整对写一条 exec）。 */
 let MESH_METHOD = null;
 let SIM_UNIT = "frequency";
 /* 本次会话里哪些 source 选了 Use global（不落文档；重开即普通值）。 */
 const LOCKED = new Set();      /* 视图偏好：factor | absolute（不落模型） */
 
-export function MESH_SCHEMA(cfg, commit, m) {
+export function MESH_SCHEMA(cfg, commit, addr, m) {
   const useAbs = MESH_METHOD
     ? MESH_METHOD === "absolute"
     : ["x", "y", "z"].some((a) => m[`d${a}`] != null);
@@ -633,16 +648,13 @@ export function MESH_SCHEMA(cfg, commit, m) {
   return { sections: [{
     type: "section", key: "mesh:general", title: "General settings", open: true,
     items: [
-      { type: "range", caption: "Range", unit: "len",
-        order: ["center", "size", "min", "max"],
-        rows: ["x", "y", "z"].map((a, i) => ({
-          label: a,
-          value: csRange(m.center, m.size, i),
-          onSet: (v) => {
-            csCommit(commit, m.center, "center", i, (v[0] + v[1]) / 2);
-            csCommit(commit, m.size, "size", i, v[1] - v[0]);
-          },
-        })) },
+      CS_PAIR_TABLE({ caption: "Range", path: "mesh",
+        center: m.center, size: m.size,
+        setSlot: (i, field, v) => {
+          const { c, z } = csPair(m.center, m.size);
+          (field === "center" ? c : z)[i] = v;
+          csWrite(addr, c, z);   /* 一条 exec 写对（同 domain 先例） */
+        } }),
       /* 方法与渐变率放在同一张表（2026-11-25 站长拍）：都是"怎么加密"的控制量 */
       { type: "table", caption: "Mesh control",
         cols: [{ label: "Refine method" }, { label: "Growth rate" }],
@@ -667,36 +679,54 @@ export function MESH_SCHEMA(cfg, commit, m) {
 
 /* ══════════════════ Spectrum + Temporal（2026-11-28 站长拍）══════════════
  * 全局 source 与所有 source 卡共用这一副长相：
- *   Spectrum = 1×5 范围表（首格 frequency/wavelength 切换 + center/span/
- *              min/max 四列互算）
+ *   Spectrum = 首格 frequency/wavelength 切换 + min/max 两格（行级写回；
+ *              写腿数字换算归频率，表达式暂不支持——onBand 各卡以
+ *              center/span 物化，符号合成不在本地做）
  *   Temporal = delay / phase / amplitude 三列
  * 数据与写腿由调用方给；SIM_UNIT 是同一份视图状态：在哪张卡切频率/波长，
  * 所有卡一起跟。 */
 function spectrumTiming({ band, temporal, path, onBand, onTemporal }) {
   const wl = SIM_UNIT === "wavelength";
+  const unit = wl ? "len" : "freq";
   const pair = band ? (wl ? [C0 / band[1], C0 / band[0]] : band) : null;
-  const cell = (field, value, unit, hint) => {
+  const cell = (field, value, unitKind, hint) => {
     const c = { kind: "num", path: `${path}.${field}`, value };
-    if (unit) c.unit = unit;
+    if (unitKind) c.unit = unitKind;
     if (hint) c.hint = hint;
     c.onSet = (v) => onTemporal(field, v);
     return c;
   };
+  const bandCell = (slot) => ({
+    kind: "num", path: `${path}.band.${slot}`, unit,
+    value: pair ? pair[slot] : undefined,
+  });
   const out = [{
-    type: "range", caption: "Spectrum", unit: wl ? "len" : "freq",
-    order: ["center", "span", "min", "max"],
-    lead: { kind: "select", value: wl ? "wavelength" : "frequency",
-            options: ["frequency", "wavelength"], rerender: true,
-            header: "", onPick: (v) => { SIM_UNIT = v; } },
-    rows: [{ value: pair,
-      onSet: (v) => {
+    type: "table", caption: "Spectrum",
+    cols: [{ label: "" },
+      { label: "min", unit: wl ? "µm" : "THz" },
+      { label: "max", unit: wl ? "µm" : "THz" }],
+    rows: [{
+      cells: [
+        { kind: "select", value: wl ? "wavelength" : "frequency",
+          options: ["frequency", "wavelength"], rerender: true,
+          onPick: (v) => { SIM_UNIT = v; } },
+        bandCell(0), bandCell(1)],
+      unit, badMsg: "band takes numbers only — expressions are not wired here",
+      validate: (vals) => {
+        if (vals.some((v) => !(v > 0)))
+          return { index: 0, msg: "band values must be positive" };
+        if (vals[1] <= vals[0])
+          return { index: 1,
+            msg: (wl ? "wavelength" : "frequency") + "s must be ascending" };
+        return null;
+      },
+      onRow: (vals) => {
         let lo, hi;
-        if (wl) {
-          if (!(v[0] > 0) || !(v[1] > 0)) return;
-          lo = C0 / v[1]; hi = C0 / v[0];
-        } else { lo = v[0]; hi = v[1]; }
-        if (hi > lo) onBand([lo, hi]);
-      } }],
+        if (wl) { lo = C0 / vals[1]; hi = C0 / vals[0]; }
+        else { lo = vals[0]; hi = vals[1]; }
+        onBand([lo, hi]);
+      },
+    }],
   }];
   /* temporal == null = monitor 版（测量侧无时域参数），只出 Spectrum */
   if (temporal != null) {
@@ -821,10 +851,9 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
         text: "temporarily unavailable — capability redesign in progress" }] }];
 
   } else {
-    /* plane_wave（2026-11-28 站长拍）：位置/窗口 = Domain range 四列表
-     * （mode 同款；传播轴行 centerOnly，横轴行 range → 整份写 center+size，
-     * 未设分量补 0、未设槽写 None——wire 的 center 是整份 Vec3，无逐轴字段，
-     * 表格换算必须物化整份，同 Spectrum center/span 的换算先例）。
+    /* plane_wave（2026-11-28 站长拍）：位置/窗口 = Domain range 原生对表
+     * （mode 同款；传播轴 centerOnly，槽位写值整份物化 center+size，
+     * 未设分量补 0、未设槽写 None——wire 的 center 是整份 Vec3，无逐轴字段）。
      * 传播 = axis 下拉 + direction 下拉；θ/φ = Incidence 表（Rotation 同形）；
      * ψ = 单输入（偏振角，替代 soft source 的复数 polarization）。 */
     const IDX = { x: 0, y: 1, z: 2 };
@@ -832,14 +861,9 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
     const center = Array.isArray(s.center) ? s.center : null;
     const size = Array.isArray(s.size) ? s.size : null;
     const hasSize = size && size.some((x) => x != null);
-    const rangeOf = (a) => {
-      const k = IDX[a], c = center && center[k], w = size && size[k];
-      return (typeof c === "number" && typeof w === "number")
-        ? [c - w / 2, c + w / 2] : null;
-    };
     const setPlacement = (mut) => {
       const c = [0, 1, 2].map((k) =>
-        (center && typeof center[k] === "number") ? center[k] : 0.0);
+        (center && center[k] != null) ? center[k] : 0.0);
       const z = [0, 1, 2].map((k) =>
         (size && size[k] != null) ? size[k] : null);
       if (axis) z[IDX[axis]] = null;     /* 传播槽恒 null（wire 契约） */
@@ -870,17 +894,11 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
             value: s.direction, options: ["+", "-"],
             onSet: (v) => commit("direction", py(v)) },
         ] }] },
-      { type: "range", caption: "Domain range", unit: "len",
-        order: ["center", "size", "min", "max"],
-        rows: ["x", "y", "z"].map((a) => (a === axis
-          ? { label: a, centerOnly: true,
-              position: center && center[IDX[a]],
-              onCenter: (v) => setPlacement((c) => { c[IDX[a]] = v; }) }
-          : { label: a, value: rangeOf(a),
-              onSet: (v) => setPlacement((c, z) => {
-                c[IDX[a]] = (v[0] + v[1]) / 2;
-                z[IDX[a]] = v[1] - v[0];
-              }) })) },
+      CS_PAIR_TABLE({ caption: "Domain range", path: "source",
+        center, size, centerOnly: axis ? [IDX[axis]] : [],
+        setSlot: (i, field, v) => setPlacement((c, z) => {
+          (field === "center" ? c : z)[i] = v;
+        }) }),
       { type: "table", caption: "Angles",
         cols: [{ label: "polar θ (°)" }, { label: "azimuthal φ (°)" },
                { label: "polarization ψ (°)" }],
@@ -1085,9 +1103,12 @@ export const FormPanel = {
        * dx/dy/dz 就在这里——domain 是求解器包络的单件，不单独成页）；
        * mode = mode 求解器卡片（与 fdtd 对称，2D）。2026-11-25：身份行
        * 只留名字（图标多余，删）。 */
-      const ID = { domain: "FDTD solver", mode: "Mode solver",
-                   run: "Run" }[this.current];
-      if (ID) body.appendChild(this._paneId(ID));
+      /* 非对象页身份行也带图标（2026-11-29 站长拍）：与对象卡头同一套
+       * [预览图标][类型标签]；缺图标是视觉断档。 */
+      const ID = { domain: ["solver_fdtd", "FDTD solver"],
+                   mode: ["solver_mode", "Mode solver"],
+                   run: ["play", "Run"] }[this.current];
+      if (ID) body.appendChild(this._paneId(...ID));
     }
 
     switch (this.current) {
@@ -1139,10 +1160,11 @@ export const FormPanel = {
     return e;
   },
 
-  /* 面板身份行（2026-10-21 定案；2026-11-25 去图标）：单例面板开头补一行
-   * 名字（与对象卡同刻度），图标删——多余装饰，名字本身就是身份。 */
-  _paneId(name) {
+  /* 面板身份行（2026-11-29 站长拍：与对象卡头同一套 [预览图标][类型标签]
+   * ——纯文字行在卡头图标旁边是视觉断档）。 */
+  _paneId(iconKey, name) {
     const row = this._el("div", "pane-id");
+    row.appendChild(this._preview(iconKey));
     row.appendChild(this._el("span", "pane-id-name", name));
     return row;
   },
@@ -1313,22 +1335,15 @@ export const FormPanel = {
   _poleOpen: {},      // 单 pole 折叠状态（两级折叠）
   _matShape: {},      // 材料 ε/μ 形态 UI 态（键 addr.base；2.0.8a1）
 
-  /* 对象卡头（2026-11-29 站长拍，全站统一）：[预览图标] [类型标签（主，
-   * 固定——box 就说 Box，改名不改头）] [对象名（次，只读小字；改名走左
-   * 树）] [附加 chip 由调用方追加]。非对象页的卡头 = 区块名（Parameters /
-   * FDTD solver / Domain…）。 */
-  _objHead(iconKey, label, name) {
+  /* 对象卡头（2026-11-29 站长拍，全站统一）：只有 [预览图标][类型标签]。
+   * 对象名不显示（名字在左树；卡头里重复一遍没意义），材料 chip 也不放
+   * （材料在卡内 Material settings 里可看可改，头上再挂一遍是噪音）。 */
+  _objHead(iconKey, label) {
     const head = [];
     head.push(this._preview(iconKey));
     const t = this._el("span", "card-title", label);
     t.title = label;
     head.push(t);
-    if (name) {
-      const n = this._el("span", "card-name card-name-sub", name);
-      n.title = "对象名（改名走左侧树）";
-      n.setAttribute("aria-label", name + " name");
-      head.push(n);
-    }
     return head;
   },
 
@@ -1439,8 +1454,8 @@ export const FormPanel = {
           + literal + ")", { echo: false }).catch(() => {});
       };
       const wrap = this._el("div", "pane-body");
-      this.renderPage(MESH_SCHEMA(this.cfg || {}, commit, m), wrap);
-      body.appendChild(this._card(this._objHead("mesh", "Mesh", m.name), wrap));
+      this.renderPage(MESH_SCHEMA(this.cfg || {}, commit, addr, m), wrap);
+      body.appendChild(this._card(this._objHead("mesh", "Mesh"), wrap));
     }
   },
 
@@ -1500,7 +1515,7 @@ export const FormPanel = {
       };
       const inner = document.createDocumentFragment();
       const headChildren = this._objHead("mat_" + mt.type,
-        MAT_TYPE_LABEL[mt.type] || mt.type, mt.name);
+        MAT_TYPE_LABEL[mt.type] || mt.type);
       headChildren.push(this._delBtn("materials", i));
       inner.appendChild(this._colorRow(mt, addr));
       if (mt.type === "const") {
@@ -1628,8 +1643,7 @@ export const FormPanel = {
       this.renderPage(GEOMETRY_SCHEMA(this.cfg || {}, commit, g, matNames),
         inner);
       const gHead = this._objHead(g.type,
-        GEO_TYPE_LABEL[g.type] || g.type, g.name);
-      if (g.material) gHead.push(this._el("span", "tag", g.material));
+        GEO_TYPE_LABEL[g.type] || g.type);
       gHead.push(this._delBtn("geometry", i));
       body.appendChild(this._card(gHead, inner));
     }
@@ -1656,7 +1670,7 @@ export const FormPanel = {
       const wrap = this._el("div", "pane-body");
       this.renderPage(SOURCE_SCHEMA(this.cfg || {}, commit, src, addr), wrap);
       body.appendChild(this._card(this._objHead(src.type,
-        SRC_TYPE_LABEL[src.type] || src.type, src.name), wrap));
+        SRC_TYPE_LABEL[src.type] || src.type), wrap));
     }
   },
 
@@ -1682,7 +1696,7 @@ export const FormPanel = {
       const wrap = this._el("div", "pane-body");
       this.renderPage(MONITOR_SCHEMA(this.cfg || {}, commit, m, addr), wrap);
       body.appendChild(this._card(this._objHead("mon_" + m.type,
-        MON_TYPE_LABEL[m.type] || m.type, m.name), wrap));
+        MON_TYPE_LABEL[m.type] || m.type), wrap));
     }
   },
 
@@ -1825,12 +1839,19 @@ export function GEOMETRY_SCHEMA(cfg, commit, g, matNames) {
           const v = parseVertices(t);
           if (v) setField("vertices", py(v));
         } }] });
+    const zr = Array.isArray(g.z_range) ? g.z_range.slice() : [null, null];
     polygonItems.push({
-      type: "range", caption: "Extrusion", unit: "len",
-      order: ["center", "size", "min", "max"],
-      rows: [{ label: "z",
-        value: Array.isArray(g.z_range) ? g.z_range : null,
-        onSet: (v) => setField("z_range", py([v[0], v[1]])) }] });
+      type: "table", caption: "Extrusion",
+      cols: [{ label: "z", unit: "µm" }],
+      rows: [["min", 0], ["max", 1]].map(([lab, slot]) => ({
+        label: lab,
+        cells: [{ kind: "num", path: addr + ".z_range." + slot, unit: "len",
+          value: zr[slot],
+          onSet: (v) => {
+            zr[slot] = v;
+            if (zr[0] != null && zr[1] != null)
+              setField("z_range", py([zr[0], zr[1]]));  /* 两格全填才发（box Shape 同规） */
+          } }] })) });
   }
 
   const materialRow = items[0];
@@ -1979,40 +2000,21 @@ export function MONITOR_SCHEMA(cfg, commit, m, addr) {
       rows: [{ cells: [allCell].concat(COMPONENTS.map(cell)) }] }];
   }
 
-  /* 维度/方向行（2026-11-28 站长拍）+ 范围表 **恒定三行**：
-   * 活动轴的 center/size/min/max 可编；非活动轴只有 center 可编
-   * （size/min/max 显 —）；0D = 三行都只有 center。 */
-  const centerOf = (i) => (center && typeof center[i] === "number")
-    ? center[i] : undefined;
-  const rangeRows = AX.map((a, k) => {
-    if (!ds.dir.includes(a)) {
-      return {
-        label: a, centerOnly: true,
-        position: centerOf(k),
-        onCenter: (v) => {
-          const c = [0, 1, 2].map((j) =>
-            (center && typeof center[j] === "number") ? center[j] : 0.0);
-          c[k] = v;
-          commit("center", py(c));
-        },
-      };
+  /* 范围表（2026-11-29 A 案）：center/size 原生对，恒两行三列。非活动轴
+   * 只有 center 可编（size 格显 —，size 槽 null = 整轴）；0D = 三轴都
+   * 只编 center。 */
+  const active = (k) => ds.dir.includes(AX[k]);
+  const centerOnly = [0, 1, 2].filter((k) => !active(k));
+  const setSlot = (i, field, v) => {
+    const { c, z } = csPair(center, size);
+    if (field === "center" && !active(i)) {
+      c[i] = v;
+      commit("center", py(c));      /* 非活动轴只写 center（size = 整轴） */
+      return;
     }
-    return {
-      label: a,
-      value: (centerOf(k) != null && size && typeof size[k] === "number")
-        ? [center[k] - size[k] / 2, center[k] + size[k] / 2]
-        : null,
-      onSet: (v) => {
-        const c = [0, 1, 2].map((i) =>
-          (center && typeof center[i] === "number") ? center[i] : 0.0);
-        const z = [0, 1, 2].map((i) =>
-          (size && size[i] != null) ? size[i] : null);
-        c[k] = (v[0] + v[1]) / 2;
-        z[k] = v[1] - v[0];
-        csWrite(addr, c, z);        /* 一条 exec 写对（同 source 先例） */
-      },
-    };
-  });
+    (field === "center" ? c : z)[i] = v;
+    csWrite(addr, c, z);            /* 一条 exec 写对（同 source 先例） */
+  };
   const dimItems = [{ type: "row", label: "Dimensionality",
     controls: [{ kind: "select", path: "mon.dim",
       value: `${ds.dim}D`, options: ["0D", "1D", "2D", "3D"],
@@ -2028,13 +2030,12 @@ export function MONITOR_SCHEMA(cfg, commit, m, addr) {
   const sections = [{
     type: "section", key: "mon:general", title: "General settings", open: true,
     items: [
-      /* 域放置词汇 v2 同款：center+size ↔ min/max 四列互算；size 槽空
-       * = 整轴（min/max 行空 → 写 null 槽）。写整份物化（同 plane wave
-       * setPlacement 先例）。monitor 的 size 允许 0（allowZero：0 =
-       * 单格，点/线/面监视器）。 */
+      /* 域放置（A 案）：center+size 原生对；size 槽空 = 整轴，写整份物化
+       * （同 plane wave setPlacement 先例）。monitor 的 size 允许 0
+       * （0 = 单格，点/线/面监视器）——守卫归 run 时 validate_for_ui。 */
       ...dimItems,
-      { type: "range", caption: "Domain range", unit: "len", allowZero: true,
-        order: ["center", "size", "min", "max"], rows: rangeRows },
+      CS_PAIR_TABLE({ caption: "Domain range", path: "mon",
+        center, size, centerOnly, setSlot }),
       ...fieldItems,
     ],
   }];

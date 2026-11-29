@@ -75,7 +75,8 @@ def main(read_lines=None, emit=None, env=None) -> None:
     ctx.sweeps = {}
 
     emit(ipc.ready())
-    emit(ipc.cfg(ctx.gui_snapshot()))          # initial emission right after ready
+    emit(ipc.cfg(ctx.gui_snapshot(),           # initial emission right after ready
+                 ctx.gui_snapshot_resolved()))
 
     for line in read_lines:                       # one JSON per line (guaranteed by the session)
         line = line.strip()

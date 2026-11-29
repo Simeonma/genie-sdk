@@ -634,7 +634,7 @@ class Model:
             cfg["solver"] = kind
         return cfg
 
-    def to_view(self) -> dict:
+    def to_view(self, resolved: bool = False) -> dict:
         """The GUI projection: the **document shape** with effective values.
 
         Same ``{model, solvers}`` schema as :meth:`to_document`; the only
@@ -643,6 +643,14 @@ class Model:
         carries ``use_global`` (membership in ``global_source.sources``).
         No flattened copy, no payload wrapper — the form reads one solver
         slot.
+
+        ``resolved=True`` returns the same view with **every expression slot
+        evaluated** (2026-11-29): both halves are walked — ``model``
+        (geometry / materials / parameters) and each solver ``config``
+        (domain / mesh / source / monitor / boundary) — by the single
+        evaluator ``genie_protocol.resolve``. This is the rendering twin
+        (3D / derived readouts); the form keeps the document shape. Errors
+        propagate (the caller decides whether to ship a twin).
         """
         kinds = [getattr(s, "kind", DEFAULT_SOLVER)
                  for s in self._solvers.values()]
@@ -651,11 +659,34 @@ class Model:
         model = effective_model(
             self._document_model(), with_global_source=with_gs,
             with_global_monitor=with_gm)
-        return {
+        view = {
             "model": model,
             "solvers": self.solver_list(
                 model.get("global_source"), model.get("global_monitor")),
         }
+        return self._resolved_view(view) if resolved else view
+
+    @staticmethod
+    def _resolved_view(view: dict) -> dict:
+        """A view with every expression slot evaluated (see :meth:`to_view`).
+
+        One ``resolve_parameters`` call per solver evaluates both halves at
+        once (its walk covers ``model`` and the dispatched ``config``); the
+        model half is identical across solvers. Zero solvers → model only.
+        """
+        from ..param.resolve import resolve_parameters
+        solvers: list = []
+        out_model = None
+        for sv in view.get("solvers") or []:
+            out = resolve_parameters({
+                "model": view["model"],
+                "solver": sv.get("kind") or DEFAULT_SOLVER,
+                "config": sv.get("config") or {}})
+            out_model = out["model"]
+            solvers.append({**sv, "config": out.get("config") or sv.get("config")})
+        if out_model is None:
+            out_model = resolve_parameters({"model": view["model"]})["model"]
+        return {"model": out_model, "solvers": solvers}
 
     def to_document(self) -> dict:
         """The **authoring document** (the ``simconfig.json`` member of a
