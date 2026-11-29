@@ -123,6 +123,32 @@ export function buildToolbar() {
   }
 
   /* FDTD ▸ Simulation：Run（主 CTA，两态）+ Build（预演，伴生钮）。 */
+  /* DESIGN ▸ Materials：两种真类型（const / drude-lorentz）。库材料
+   * （from library）下一批接（L-38）。名字自动编号 mat_N。 */
+  const matBtns = $("tb-mat-btns");
+  if (matBtns) {
+    const mkMatBtn = (type, label) => {
+      const b = document.createElement("button");
+      b.className = "tb-btn tb-add";
+      b.type = "button";
+      b.title = `加一个${label}（genie.add_material(name, '${type}')）`;
+      b.setAttribute("aria-label", label);
+      b.appendChild(previewEl("mat_" + type));
+      b.appendChild(document.createTextNode(label));
+      b.addEventListener("click", () => {
+        const taken = new Set(((cfg && cfg.materials) || [])
+          .map((x) => x.name));
+        let n = 1, name = "mat_" + n;
+        while (taken.has(name)) { n += 1; name = "mat_" + n; }
+        exec("genie.add_material(" + JSON.stringify(name) + ", '" + type
+          + "')", { echo: true }).catch(() => {});
+      });
+      return b;
+    };
+    matBtns.appendChild(mkMatBtn("const", "Const"));
+    matBtns.appendChild(mkMatBtn("lorentz", "Lorentz"));
+  }
+
   /* DESIGN ▸ Structures：七型 primitive（genie.<fdtd>.add_<type>(name)）。
    * 名字自动编号（source/monitor/mesh 同款）；新建对象无 material（wire
    * 必填）——用户在卡里选，模型未提交前不 422。 */

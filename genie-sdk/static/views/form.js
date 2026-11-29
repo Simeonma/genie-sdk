@@ -1226,30 +1226,50 @@ export const FormPanel = {
 
   /* 材料场编辑器（L-35 拔线后 = 只读；写腿随 M4）。2026-11-25 收编：
    * 形态与值行都走 _row（表单行唯一资产），不再手搓 .frow。 */
-  _matEditor(path, mt, base, name) {
+  /* ε/μ 编辑块（M3 2026-11-29）：基值可编；diag 材料每轴可编（空 = 回落
+   * 基值，等同删命名键）。写腿 = set_named(<addr>, eps=…)。 */
+  _matEditor(addr, mt, base, label) {
     const frag = document.createDocumentFragment();
     const AX = ["xx", "yy", "zz"];
     const mode = AX.some((a) => mt[base + "_" + a] !== undefined)
       ? "diag" : "iso";
+    const commit = (field, literal) => exec(
+      "genie.set_named(" + JSON.stringify(addr) + ", " + field + "="
+      + literal + ")", { echo: false }).catch(() => {});
     frag.appendChild(this._row("Shape", this._el("span", "tag",
       mode === "diag" ? "diagonal" : "isotropic")));
+    const cell = (field, value, ph, title) => {
+      const wrap = this._input(addr + "." + field, value, "num");
+      const inp = wrap.querySelector("input");
+      if (ph) inp.placeholder = ph;
+      if (title) inp.title = title;
+      inp.setAttribute("aria-label", label + " " + field);
+      this._edit(inp);
+      inp.addEventListener("change", () => {
+        const t = String(inp.value || "").trim();
+        const v = t ? this._numFromInput(inp, null) : null;
+        if (t && v == null) {
+          this._reject(inp, "not a number");
+          return;
+        }
+        this._clearFieldError(inp);
+        if (!t) {                       /* 空：diag 槽删命名键；基值不删 */
+          if (field !== base) commit(field, "None");
+          return;
+        }
+        commit(field, py(v));
+      });
+      return wrap;
+    };
     if (mode === "iso") {
-      frag.appendChild(this._row(name,
-        this._input(path + "." + base, mt[base], "num")));
+      frag.appendChild(this._row(label, cell(base, mt[base], null,
+        label + " 基值（无量纲；空 = 未设）")));
     } else {
       const bv = mt[base];
-      const wraps = AX.map((a) => {
-        const key = base + "_" + a;
-        const inpWrap = this._input(path + "." + key, mt[key], "num");
-        const inp = inpWrap.querySelector("input");
-        inp.placeholder = bv != null ? String(bv) : "";  /* 空槽 = 回落基值 */
-        inp.dataset.emptyDeletes = "1"; /* 清空 = 删命名键 */
-        inp.title = bv != null ? "empty = base value " + bv
-                               : "empty = base value";
-        inp.setAttribute("aria-label", name + " " + a);
-        return inpWrap;
-      });
-      frag.appendChild(this._row(name, ...wraps));
+      const wraps = AX.map((a) => cell(base + "_" + a, mt[base + "_" + a],
+        bv != null ? String(bv) : "",
+        "空 = 回落基值 " + (bv == null ? "（未设）" : bv)));
+      frag.appendChild(this._row(label, ...wraps));
     }
     return frag;
   },
@@ -1378,133 +1398,192 @@ export const FormPanel = {
     }
   },
 
-  /* 材料「显示色」行（L-35 拔线后 = 只读展示当前色）。 */
-  _colorRow(mt, path) {
-    const field = this._el("span", "color-field");
-    const autoHex = "#" + (typeof matColor === "function" ? matColor(mt.name) : 0x8E9BB4)
-      .toString(16).padStart(6, "0");
-    const norm = (v) => (typeof v === "string" && /^#?[0-9a-fA-F]{6}$/.test(v.trim())
-      ? "#" + v.trim().replace(/^#/, "") : null);
+  /* 材料「显示色」行（M3 2026-11-29）：hex 直接可编；空 = 回落按名散列的
+   * 自动色（3D 视图专用字段，求解器不读）。 */
+  _colorRow(mt, addr) {
+    const autoHex = "#" + (typeof matColor === "function"
+      ? matColor(mt.name) : 0x8E9BB4).toString(16).padStart(6, "0");
+    const norm = (v) => (typeof v === "string"
+      && /^#?[0-9a-fA-F]{6}$/.test(v.trim())
+      ? "#" + v.trim().replace(/^#/, "").toLowerCase() : null);
     const cur = norm(mt.color) || autoHex;
+    const wrap = this._input(addr + ".color", mt.color || "", "str");
+    const inp = wrap.querySelector("input");
+    inp.placeholder = cur;
+    inp.title = "3D 显示色 #RRGGBB；空白 = 按材料名散列自动色";
+    this._edit(inp);
+    const paint = () => {
+      const hex = norm(inp.value) || autoHex;
+      swatch.textContent = hex.toUpperCase();
+      swatch.style.background = hex;
+    };
+    inp.addEventListener("change", () => {
+      const t = String(inp.value || "").trim();
+      if (!t) {
+        this._clearFieldError(inp);
+        exec("genie.set_named(" + JSON.stringify(addr)
+          + ", color=None)", { echo: false }).catch(() => {});
+        paint();
+        return;
+      }
+      const hex = norm(t);
+      if (!hex) { this._reject(inp, "颜色要 #RRGGBB"); return; }
+      this._clearFieldError(inp);
+      exec("genie.set_named(" + JSON.stringify(addr) + ", color="
+        + py(hex) + ")", { echo: false }).catch(() => {});
+      paint();
+    });
     const swatch = this._el("span", "color-hex", cur.toUpperCase());
     swatch.style.background = cur.toLowerCase();
-    swatch.title = "Color of this material in the 3D view (editing returns with M4)";
-    field.appendChild(swatch);
-    return this._row("Display color", field);
+    return this._row("Display color", wrap, swatch);
   },
 
   _materials(body) {
     const list = this.cfg.materials || [];
     if (!list.length) {
       body.appendChild(this._paneEmpty("materials", "No materials yet",
-        "Add them in the script (rewiring pending)"));
+        "Add from the DESIGN ribbon: Materials ▸ Const / Lorentz"));
       return;
     }
     this._items(list).forEach(([mt, i]) => {
+      /* 写地址族名 = material（单数）；DOM path 同用（唯一即可，不参与寻址） */
+      const addr = "material." + mt.name;
+      const commit = (field, literal) => {
+        exec("genie.set_named(" + JSON.stringify(addr) + ", " + field + "="
+          + literal + ")", { echo: false }).catch(() => {});
+      };
       const inner = document.createDocumentFragment();
-      /* 卡头 = 材料身份（v3）：名字输入 + 静态类型 chip */
-      /* 卡头（统一语言）：可编辑身份名 + 类型 chip + 删除钮（四对象族同构） */
+      /* 卡头 = 材料身份：名字只读 + 类型 chip（四对象族同构） */
       const headChildren = [];
-      headChildren.push(this._preview(
-        "mat_" + mt.type));  /* 分型缩略图（R6；from_library 面已退役 R38） */
-      headChildren.push(this._headName(`materials.${i}.name`, mt.name, "material name",
-        (mt.name || "material " + (i + 1)) + " name"));
+      headChildren.push(this._preview("mat_" + mt.type));
+      headChildren.push(this._headName(`materials.${i}.name`, mt.name,
+        "material name", (mt.name || "material " + (i + 1)) + " name"));
       const chip = this._el("span", "tag type", mt.type || "material");
       chip.title = "Material type (decided by the toolbar button / script)";
       headChildren.push(chip);
       headChildren.push(this._delBtn("materials", i));
-      /* 显示色（2026-10-21）：材料节点上的 color 字段——只影响 3D 视图的
-       * 材质色，与脚本 `.color('#RRGGBB')` 同一字段（不是 GUI 私有态）。 */
-      inner.appendChild(this._colorRow(mt, `materials.${i}`));
+      inner.appendChild(this._colorRow(mt, addr));
       if (mt.type === "const") {
         const bE = this._msec("mat" + i + ":eps", "ε · permittivity", false);
         inner.appendChild(bE.head); inner.appendChild(bE.body);
-        bE.body.appendChild(this._matEditor(`materials.${i}`, mt, "eps", "ε"));
-
+        bE.body.appendChild(this._matEditor(addr, mt, "eps", "ε"));
         const bM = this._msec("mat" + i + ":mu", "μ · permeability", true);
         inner.appendChild(bM.head); inner.appendChild(bM.body);
-        bM.body.appendChild(this._matEditor(`materials.${i}`, mt, "mu", "μ"));
+        bM.body.appendChild(this._matEditor(addr, mt, "mu", "μ"));
       } else if (mt.type === "lorentz") {
-        /* 存量 bug 修正（2026-11-25）：原 `Array.isArray(poles)` 自引用
-         * （TDZ ReferenceError），lorentz 卡一直渲染不出来——真源是
-         * cfg 材料节点自己的 poles / mu_poles。 */
         const poles = Array.isArray(mt.poles) ? mt.poles : [];
         const muPoles = Array.isArray(mt.mu_poles) ? mt.mu_poles : [];
-
-        const sc = (v) => (typeof v === "number" && isFinite(v) ? v : null);
-
-        /* 单 pole 渲染（含两级折叠：可收起整卡） */
-        const poleItem = (listKey, pl, j) => {
-          const P = `materials.${i}.${listKey}.${j}`;
-          const isAx = typeof pl.axis === "string";
-          const shape = isAx ? "axis" : "iso";
+        /* ＋pole 的初值：1 µm 处一个 Lorentz 振子（ω₀ = 2πc/1µm、Δε = 1、
+         * γ = ω₀/100）——wire 的 pole 字段必须数值才成立，这是"加一个
+         * pole"唯一诚实的起点（用户改 ω₀ 即成自己的材料）。 */
+        const DEFAULT_POLE = { kind: "lorentz",
+          omega_0: 1.8849555921538759e15, delta_eps: 1.0,
+          gamma: 1.8849555921538759e13 };
+        const poleItem = (listKey, listNow, pl, j) => {
+          const P = `material.${mt.name}.${listKey}.${j}`;
+          const shape = typeof pl.axis === "string" ? "axis" : "iso";
           const row = document.createDocumentFragment();
-
+          const write = (next) => commit(listKey, py(next));
+          const put = (patch) => write(listNow.map((p, k2) =>
+            (k2 === j ? Object.assign({}, p, patch) : p)));
+          const replace = (obj) => write(listNow.map((p, k2) =>
+            (k2 === j ? obj : p)));
           row.appendChild(this._row("Shape", this._el("span", "tag",
             shape === "axis" ? "axial" : "isotropic")));
-
-          const kindSel = this._select(P + ".kind", pl.kind, ["lorentz", "drude"]);
+          const kindSel = this._select(P + ".kind", pl.kind,
+            ["lorentz", "drude"]);
+          kindSel.disabled = false;
+          kindSel.addEventListener("change", () => {
+            const k = kindSel.value;
+            const next = { kind: k, gamma: pl.gamma, axis: pl.axis };
+            if (k === "drude") next.omega_p = pl.omega_p;
+            else { next.omega_0 = pl.omega_0; next.delta_eps = pl.delta_eps; }
+            replace(next);
+          });
           row.appendChild(this._row("kind", kindSel));
-
-          const pk = "num";
+          const num = (field, unitKind, hint) => {
+            const wrap = this._input(P + "." + field, pl[field], "num",
+              unitKind);
+            const inp = wrap.querySelector("input");
+            if (hint) inp.title = hint;
+            this._edit(inp);
+            inp.addEventListener("change", () => {
+              const t = String(inp.value || "").trim();
+              const v = t ? this._numFromInput(inp,
+                this._fieldUnit(unitKind)) : null;
+              if (t && v == null) {
+                this._reject(inp, "not a number — try 0.5um / 300THz");
+                return;
+              }
+              this._clearFieldError(inp);
+              put({ [field]: v });
+            });
+            return wrap;
+          };
           if (pl.kind === "drude") {
             row.appendChild(this._row("ω_p",
-              this._input(P + ".omega_p", pl.omega_p, pk, "ang")));
+              num("omega_p", "ang", "等离子体角频率")));
           } else {
             row.appendChild(this._row("ω_0",
-              this._input(P + ".omega_0", pl.omega_0, pk, "ang")));
+              num("omega_0", "ang", "振子角频率")));
             row.appendChild(this._row("Δε",
-              this._input(P + ".delta_eps", pl.delta_eps, pk)));
+              num("delta_eps", null, "振子强度（无量纲）")));
           }
           row.appendChild(this._row("γ",
-            this._input(P + ".gamma", pl.gamma, pk, "ang")));
-
+            num("gamma", "ang", "阻尼角频率")));
           if (shape === "axis") {
-            row.appendChild(this._row("axis",
-              this._select(P + ".axis", pl.axis, ["x", "y", "z"])));
-            row.appendChild(this._el("div", "note",
-              "Axial pole: pinned to one coordinate axis (diagonal anisotropy); each "
-              + "axis may have its own pole set. Isotropic = no axis "
-              + "(expands to all three axes). Off-diagonal / complex "
-              + "coupling was removed — it pumps energy in broadband "
-              + "time domain (phase conjugation / half-cell mismatch)."));
+            const ax = this._select(P + ".axis", pl.axis || "",
+              ["", "x", "y", "z"]);
+            ax.disabled = false;
+            ax.addEventListener("change", () => put({ axis: ax.value || null }));
+            row.appendChild(this._row("axis", ax));
           }
-          const item = this._el("div", "poleitem");
-          const ihead = this._el("div", "pi-head");
-          const pchev = this._el("span", "pchev", "▾");
-          pchev.setAttribute("aria-hidden", "true");   /* 装饰性折叠箭头（P2-3）：pi-head 无 widget 语义，字形不承载名称 */
-          ihead.appendChild(pchev);
-          ihead.appendChild(this._el("span", "tag",
-            (listKey === "mu_poles" ? "μ" : "ε") + " pole " + (j + 1)));
-          ihead.appendChild(this._el("span", "tag tagdim", pl.kind + " · " + shape));
-          const ibody = this._el("div", "pi-body");
-          ibody.appendChild(row);
-          item.appendChild(ihead); item.appendChild(ibody);
-          const pkey = "mat" + i + ":" + listKey + ":" + j;
-          const folded = !!(this._poleOpen && this._poleOpen[pkey]);
-          if (folded) { ibody.style.display = "none"; ihead.querySelector(".pchev").classList.add("cl"); }
-          ihead.addEventListener("click", (ev) => {
-            if (ev.target.closest("button")) return;
-            const now = ibody.style.display === "none";
-            ibody.style.display = now ? "" : "none";
-            ihead.querySelector(".pchev").classList.toggle("cl", !now);
-            this._poleOpen[pkey] = !now;
-          });
-          return item;
+          const del = document.createElement("button");
+          del.className = "mini";
+          del.type = "button";
+          del.textContent = "✕";
+          del.title = "删除这个 pole";
+          del.addEventListener("click", () =>
+            write(listNow.filter((p, k2) => k2 !== j)));
+          row.appendChild(this._row("", del));
+          return row;
         };
-
-        /* ＋pole 按钮已删（L-35，随 M4 重接） */
-
-        /* G20：色散材料卡导出（逃生口，非库正典——库存 nk 数据，
-         * pole 是按波段现算的暂态产物；文件名带波段/极点数可当溯源）。 */
-        if (mt.type === "lorentz" && mt.name) {
+        const poleSection = (listKey, base, label, title, listNow, open) => {
+          const sec = this._msec("mat" + i + ":" + listKey, title, open);
+          if (listNow.length) sec.head.appendChild(
+            this._el("span", "sec-badge", String(listNow.length)));
+          inner.appendChild(sec.head); inner.appendChild(sec.body);
+          sec.body.appendChild(this._matEditor(addr, mt, base, label));
+          const listEl = this._el("div", "pole-list");
+          listNow.forEach((pl, j) =>
+            listEl.appendChild(poleItem(listKey, listNow, pl, j)));
+          sec.body.appendChild(listEl);
+          const add = document.createElement("button");
+          add.className = "mini";
+          add.type = "button";
+          add.textContent = "＋ pole";
+          add.title = "追加一个 pole（1 µm 处 Lorentz 振子起手，改 ω₀ 即可）";
+          add.addEventListener("click", () =>
+            commit(listKey, py(listNow.concat([DEFAULT_POLE]))));
+          sec.body.appendChild(add);
+          if (!listNow.length) sec.body.appendChild(this._el("div", "note",
+            base === "eps_inf"
+              ? "No ε poles yet — ＋ pole 加一个；留空 = 无色散"
+              : "No μ poles yet — μ 无色散时留空即可"));
+        };
+        poleSection("poles", "eps_inf", "ε∞",
+          "ε · permittivity (dispersive)", poles, false);
+        poleSection("mu_poles", "mu_inf", "μ∞",
+          "μ · permeability (dispersive)", muPoles, true);
+        /* G20：色散材料卡导出（逃生口，非库正典）。 */
+        if (mt.name) {
           const dl = document.createElement("button");
           dl.className = "mini";
           dl.textContent = "Export .material.json";
-          dl.title = "Download this material node (raw wire JSON, paste it back into materials)";
+          dl.title = "Download this material node (raw wire JSON)";
           dl.addEventListener("click", () => {
             const blob = new Blob([JSON.stringify(mt, null, 2)],
-                                  { type: "application/json" });
+              { type: "application/json" });
             const a = document.createElement("a");
             a.href = URL.createObjectURL(blob);
             a.download = (mt.name || "material") + ".material.json";
@@ -1513,27 +1592,6 @@ export const FormPanel = {
           });
           inner.appendChild(dl);
         }
-
-        /* 两级折叠·一级：ε 整块（ε_inf + ε 极点）常开；μ 整块默认收起 */
-        const bE = this._msec("mat" + i + ":eps", "ε · permittivity (dispersive)", false);
-        if (poles.length) bE.head.appendChild(this._el("span", "sec-badge", String(poles.length)));
-        inner.appendChild(bE.head); inner.appendChild(bE.body);
-        bE.body.appendChild(this._matEditor(`materials.${i}`, mt, "eps_inf", "ε∞"));
-        const peList = this._el("div", "pole-list");
-        poles.forEach((pl, j) => peList.appendChild(poleItem("poles", pl, j)));
-        bE.body.appendChild(peList);
-        if (!poles.length) bE.body.appendChild(this._el("div", "note",
-          "No ε poles yet — stack independent poles as needed (isotropic / axial)"));
-
-        const bM = this._msec("mat" + i + ":mu", "μ · permeability (dispersive)", true);
-        if (muPoles.length) bM.head.appendChild(this._el("span", "sec-badge", String(muPoles.length)));
-        inner.appendChild(bM.head); inner.appendChild(bM.body);
-        bM.body.appendChild(this._matEditor(`materials.${i}`, mt, "mu_inf", "μ∞"));
-        const pmList = this._el("div", "pole-list");
-        muPoles.forEach((pl, j) => pmList.appendChild(poleItem("mu_poles", pl, j)));
-        bM.body.appendChild(pmList);
-        if (!muPoles.length) bM.body.appendChild(this._el("div", "note",
-          "No μ poles yet — add when needed (μ is collapsed by default; most materials need none)"));
       }
       body.appendChild(this._card(headChildren, inner));
     });

@@ -60,8 +60,11 @@ export function renderTree() {
   folder(TREE_META.materials[1], "setup", 0, "materials",
     (cfg && cfg.materials || []).length);
   if (open("setup")) {
-    ((cfg && cfg.materials) || []).forEach((item, i) =>
-      leaf("materials", i, item.name || "?", 1));
+    ((cfg && cfg.materials) || []).forEach((item, i) => {
+      const sp = leaf("materials", i, item.name || "?", 1);
+      /* 写/删地址族名 = material（单数；materials 只是模型里的数组名） */
+      if (item.name) sp.del = "material." + item.name;
+    });
   }
 
   /* 共享结构（不属于任何求解器——Q15 分层）：几何单独一节 */
