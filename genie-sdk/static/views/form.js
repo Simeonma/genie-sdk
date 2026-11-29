@@ -1518,7 +1518,7 @@ export const FormPanel = {
          * 形态按轴分组：无 axis pole → 一张 iso 表；有 → x/y/z 三张表。 */
         /* 每行一个 pole（2026-11-29 站长拍）：列 = 方向 / kind / ω0 / ωp /
          * Δε / γ / ✕。方向 = axis 下拉（all = 三轴展开，x/y/z = 轴挂载）
-         * ——一张表装全部，不再按轴分表。添加 = 表底 ＋ 行（幽灵行不适用
+         * ——一张表装全部，不再按轴分表。添加 = 表题行右侧 Add pole（幽灵行不适用
          * 于下拉开头的表：下拉必须有值，空行没有"空"这个状态）。 */
         const POLE_COLS = [
           { label: "axis", w: 72 }, { label: "kind", w: 92 },
@@ -1576,7 +1576,7 @@ export const FormPanel = {
                 py(listNow.concat([DEFAULT_POLE]))) }] }, sec.body);
           if (!listNow.length) sec.body.appendChild(this._el("div", "note",
             base === "eps_inf"
-              ? "No ε poles yet — ＋ 行 加一个；留空 = 无色散"
+              ? "No ε poles yet — Add pole 加一个；留空 = 无色散"
               : "No μ poles yet — μ 无色散时留空即可"));
         };
         poleSection("poles", "eps_inf", "ε∞",
