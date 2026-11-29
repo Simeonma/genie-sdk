@@ -99,11 +99,6 @@ export function renderParamsPane() {
   const body = document.createElement("div");
   body.className = "pane-body";
   c.appendChild(body);
-  const note = document.createElement("div");
-  note.className = "pane-note";
-  note.textContent = "参数表 · 值里直接写单位（0.5[um]），表达式槽/sweep 轴"
-    + "引用这些名字（与脚本 genie.parameters 同源）";
-  body.appendChild(note);
   const params = (cfg.parameters && typeof cfg.parameters === "object")
     ? cfg.parameters : {};
   const names = Object.keys(params);
@@ -176,9 +171,10 @@ export function PARAM_SCHEMA(names, params, setValue, removeParam,
         ? _parseParamInput(t).err || null : null),
       onSet: (t) => { ghost.value = t; maybeCreate(); } },
   ] });
-  return { sections: [{ type: "section", key: "params",
-    title: "Parameters", open: true, items: [
-      { type: "table", caption: "Values",
+  /* 无节标题、无页顶说明（2026-11-29 站长拍）：表题就是 Parameters。 */
+  return { sections: [{ type: "section", key: "params", title: "",
+    open: true, headless: true, items: [
+      { type: "table", caption: "Parameters",
         cols: [{ label: "name" }, { label: "value" }],
         rows,
         deleteRow: { title: "删除参数（引用它的表达式需要另行处理）",

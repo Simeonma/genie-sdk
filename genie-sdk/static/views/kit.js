@@ -292,7 +292,10 @@ export const KIT = {
   _item(spec, it, host) {
     if (it.type === "section") {
       const s = this._msec(it.key, it.title, it.open === false);
-      host.appendChild(s.head); host.appendChild(s.body);
+      if (!it.headless) {          /* 无节头（标题/折叠三角都不要） */
+        host.appendChild(s.head);
+      }
+      host.appendChild(s.body);
       for (const sub of it.items || []) this._item(spec, sub, s.body);
       return;
     }
