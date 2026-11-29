@@ -623,6 +623,11 @@ export const KIT = {
       return { label: r.label, unit: r.unitLabel,
                cells: built.map((b) => b.el) };
     });
+    /* 空表也有一行"完全空"的占位行（2026-11-29 站长拍：无字、无灰底）——
+     * 表格结构不塌，但什么都不写；行高与数据行一致。 */
+    if (!rows.length) {
+      rows.push({ cells: (t.cols || []).map(() => this._el("div", "mtx-empty")) });
+    }
     const mtx = this._matrix({ cols: t.cols, rows, min: t.min });
     const hasDel = !!t.deleteRow;
     const hasActions = !!(t.actions && t.actions.length);

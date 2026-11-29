@@ -2654,6 +2654,8 @@ option:checked { background: var(--bg-tertiary); color: var(--text-primary); }
 .tbl-del-spacer, .tbl-del-cell {
   height: 29px; flex: none; display: flex; align-items: center;
 }
+/* 空表的占位行（2026-11-29）：完全空——白底、无字，只占一行高。 */
+.mtx .mtx-empty { height: 29px; background: var(--bg-secondary); }
 #config-content .mtx-in:not([readonly]):hover { background: var(--bg-hover); }
 
 

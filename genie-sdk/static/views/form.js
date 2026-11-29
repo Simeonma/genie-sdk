@@ -1560,9 +1560,9 @@ export const FormPanel = {
             this._el("span", "sec-badge", String(listNow.length)));
           inner.appendChild(sec.head); inner.appendChild(sec.body);
           this._item({}, this._matEditor(addr, mt, base, label), sec.body);
-          const rows = listNow.length
-            ? listNow.map((pl, j) => poleRow(listKey, listNow, pl, j))
-            : [{ cells: [{ kind: "text", text: "（无 pole）" }] }];
+          /* 空表由 kit 画一行完全空白的占位行（无字无灰底） */
+          const rows = listNow.map((pl, j) =>
+            poleRow(listKey, listNow, pl, j));
           this._item({}, { type: "table", caption: "Poles",
             cols: POLE_COLS, rows,
             deleteRow: { title: "删除这个 pole", max: listNow.length,
@@ -1572,10 +1572,8 @@ export const FormPanel = {
               title: "加一行 pole（方向 isotropic、1 µm 处 Lorentz 振子起手）",
               onClick: () => commit(listKey,
                 py(listNow.concat([DEFAULT_POLE]))) }] }, sec.body);
-          if (!listNow.length) sec.body.appendChild(this._el("div", "note",
-            base === "eps_inf"
-              ? "No ε poles yet — Add pole 加一个；留空 = 无色散"
-              : "No μ poles yet — μ 无色散时留空即可"));
+          if (!listNow.length) { /* 空表 = 表头 + 一行全空 + Add pole：
+                                 不再补说明文字（2026-11-29 站长拍） */ }
         };
         poleSection("poles", "eps_inf", "ε∞",
           "ε · permittivity (dispersive)", poles, false);
