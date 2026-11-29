@@ -61,25 +61,32 @@ export const PARAM_UNIT_SCALE = {
   s: 1, ms: 1e-3, us: 1e-6, ns: 1e-9, ps: 1e-12, fs: 1e-15,
   Hz: 1, kHz: 1e3, MHz: 1e6, GHz: 1e9, THz: 1e12, PHz: 1e15,
 };
-/* 带单位的值：数字 + （[unit] | unit），如 0.5[um] / 0.5um / 0.5 um。 */
+/* 带单位的值（2026-11-29 站长拍：只有方括号一种写法）：`0.5[um]`。
+ * 裸后缀 `0.5um` 不收（服务端 expr 语法只认 `primary[unit]`）。 */
 export const PARAM_UNIT_SUFFIX_RE =
-  /^([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(?:\[\s*([A-Za-z\u00b5\u03bc]+)\s*\]|([A-Za-z\u00b5\u03bc]+))$/;
+  /^([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*\[\s*([A-Za-z\u00b5\u03bc]+)\s*\]$/;
+/* 裸后缀单独识别 → 就地提示改成方括号（别让它当表达式透传给服务端）。 */
+export const PARAM_BARE_UNIT_RE =
+  /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*[A-Za-z\u00b5\u03bc]+$/;
 
 /* 值文本 → {val: 要存进 cfg 的值, si: 本地可算的 SI 值}；
- * 表达式返回 {val} 无 si（SI 列由 resolved 快照补）；坏单位返回 {err}。 */
+ * 表达式返回 {val} 无 si；坏单位/裸后缀返回 {err}。 */
 export function _parseParamInput(text) {
   const t = String(text).trim();
   if (t === "") return { err: "值不能为空" };
   const m = t.match(PARAM_UNIT_SUFFIX_RE);
   if (m) {
     const num = m[1];
-    const unit = (m[2] || m[3]).replace(/[\u00b5\u03bc]/g, "u");
+    const unit = m[2].replace(/[\u00b5\u03bc]/g, "u");
     const scale = PARAM_UNIT_SCALE[unit];
     if (scale == null) {
       return { err: "未知单位 " + unit + "（支持 "
                + Object.keys(PARAM_UNIT_SCALE).join("/") + "）" };
     }
     return { val: num + "[" + unit + "]", si: Number(num) * scale };
+  }
+  if (PARAM_BARE_UNIT_RE.test(t)) {
+    return { err: "单位写成方括号：0.5[um]（不要 0.5um）" };
   }
   if (PARAM_NUM_RE.test(t)) return { val: Number(t), si: Number(t) };
   return { val: t };                    /* 表达式：单位写进字面量 */

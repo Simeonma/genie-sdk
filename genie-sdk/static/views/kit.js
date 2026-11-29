@@ -456,7 +456,7 @@ export const KIT = {
       const v = this._numFromInput(inp, this._fieldUnit(c.unit));
       if (v == null) {
         if (String(inp.value).trim())
-          this._reject(inp, c.badMsg || "not a number — try 0.5um or 500nm");
+          this._reject(inp, c.badMsg || "not a number — try 0.5[um] or 500[nm]");
         else if (c.onClear) c.onClear(inp);
         return;
       }
@@ -476,7 +476,7 @@ export const KIT = {
       if (vals.some((v) => v == null)) {
         ins.forEach((i) => {
           if (String(i.value).trim() && this._numFromInput(i, unit) == null)
-            this._reject(i, it.badMsg || "not a number — try 0.5um or 500nm");
+            this._reject(i, it.badMsg || "not a number — try 0.5[um] or 500[nm]");
         });
         return;
       }
@@ -530,7 +530,7 @@ export const KIT = {
         center.addEventListener("change", () => {
           const v = this._numFromInput(center, u);
           if (v == null) {
-            this._reject(center, "not a number — try 0.5um or 500nm");
+            this._reject(center, "not a number — try 0.5[um] or 500[nm]");
             return;
           }
           this._clearFieldError(center);
@@ -558,7 +558,7 @@ export const KIT = {
         for (const name of ORDER) v[name] = this._numFromInput(ins[name], u);
         for (const name of ORDER) {
           if (String(ins[name].value).trim() && v[name] == null)
-            this._reject(ins[name], "not a number — try 0.5um or 500nm");
+            this._reject(ins[name], "not a number — try 0.5[um] or 500[nm]");
         }
         /* range 表四列互算（center/size/min/max）要求数字：表达式只能填单
          * 值格（表达式槽归服务端求值，四列反算在这里做不了）。 */

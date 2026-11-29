@@ -77,12 +77,22 @@ export const _UNIT_SUFFIX = {
   ns: 1e-9, ps: 1e-12, fs: 1e-15,
   thz: 1e12, ghz: 1e9, mhz: 1e6, khz: 1e3, hz: 1,
 };
+/* 带单位的值（2026-11-29 站长拍：**只有方括号一种写法**）：`0.5[um]`。
+ * 裸后缀 `0.5um` 不收——服务端 expr 的单位语法本来就只认 `primary[unit]`，
+ * GUI 单方面的宽松只会让用户两种写法混用。 */
 export function parseSuffixed(t) {
   const m = String(t).trim().match(
-    /^([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*([a-zA-Zµμ]+)$/);
+    /^([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*\[\s*([a-zA-Zµμ]+)\s*\]$/);
   if (!m) return NaN;
   const f = _UNIT_SUFFIX[m[2].toLowerCase()];
   return f === undefined ? NaN : Number(m[1]) * f;
+}
+
+/* 裸后缀（0.5um）单独识别：它既不是合法单位写法、也不该被当表达式透传
+ * ——就地给"写成 0.5[um]"的提示。 */
+export function looksLikeBareUnit(t) {
+  return /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*[a-zA-Zµμ]+$/
+    .test(String(t || "").trim());
 }
 
 /* ═══ fdtd 设置页 = 一份描述符（B 批 2026-11-25）══════════════════════
@@ -1349,7 +1359,7 @@ export const FormPanel = {
       gmon, setGm), body);
   },
 
-  /* 输入框 → SI 数（裸数按字段单位换算；带后缀 0.5um 后缀优先）；
+  /* 输入框 → SI 数（裸数按字段单位换算；0.5[um] 方括号单位优先）；
    * 解析不了返回 null——调用方据此不发命令（半截输入不惊动 worker）。 */
   /* 表格单元格输入（基元，住面板；kit 的 _ctl 通过 this 调）：
    * 显示按 unitKind 换友好单位，读回给调用方 SI。默认只读。 */
@@ -1369,16 +1379,16 @@ export const FormPanel = {
   /* 值显示入口（同理）：SI → 友好单位字符串。 */
   _dispVal(kind, v) { return _dispValue(v, FIELD_UNITS[kind] || null); },
 
-  /* 数字格输入解析（全卡唯一入口）：数字 / 带单位 → SI 数；**表达式原样
-   * 透传**（`a`、`L/2`、`2*pi/a`）——文档层本来就存表达式串（draft 允许
-   * str），求值归服务端 resolve。返回 number | string | null（null = 非法
-   * 输入，就地报错）。旧实现把表达式当 parseFloat 失败直接丢（注释说
-   * "透传"、代码没做），所以参数名在 GUI 里一处都引用不了。 */
+  /* 数字格输入解析（全卡唯一入口）：数字 / 带单位（0.5[um]）→ SI 数；
+   * **表达式原样透传**（`a`、`L/2`、`2*pi/a`——文档层存表达式串，求值归
+   * 服务端 resolve）；裸后缀（0.5um）不收（单位只有 [um] 一种写法）。
+   * 返回 number | string | null（null = 非法，就地报错）。 */
   _numFromInput(inp, unit) {
     const t = String(inp && inp.value != null ? inp.value : "").trim();
     if (!t) return null;
     const suf = parseSuffixed(t);
     if (!isNaN(suf)) return suf;
+    if (looksLikeBareUnit(t)) return null;    /* 0.5um → 提示写 0.5[um] */
     if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$/.test(t))
       return unit ? unit.toSI(Number(t)) : Number(t);
     /* 像表达式（标识符 / 运算符 / 括号）：原样写模型。拼错的数字
