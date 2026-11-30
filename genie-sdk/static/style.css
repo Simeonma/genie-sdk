@@ -2122,7 +2122,12 @@ input:focus-visible,select:focus-visible,textarea:focus-visible {
  * 2px 强调侧条 + 淡蓝底已足够指认；只有图标保持强调色。 */
 .tree-item {
   display: flex; align-items: center; gap: 4px;
-  padding: 0 10px 0 calc(8px + var(--d, 0) * 16px);
+  /* 2026-11-30 站长拍（两拍）：**一级项（Parameters/Materials/Structures/
+   * fdtd…）是组内最高级，贴左起排**（与分区标题同一边起）；**级差保持
+   * 原来的 16px**——只有真正的子项（tio2、wg…）下缩一级。--d 由 tree.js
+   * 按 max(0, depth-1) 写入（calc() 里嵌 max() 在本机 WebView2 上不生效，
+   * 档位改在 JS 算）。 */
+  padding: 0 10px 0 calc(6px + var(--d, 0) * 16px);
   border-radius: 0; cursor: pointer; color: var(--text-secondary);
   font-size: var(--fs-sm); user-select: none; min-height: 28px;
   border-left: 2px solid transparent;

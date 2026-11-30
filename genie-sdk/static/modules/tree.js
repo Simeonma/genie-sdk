@@ -229,7 +229,10 @@ export function renderTree() {
       + (sp.folder && !sp.iconKey ? " tree-group" : "")
       + (sp.placeholder ? " tree-ph" : "")
       + (active ? " active" : "");
-    row.style.setProperty("--d", sp.depth || 0);
+    /* 缩进档：深度 0（分区标题带）与深度 1（组内一级项）同一起点——
+     * 一级项是"最高级"，贴左起排；只有真正的子项（深度 ≥2）才下缩
+     * （级差 16px 住 style.css）。2026-11-30 站长拍。 */
+    row.style.setProperty("--d", Math.max(0, (sp.depth || 0) - 1));
     row.tabIndex = 0;
     row.setAttribute("role", sp.folder ? "button" : "treeitem");
     if (sp.folder) {
