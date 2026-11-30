@@ -17,10 +17,14 @@ _gpu``). Composed from chain's primitives — the same machine the
 - Design-time preflight is **not a verb** (Q37, 2026-11-22): ``run``'s
   precheck is local and free — an invalid model raises before any network
   traffic. (The retired ``genie.validate()`` lived here.)
-- The read verbs (parsing semantics live in core/results; this
-  module only does "pick the member + open the file"): the monitor three
-  (get_time/get_freq/get_index) + ``mode_results`` (Q18 拍① — the mode
-  eigenmode list, same eager path).
+- The read verb is one: ``genie.get(addr[, field])`` — ambidextrous
+  (config fields of the live model + result members of the ``.gensim``,
+  attached to the object that produced them; Q54). The parsing semantics
+  live in core/results; this surface only resolves the address and picks
+  the member. The retired read verbs (results / mode_results /
+  get_expansion / get_result / get_named / describe) are all folded into
+  it; the GUI bridges survive as internal ``_results`` / ``_result_meta`` /
+  ``_visualize`` (emit structured events, not public reads).
 - The four post verbs (add / update / run / delete) — thin delegates to
   ``worker.post``.
 - The five material verbs — thin delegates to ``core/material``.
@@ -39,8 +43,6 @@ from __future__ import annotations
 
 import dataclasses
 import os
-import shutil
-import tempfile
 
 import numpy as np
 
@@ -57,8 +59,7 @@ from genie.net import TERMINAL_OK, GenieJobError
 
 from . import chain, plot, post, sweep
 from .api import (Drude as _Drude, Lorentz as _Lorentz,
-                  Rational as _Rational, Surface,
-                  _ROCollection, _ROItem, _ROMapping)
+                  Rational as _Rational, Surface)
 from .chain import (ROW_CANCELED, ROW_DONE, ROW_FAILED, ROW_POST_FAILED,
                     ROW_SUBMIT_ONE)
 from .post import UNSET, resolve_result
@@ -117,11 +118,11 @@ def load_sweeps(doc_path) -> dict:
 
 
 class _SolverHandle:
-    """One declared solver seen from the script side: attribute reads and
-    writes delegate to the solver's envelope (domain / meshes / sources /
-    monitors — Q15+Q30); the action surface adds ``run``,
-    and the Q25 creation verbs ``add_source`` / ``add_monitor`` /
-    ``add_mesh``."""
+    """One declared solver seen from the script side. The surface is
+    **verbs only**: the Q25 creation verbs ``add_source`` / ``add_monitor`` /
+    ``add_mesh``. There are no attribute reads/writes — fields travel
+    through ``genie.get('<solver>'[, field])`` / ``genie.set`` (Q54: the
+    read-only attribute sugar is retired)."""
 
     __slots__ = ("_model", "_env", "_name", "_surface")
 
@@ -135,17 +136,16 @@ class _SolverHandle:
         return self._model.envelope(self._name)
 
     def __getattr__(self, name):
-        env = self._solver()
-        if name in ("sources", "monitors", "meshes"):
-            return _ROCollection(getattr(env, name), f"{self._name}.{name}")
-        if name == "domain":
-            return _ROItem(getattr(env, name), f"{self._name}.{name}")
-        return getattr(env, name)
+        raise AttributeError(
+            f"genie.{self._name}.{name}: the solver handle carries only "
+            f"verbs (add_source / add_monitor / add_mesh) — field reads "
+            f"go through genie.get({self._name!r}[, field]), writes "
+            f"through genie.set")
 
     def __setattr__(self, name, value):
         raise AttributeError(
             f"genie.{self._name}.{name}: attributes are read-only — use "
-            f"genie.set_named({self._name + '.' + name!r}, ...)")
+            f"genie.set({self._name + '.' + name!r}, ...)")
 
     def __repr__(self):
         return f"<genie.{self._name}>"
@@ -169,15 +169,16 @@ class _SolverHandle:
 
 class Genie:
     """genie = core ``Model`` + actions (semantics live in core; binding
-    and action implementations live in worker). Attribute reads/writes
-    delegate to the model (structure: materials / geometry / attributes /
-    parameters);
-    a declared solver name resolves to its handle (``genie.fdtd`` —
-    or any name declared via ``genie.add_solver``); ``genie.lib`` is
-    the package escape hatch.
+    and action implementations live in worker). The only attribute
+    surface: a declared solver name resolves to its handle
+    (``genie.fdtd`` — or any name declared via ``genie.add_solver``);
+    ``genie.lib`` is the package escape hatch. Everything else — the
+    model collections, field reads — travels through ``genie.get`` /
+    ``genie.set`` / ``add_*`` / ``remove`` (Q54: the read-only attribute
+    sugar is retired).
     Read / material / post / sweep verbs + the document commands;
-    ``run`` lives on the solver handles; **there is no cancel** —
-    public cancel is a session-intercepted command, not in worker."""
+    **there is no cancel** — public cancel is a session-intercepted
+    command, not in worker."""
 
     __slots__ = ("_model", "_env", "lib", "_surface")
 
@@ -190,64 +191,48 @@ class Genie:
         object.__setattr__(self, "_surface", Surface(model, env))
 
     def __getattr__(self, name):
-        try:
-            attr = getattr(self._model, name)
-        except AttributeError:
-            attr = None
-        if name == "parameters":
-            return _ROMapping(self._model.parameters)
-        if name in ("geometry", "materials", "attributes"):
-            return _ROCollection(attr, name)
-        if attr is not None:
-            return attr
         # solver access: a well-formed but undeclared name raises with
-        # add_solver guidance (as AttributeError, so hasattr() behaves)
+        # add_solver guidance (as AttributeError, so hasattr() behaves);
+        # anything else points at the one read/write path
         try:
             self._model.envelope(name)
         except LookupError as e:
             raise AttributeError(str(e)) from None
-        return _SolverHandle(self._model, self._env, name, self._surface)
+        except AttributeError:
+            pass
+        else:
+            return _SolverHandle(self._model, self._env, name,
+                                 self._surface)
+        raise AttributeError(
+            f"genie.{name}: no such attribute — the public surface is "
+            f"genie.get / genie.set / add_* / remove / the action verbs; "
+            f"a solver arrives via genie.add_solver")
 
     def __setattr__(self, name, value):
         raise AttributeError(
             f"genie.{name}: attributes are read-only — use "
-            f"genie.set_named(\"<family>.{name}\", ...)")
+            f"genie.set(\"<family>.{name}\", ...)")
 
     def __repr__(self):
         return f"<genie model={self._model!r}>"
 
-    # -- the read verbs (parsing semantics live in core/results, zero terminal lines)---------
+    # -- internal result machinery (the GUI bridges' base; public reads
+    # go through genie.get — Q54) --------------------------------------
 
-    def results(self):
+    def _results(self):
         """The current results → lazy SimData wrapper (``data.<mon>.<field>``
         direct access; no argument — the document always holds exactly one
         member). The read-cache directory belongs to the returned object
-        (cleared on close)."""
+        (cleared on close). Internal: the bridges and the post machine
+        consume it; script reads go through ``genie.get``."""
         env = self._env
         jid = resolve_result(env)
-        scratch = tempfile.mkdtemp(prefix="genie-results.")
-        path = archive.extract_result(env.doc_path, scratch, jid)
-        return core_results.open_result(path, job_id=jid, scratch=scratch)
+        return core_results.open_member(env.doc_path, jid)
 
-    def mode_results(self):
-        """Mode solver results → ``ModeSweepResult`` (eager parsing — one
-        ``ModeResult`` per wavelength: ``.neff`` / ``.fields{分量}`` /
-        ``.coords`` / ``.modes[i]``; a single-λ job is the one-element
-        case; zero terminal lines)."""
-        return self._read_current(lambda data: data.get_modes())
-
-    def get_expansion(self, mon=None):
-        """Kernel-written mode-expansion result for ``mon`` (or the sole
-        one when omitted); eager ``ModeExpansionResult``."""
-        return self._read_current(lambda data: data.get_expansion(mon))
-
-    # -- the two result-view verbs (Q4.5 public read verbs; emit structured
-    # out events for the GUI, zero terminal lines). -------------------------
-
-    def result_meta(self):
+    def _result_meta(self):
         """Current result's structure list → emits ``out(kind="meta")``
-        and returns the same dict (script / agent use)."""
-        data = self.results()
+        and returns the same dict (the GUI's M8 bridge; internal, Q8)."""
+        data = self._results()
         try:
             payload = plot.build_meta(data)
             self._env.emit(ipc.out("result meta",
@@ -256,12 +241,13 @@ class Genie:
             data.close()
         return payload
 
-    def visualize(self, mon, field=None, axes=None, slices=None):
+    def _visualize(self, mon, field=None, axes=None, slices=None):
         """One result-view series → emits ``out(kind="series")`` and returns
-        the same dict. ``axes`` = two of x/y/z for index 2D grids;
-        ``slices`` = pin the remaining axis at an index (``{axis: i}``).
-        Full arrays — no downsampling (station decision 2026-11-06)."""
-        data = self.results()
+        the same dict (the GUI's M8 bridge; internal, Q8). ``axes`` = two
+        of x/y/z for index 2D grids; ``slices`` = pin the remaining axis
+        at an index (``{axis: i}``). Full arrays — no downsampling
+        (station decision 2026-11-06)."""
+        data = self._results()
         try:
             payload = plot.build_series(data, mon, field=field,
                                         axes=axes, slices=slices)
@@ -270,40 +256,6 @@ class Genie:
         finally:
             data.close()
         return payload
-
-    def _read_monitor(self, domain, name):
-        env = self._env
-        jid = resolve_result(env)
-        scratch = tempfile.mkdtemp(prefix="genie-results.")
-        try:
-            path = archive.extract_result(env.doc_path, scratch, jid)
-            data = core_results.open_result(path, job_id=jid)
-            try:
-                return data.get_time(name) if domain == "t" else \
-                    data.get_freq(name) if domain == "f" else \
-                    data.get_index(name)
-            finally:
-                data.close()
-        finally:
-            shutil.rmtree(scratch, ignore_errors=True)
-
-    def _read_current(self, pick):
-        """The scratch-dance shared by the eager read verbs (Q18: the
-        monitor three + mode_results): extract the current member → open
-        behind the format guard → ``pick(data)`` → close + clean. The
-        lazy ``results()`` owns its scratch and is deliberately separate."""
-        env = self._env
-        jid = resolve_result(env)
-        scratch = tempfile.mkdtemp(prefix="genie-results.")
-        try:
-            path = archive.extract_result(env.doc_path, scratch, jid)
-            data = core_results.open_result(path, job_id=jid)
-            try:
-                return pick(data)
-            finally:
-                data.close()
-        finally:
-            shutil.rmtree(scratch, ignore_errors=True)
 
     # -- material verbs (implementation lives in core/material, zero terminal lines)------------
 
@@ -509,9 +461,9 @@ class Genie:
 
 
     # ══════════════════════════════════════════════════════════════════
-    # Q25 unified surface (docs/API-STYLE.md) — thin delegates to
-    # worker.api.Surface; the old verb family is retired in the next
-    # migration commit.
+    # Q25/Q54 unified surface (docs/API-STYLE.md) — thin delegates to
+    # worker.api.Surface; set is the only write channel, get the only
+    # read verb (config fields + result members).
     # ══════════════════════════════════════════════════════════════════
 
     def add_parameter(self, name):
@@ -536,14 +488,11 @@ class Genie:
         return self._surface.add_solver(name, type)
 
 
-    def set_named(self, addr, node=None, **fields):
-        return self._surface.set_named(addr, node, **fields)
+    def set(self, addr, node=None, **fields):
+        return self._surface.set(addr, node, **fields)
 
-    def get_named(self, addr, field=None):
-        return self._surface.get_named(addr, field)
-
-    def describe(self, addr):
-        return self._surface.describe(addr)
+    def get(self, addr, field=None):
+        return self._surface.get(addr, field)
 
     def remove(self, addr):
         return self._surface.remove(addr)
@@ -571,9 +520,6 @@ class Genie:
 
     def run_analysis(self, name=None, call=UNSET):
         return self._surface.run_analysis(name, call)
-
-    def get_result(self, mon, field=None):
-        return self._surface.get_result(mon, field)
 
     def save(self, path=None):
         return self._surface.save(path)

@@ -105,7 +105,7 @@ export function looksLikeBareUnit(t) {
 
 /* ═══ fdtd 设置页 = 一份描述符（B 批 2026-11-25）══════════════════════
  * 这张卡的全部内容都在下面：加字段 / 换分组只加数据，DOM 由
- * FormPanel.renderPage 生成；写字段只经 commit（exec set_named + py）。
+ * FormPanel.renderPage 生成；写字段只经 commit（exec set + py）。
  * DOMAIN_FIELDS / BOUNDARY_FIELDS = 本卡覆盖 wire 的哪些字段，测试按
  * DomainSpec / BoundarySpec 反射校验（不抄类型、不抄默认值）。 */
 export const DOMAIN_FIELDS = ["center", "size", "dx", "dy",
@@ -166,7 +166,7 @@ function csPair(center, size, fill = 0) {
 /* range 行写回 = 一条 exec 写 center+size（一次往返；source 的
  * setPlacement 先例）。分两条 commit 会发两次 /exec、重画两次。 */
 function csWrite(addr, center, size) {
-  exec("genie.set_named(" + JSON.stringify(addr) + ", center=" + py(center)
+  exec("genie.set(" + JSON.stringify(addr) + ", center=" + py(center)
     + ", size=" + py(size) + ")", { echo: false }).catch(() => {});
 }
 
@@ -234,7 +234,7 @@ export function DOMAIN_SCHEMA(cfg, commit, gs, setGs, gmon, setGm) {
           if (v === "Auto") {
             if (!hasTable) exec("genie.auto_grid()", { echo: true }).catch(() => {});
           } else if (hasTable) {
-            exec("genie.set_named('fdtd', x_spacing=None, y_spacing=None, "
+            exec("genie.set('fdtd', x_spacing=None, y_spacing=None, "
               + "z_spacing=None)", { echo: false }).catch(() => {});
           }
         } }] },
@@ -440,11 +440,11 @@ export function MODE_SCHEMA(cfg, commit, solverName) {
             options: ["", t1, t2], rerender: true,
             onSet: (v) => {
               if (!v) {
-                exec("genie.set_named(" + JSON.stringify(name) + ", rotate_axis=None,"
+                exec("genie.set(" + JSON.stringify(name) + ", rotate_axis=None,"
                   + " rotate_angle=None, rotate_radius=None)",
                   { echo: false }).catch(() => {});
               } else {
-                exec("genie.set_named(" + JSON.stringify(name) + ", rotate_axis="
+                exec("genie.set(" + JSON.stringify(name) + ", rotate_axis="
                   + py(v) + ", rotate_angle=0.0, rotate_radius=0.0)",
                   { echo: false }).catch(() => {});
               }
@@ -477,7 +477,7 @@ export function MODE_SCHEMA(cfg, commit, solverName) {
               { echo: true }).catch(() => {});
         } else if (hasSpacing) {
           const clear = [t1, t2].map((a) => `${a}_spacing=None`).join(", ");
-          exec("genie.set_named(" + JSON.stringify(name) + ", " + clear + ")",
+          exec("genie.set(" + JSON.stringify(name) + ", " + clear + ")",
             { echo: false }).catch(() => {});
         }
       } }] }];
@@ -781,7 +781,7 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
     if (on) cur.add(s.id); else cur.delete(s.id);
     const ids = Array.from(cur).filter((x) => known.has(x))
       .sort((a, b) => a - b);
-    exec("genie.set_named('global_source', sources=" + py(ids) + ")",
+    exec("genie.set('global_source', sources=" + py(ids) + ")",
       { echo: false }).catch(() => {});
   };
   /* Waveform & spectrum 节：Use global 在节首；勾上时只留开关 + 提示。 */
@@ -800,7 +800,7 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
       temporal: { delay: s.delay, phase: s.phase,
                   amplitude: s.amplitude },
       onBand: (v) => {
-        exec("genie.set_named(" + JSON.stringify(addr) + ", freq="
+        exec("genie.set(" + JSON.stringify(addr) + ", freq="
           + py((v[0] + v[1]) / 2) + ", bandwidth=" + py(v[1] - v[0]) + ")",
           { echo: false }).catch(() => {});
       },
@@ -868,7 +868,7 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
         (size && size[k] != null) ? size[k] : null);
       if (axis) z[IDX[axis]] = null;     /* 传播槽恒 null（wire 契约） */
       mut(c, z);
-      exec("genie.set_named(" + JSON.stringify(addr)
+      exec("genie.set(" + JSON.stringify(addr)
         + ", center=" + py(c) + ", size=" + py(z) + ")",
         { echo: false }).catch(() => {});
     };
@@ -885,7 +885,7 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
               const z = [0, 1, 2].map((k) =>
                 (size && size[k] != null) ? size[k] : null);
               z[IDX[v]] = null;        /* 新传播槽让位（横槽保留） */
-              exec("genie.set_named(" + JSON.stringify(addr)
+              exec("genie.set(" + JSON.stringify(addr)
                 + ", propagation_axis=" + py(v)
                 + (hasSize ? ", size=" + py(z) : "") + ")",
                 { echo: false }).catch(() => {});
@@ -1269,14 +1269,14 @@ export const FormPanel = {
   /* ε/μ 编辑块（2026-11-29 站长拍）：**一行 4 列**——首列 isotropic/
    * anisotropic 下拉，后三列 x/y/z 分量。isotropic 时只有 x 可编（y/z
    * 只显示基值）；anisotropic 时三格可编（写 eps_xx/yy/zz 命名键）。
-   * 判定 = 有任一轴向命名键即 anisotropic。写腿 = set_named(addr, …)。 */
+   * 判定 = 有任一轴向命名键即 anisotropic。写腿 = set(addr, …)。 */
   _matEditor(addr, mt, base, label) {
     const AX = ["x", "y", "z"];
     const suf = ["xx", "yy", "zz"];
     const commit = (fields) => {
       const parts = Object.entries(fields)
         .map(([k, v]) => k + "=" + v).join(", ");
-      exec("genie.set_named(" + JSON.stringify(addr) + ", " + parts + ")",
+      exec("genie.set(" + JSON.stringify(addr) + ", " + parts + ")",
         { echo: false }).catch(() => {});
     };
     const shapeKey = addr + "." + base;
@@ -1367,7 +1367,7 @@ export const FormPanel = {
   /* fdtd 域卡：内容 = DOMAIN_SCHEMA（模块级数据），这里只剩接线。 */
   _domain(body) {
     const commit = (field, literal) => {
-      exec("genie.set_named('fdtd', " + field + "=" + literal + ")",
+      exec("genie.set('fdtd', " + field + "=" + literal + ")",
         { echo: false }).catch(() => {});
     };
     /* 全局单例写腿（住进 fdtd 卡，2026-11-28）：地址不同（'global_source'
@@ -1375,7 +1375,7 @@ export const FormPanel = {
     const mkSingleton = (addr) => (fields) => {
       const lines = [];
       for (const [k, v] of Object.entries(fields || {})) {
-        lines.push("genie.set_named('" + addr + "', " + k + "=" + py(v) + ")");
+        lines.push("genie.set('" + addr + "', " + k + "=" + py(v) + ")");
       }
       if (lines.length) exec(lines.join("\n"), { echo: false }).catch(() => {});
     };
@@ -1435,7 +1435,7 @@ export const FormPanel = {
       .find((s) => s && s.kind === "mode") || {};
     const name = sv.name || "mode";
     const commit = (field, literal) => {
-      exec("genie.set_named(" + JSON.stringify(name) + ", " + field + "="
+      exec("genie.set(" + JSON.stringify(name) + ", " + field + "="
         + literal + ")", { echo: false }).catch(() => {});
     };
     this.renderPage(MODE_SCHEMA(this.cfg || {}, commit, name), body);
@@ -1450,7 +1450,7 @@ export const FormPanel = {
     for (const [m, i] of this._items(fdtdConfig(this.cfg).mesh || [])) {
       const addr = solver + "." + m.name;
       const commit = (field, literal) => {
-        exec("genie.set_named(" + JSON.stringify(addr) + ", " + field + "="
+        exec("genie.set(" + JSON.stringify(addr) + ", " + field + "="
           + literal + ")", { echo: false }).catch(() => {});
       };
       const wrap = this._el("div", "pane-body");
@@ -1482,7 +1482,7 @@ export const FormPanel = {
       const t = String(inp.value || "").trim();
       if (!t) {
         this._clearFieldError(inp);
-        exec("genie.set_named(" + JSON.stringify(addr)
+        exec("genie.set(" + JSON.stringify(addr)
           + ", color=None)", { echo: false }).catch(() => {});
         paint();
         return;
@@ -1490,7 +1490,7 @@ export const FormPanel = {
       const hex = norm(t);
       if (!hex) { this._reject(inp, "颜色要 #RRGGBB"); return; }
       this._clearFieldError(inp);
-      exec("genie.set_named(" + JSON.stringify(addr) + ", color="
+      exec("genie.set(" + JSON.stringify(addr) + ", color="
         + py(hex) + ")", { echo: false }).catch(() => {});
       paint();
     });
@@ -1510,7 +1510,7 @@ export const FormPanel = {
       /* 写地址族名 = material（单数）；DOM path 同用（唯一即可，不参与寻址） */
       const addr = "material." + mt.name;
       const commit = (field, literal) => {
-        exec("genie.set_named(" + JSON.stringify(addr) + ", " + field + "="
+        exec("genie.set(" + JSON.stringify(addr) + ", " + field + "="
           + literal + ")", { echo: false }).catch(() => {});
       };
       const inner = document.createDocumentFragment();
@@ -1636,7 +1636,7 @@ export const FormPanel = {
     for (const [g, i] of this._items(list)) {
       const addr = "geometry." + g.name;
       const commit = (field, literal) => {
-        exec("genie.set_named(" + JSON.stringify(addr) + ", " + field + "="
+        exec("genie.set(" + JSON.stringify(addr) + ", " + field + "="
           + literal + ")", { echo: false }).catch(() => {});
       };
       const inner = this._el("div", "pane-body");
@@ -1664,7 +1664,7 @@ export const FormPanel = {
     for (const [src, i] of this._items(list)) {
       const addr = solver + "." + src.name;
       const commit = (field, literal) => {
-        exec("genie.set_named(" + JSON.stringify(addr) + ", " + field + "="
+        exec("genie.set(" + JSON.stringify(addr) + ", " + field + "="
           + literal + ")", { echo: false }).catch(() => {});
       };
       const wrap = this._el("div", "pane-body");
@@ -1690,7 +1690,7 @@ export const FormPanel = {
     for (const [m, i] of this._items(list)) {
       const addr = solver + "." + m.name;
       const commit = (field, literal) => {
-        exec("genie.set_named(" + JSON.stringify(addr) + ", " + field + "="
+        exec("genie.set(" + JSON.stringify(addr) + ", " + field + "="
           + literal + ")", { echo: false }).catch(() => {});
       };
       const wrap = this._el("div", "pane-body");
@@ -1722,7 +1722,7 @@ export const FormPanel = {
 
 /* ═══ 几何对象卡（2026-11-28 站长拍：几何功能弄好）════════════════════
  * 与 source/monitor 同构：GEOMETRY_SCHEMA = 数据描述符，DOM 由 kit 生成；
- * 写腿 = commit（genie.set_named('geometry.<name>', …)）。字段面按
+ * 写腿 = commit（genie.set('geometry.<name>', …)）。字段面按
  * wire GeometrySpec 七型分派（box / sphere / cylinder / ngon_z /
  * polygon_z / ellipse_z / ring_z）；rotation / priority 各省一行。 */
 function parseVertices(text) {
@@ -1926,7 +1926,7 @@ export function MONITOR_SCHEMA(cfg, commit, m, addr) {
     if (on) cur.add(m.id); else cur.delete(m.id);
     const ids = Array.from(cur).filter((x) => known.has(x))
       .sort((a, b) => a - b);
-    exec("genie.set_named('global_monitor', monitors=" + py(ids) + ")",
+    exec("genie.set('global_monitor', monitors=" + py(ids) + ")",
       { echo: false }).catch(() => {});
   };
 
@@ -2053,7 +2053,7 @@ export function MONITOR_SCHEMA(cfg, commit, m, addr) {
       observe.push(...spectrumTiming({
         band, path: "mon", temporal: null,
         onBand: (v) => {
-          exec("genie.set_named(" + JSON.stringify(addr)
+          exec("genie.set(" + JSON.stringify(addr)
             + ", freq_center=" + py((v[0] + v[1]) / 2)
             + ", freq_bw=" + py(v[1] - v[0]) + ")",
             { echo: false }).catch(() => {});

@@ -14,8 +14,6 @@ from __future__ import annotations
 import ast
 import io
 import os
-import shutil
-import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -34,11 +32,12 @@ __all__ = ["add_verb", "update_verb", "run_verb", "delete_verb",
 UNSET = object()
 
 #: Recipe contract whitelist: inside recipe code ``genie`` may only read
-#: the four result verbs; everything else (run / solvers / the model
+#: results through ``genie.get`` (the one read verb — config fields and
+#: result members alike, Q54); everything else (run / solvers / the model
 #: collections / document commands / post verbs) is refused outright.
 #: ``f`` is refused entirely — the handle was renamed (Q15) and any
 #: surviving ``f`` reference is a stale pre-rename recipe.
-_POST_GENIE_OK = ("results", "get_result")
+_POST_GENIE_OK = ("get",)
 
 
 def resolve_result(env) -> str:
@@ -166,9 +165,9 @@ def update_verb(env, name, script_location):
     """**Import code**: writes the **entire content** of the py file at
     ``script_location`` into that recipe's code slot in the document (the
     authoritative copy — later local edits do nothing without update).
-    **The whitelist gate runs here** (``f`` may only read the four result
-    verbs, everything else refused). Requires the recipe to already exist
-    (add first); persists to the document immediately; does not run."""
+    **The whitelist gate runs here** (``genie`` may only read results via
+    ``genie.get``, everything else refused). Requires the recipe to already
+    exist (add first); persists to the document immediately; does not run."""
     _require_recipe(env, name)
     try:
         code = Path(script_location).read_text(encoding="utf-8")
@@ -283,28 +282,26 @@ def post_out(env, doc_path, name, entry, jid) -> "tuple[dict, bytes]":
     guarantees no f actions) → **eval the call line** (a direct call
     expression whose return value is the output; dict + value-domain
     check) → (dict, npz bytes). Exceptions propagate as-is; the ns is
-    discarded after use (copied yes, merged back no)."""
-    scratch = tempfile.mkdtemp(prefix="genie-post.")
+    discarded after use (copied yes, merged back no). The member-opening
+    dance = ``core_results.open_member`` (the single machine, Q54)."""
+    def run(data):
+        ns = dict(env.current_ns())   # shallow copy: seeded with live session constants
+        ns["d"] = data                # d = this document's results (injected as a global)
+        exec(compile(entry["code"],
+                     f"<genie-post-code:{name}>", "exec"), ns)
+        out = eval(compile(entry["script"],
+                           f"<genie-post-run:{name}>", "eval"), ns)
+        if not isinstance(out, dict):
+            raise RuntimeError(
+                f"post_analyze {name!r} call must return a dict, "
+                f"got {type(out).__name__}")
+        check_post_out(out)
+        buf = io.BytesIO()
+        np.savez(buf, **out)
+        return out, buf.getvalue()
+
+    data = core_results.open_member(doc_path, jid)
     try:
-        path = archive.extract_result(doc_path, scratch, jid)
-        data = core_results.open_result(path, job_id=jid,
-                                        scratch=scratch)
-        try:
-            ns = dict(env.current_ns())   # shallow copy: seeded with live session constants
-            ns["d"] = data                # d = this document's results (injected as a global)
-            exec(compile(entry["code"],
-                         f"<genie-post-code:{name}>", "exec"), ns)
-            out = eval(compile(entry["script"],
-                               f"<genie-post-run:{name}>", "eval"), ns)
-            if not isinstance(out, dict):
-                raise RuntimeError(
-                    f"post_analyze {name!r} call must return a dict, "
-                    f"got {type(out).__name__}")
-            check_post_out(out)
-            buf = io.BytesIO()
-            np.savez(buf, **out)
-            return out, buf.getvalue()
-        finally:
-            data.close()                  # scratch dir cleared with it
+        return run(data)
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        data.close()                  # the owned scratch clears with it

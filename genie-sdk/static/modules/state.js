@@ -1,5 +1,5 @@
 import { FormPanel } from "../views/form.js";
-import { GEO_TYPE_LABEL, previewEl } from "../views/previews.js";
+import { GEO_TYPE_LABEL } from "../views/previews.js";
 import { fdtdConfig } from "./util.js";
 import { buildToolbar } from "./toolbar.js";
 import { renderTree } from "./tree.js";
@@ -46,11 +46,8 @@ export function treePreviewKey(kind, i) {
          : "materials";   /* from_library 渲染已随 Q4=B 退役（R38） */
   if (kind === "monitor") return t ? "mon_" + t : "mon_time";
   if (kind === "source") return t || "soft_source";
+  if (kind === "mesh") return "mesh";
   return t || "box";
-}
-export function treePreviewIcon(ic, kind, i) {
-  ic.classList.add("tree-pv");
-  ic.appendChild(previewEl(treePreviewKey(kind, i)));
 }
 
 /* ── 状态（模型每次预览整体替换；无写门） ───────────────────── */

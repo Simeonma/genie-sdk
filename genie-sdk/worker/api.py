@@ -1,18 +1,31 @@
-"""genie.worker.api — the unified user surface (Q25 / docs/API-STYLE.md).
+"""genie.worker.api — the unified user surface (Q25 / Q54 / docs/API-STYLE.md).
 
 One address grammar, one write verb, one read verb:
 
     genie.add_parameter / add_material / add_geometry / add_attribute /
     add_analysis / add_sweep / add_solver / <solver>.add_source /
     add_monitor / add_mesh
-    genie.set_named(addr, **fields)      # the ONLY write channel
-    genie.get_named(addr[, field])       # model fields
-    genie.describe(addr)                 # field table
+    genie.set(addr, **fields)           # the ONLY write channel
+    genie.get(addr[, field])            # the ONLY read verb — two tables
     genie.remove(addr)
-    genie.fit_material(name)             # explicit library fit
+    genie.fit_material(name)            # explicit library fit
     genie.run_fdtd() / run_mode(name) / build_fdtd() / run_sweep(name) / run_analysis(name)
-    genie.get_result(mon[, field])       # result data
     genie.save(path=None) / open(path)
+
+``get`` is **ambidextrous**: the field is looked up in the object's config
+fields (the live model) first, then in its **result members** (the
+``.gensim``) — results attach to the object that produced them:
+
+    genie.get('fdtd.tr')               # config snapshot (dict)
+    genie.get('fdtd.tr', 'freq_center')# config field (live model)
+    genie.get('fdtd.tr', 'Ex')         # result field (the .gensim h5)
+    genie.get('fdtd.tr', 'result')     # the whole domain object
+    genie.get('fdtd.tr', 'expansion')  # the mode-expansion result
+    genie.get('mode', 'modes')         # mode solver: ModeSweepResult
+    genie.get('analysis.Q', 'output')  # analysis: the npz output dict
+
+The two tables are disjoint by naming guard (config names vs physics
+component names); a miss on both is one line listing both tables.
 
 Addresses are ``<family>.<name>`` for top-level objects, ``<solver>`` for a
 solver itself, ``<solver>.<name>`` for its children (sources, monitors,
@@ -31,12 +44,12 @@ from pathlib import Path
 import numpy as np
 
 from genie import ipc
+from genie.core import archive
 from genie.core import material as core_material
+from genie.core import results as core_results
 from genie.core.model import Model
 from genie.core.model.draft import digest
 from genie.net import GenieJobError
-
-from genie.core import archive
 
 from . import chain, post, sweep as sweep_mod
 from .chain import (ROW_CANCELED, ROW_DONE, ROW_FAILED,
@@ -346,7 +359,7 @@ class Surface:
     # the single write channel
     # ══════════════════════════════════════════════════════════════
 
-    def set_named(self, addr, node=None, **fields):
+    def set(self, addr, node=None, **fields):
         """The one write channel, two granularities: keyword fields, or —
         **material addresses only** — one whole node dict (the output of
         ``assemble_nk`` / a fit pipeline; 整装入住, Q1.4's exception
@@ -356,15 +369,15 @@ class Surface:
         if node is not None:
             if fields:
                 raise ValueError(
-                    f"set_named({addr!r}): pass either a whole node or "
+                    f"set({addr!r}): pass either a whole node or "
                     f"keyword fields, not both")
             if t.kind != "material":
                 raise ValueError(
-                    f"set_named({addr!r}, node): whole-node writes are a "
+                    f"set({addr!r}, node): whole-node writes are a "
                     f"material exception — use keyword fields here")
             if not isinstance(node, dict):
                 raise ValueError(
-                    f"set_named({addr!r}, node): expected a node dict, "
+                    f"set({addr!r}, node): expected a node dict, "
                     f"got {type(node).__name__}")
             n = {k: v for k, v in node.items() if k not in ("name",)}
             ntype = n.pop("type", None)
@@ -372,11 +385,11 @@ class Surface:
             if ntype is not None and declared is not None \
                     and ntype != declared:
                 raise ValueError(
-                    f"set_named({addr!r}, node): node type {ntype!r} does "
+                    f"set({addr!r}, node): node type {ntype!r} does "
                     f"not match the declared type {declared!r}")
             fields = n
         if not fields:
-            raise ValueError(f"set_named({addr!r}): no fields given")
+            raise ValueError(f"set({addr!r}): no fields given")
         writer = getattr(self, f"_set_{t.kind}")
         writer(t, fields)
         return t.addr()
@@ -669,28 +682,95 @@ class Surface:
                 f"fields: {', '.join(sorted(allowed))}")
 
     # ══════════════════════════════════════════════════════════════
-    # read channel
+    # the single read verb (config fields + result members, Q54)
     # ══════════════════════════════════════════════════════════════
 
-    def get_named(self, addr, field=None):
+    def get(self, addr, field=None):
+        """One read verb, two tables: the field is looked up in the
+        object's config fields (the live model) first, then in its result
+        members (the ``.gensim``) — results attach to the object that
+        produced them. A miss on both is one line listing both tables."""
         t = self._resolve(addr)
         snap = getattr(self, f"_get_{t.kind}")(t)
         if field is None:
             return snap
-        if field not in snap:
-            raise ValueError(
-                f"unknown field {field!r} on {t.kind} {t.addr()!r} — "
-                f"fields: {', '.join(sorted(snap))}")
-        return snap[field]
+        if field in snap:
+            return snap[field]
+        if t.kind == "monitor":
+            if field == "result":
+                return self._read_current(
+                    lambda d: self._mon_getter(d, t)(t.name))
+            if field == "expansion":
+                return self._read_current(lambda d: d.get_expansion(t.name))
+            def pick(d):
+                obj = self._mon_getter(d, t)(t.name)
+                if field in obj.fields:
+                    return obj.fields[field]
+                if not field.startswith("_") and hasattr(obj, field):
+                    return getattr(obj, field)
+                raise ValueError(self._miss_msg(t, field))
+            return self._read_current(pick)
+        if t.kind == "solver":
+            from ..core.model.handle import ModeEnvelope
+            if isinstance(t.obj, ModeEnvelope) and field == "modes":
+                return self._read_current(lambda d: d.get_modes())
+            raise ValueError(self._miss_msg(t, field))
+        if t.kind == "analysis" and field == "output":
+            return self._analysis_output(t)
+        raise ValueError(self._miss_msg(t, field))
 
-    def describe(self, addr):
-        t = self._resolve(addr)
-        snap = self.get_named(addr)
-        out = []
-        for k in sorted(snap):
-            out.append({"field": k, "type": type(snap[k]).__name__,
-                        "value": snap[k]})
-        return out
+    def _miss_msg(self, t, field):
+        config = ", ".join(sorted(
+            getattr(self, f"_get_{t.kind}")(t))) or "none"
+        return (f"unknown field {field!r} on {t.kind} {t.addr()!r} — "
+                f"config fields: {config}; result members: "
+                f"{self._result_members_hint(t)}")
+
+    @staticmethod
+    def _result_members_hint(t):
+        if t.kind == "monitor":
+            return ("result, expansion, or a member of the result object "
+                    "(Ex, Ey, …, freqs, time, eps)")
+        if t.kind == "solver":
+            return "modes (a mode solver's ModeSweepResult)"
+        if t.kind == "analysis":
+            return "output (the npz produced by run_analysis)"
+        return "none"
+
+    @staticmethod
+    def _mon_getter(d, t):
+        """Domain dispatch by the monitor's declared type — no trial loop
+        (Q54; the retired get_result guessed freq/time/index by trying
+        all three)."""
+        typ = getattr(t.obj, "type", None)
+        return {"freq": d.get_freq, "time": d.get_time,
+                "index": d.get_index}[typ]
+
+    def _read_current(self, pick):
+        """The current results: resolve → ``open_member`` (the single
+        member-opening machine) → ``pick`` → close (eager, zero terminal
+        lines; the scratch belongs to the opened object)."""
+        jid = post.resolve_result(self._env)
+        data = core_results.open_member(self._env.doc_path, jid)
+        try:
+            return pick(data)
+        finally:
+            data.close()
+
+    def _analysis_output(self, t):
+        """The analysis object's npz output → dict (arrays / scalars /
+        strings as stored). No output member yet → one clear line."""
+        import io
+        import numpy as np
+        doc = self._env.doc_path
+        if not doc or not os.path.isfile(doc) \
+                or t.name not in archive.post_names(doc):
+            raise RuntimeError(
+                f"analysis {t.addr()!r} has no output yet — "
+                f"run_analysis first")
+        blob = archive.read_post(doc, t.name)
+        with np.load(io.BytesIO(blob)) as z:
+            return {k: z[k] for k in z.files}
 
     def _get_parameter(self, t):
         return {"value": self._model.parameters[t.name]}
@@ -1025,47 +1105,6 @@ class Surface:
         return post.run_verb(self._env, name, call)
 
     # ══════════════════════════════════════════════════════════════
-    # results
-    # ══════════════════════════════════════════════════════════════
-
-    def get_result(self, mon, field=None):
-        """Read the current result by monitor name (``solver.monitor`` is
-        accepted too). The monitor's domain is discovered from the result
-        file itself (freq / time / index), so a name the document does not
-        know about still reads correctly."""
-        want = mon.split(".", 1)[1] if "." in mon else mon
-        jid = post.resolve_result(self._env)
-        scratch = self._tmpdir()
-        try:
-            path = archive.extract_result(self._env.doc_path, scratch, jid)
-            data = core_results_open(path, jid, scratch)
-            try:
-                res = None
-                for getter in (data.get_freq, data.get_time, data.get_index):
-                    try:
-                        res = getter(want)
-                        break
-                    except (KeyError, ValueError, RuntimeError):
-                        continue
-                if res is None:
-                    raise ValueError(
-                        f"get_result({mon!r}): no monitor named {want!r} in "
-                        f"the current result (existing: "
-                        f"{', '.join(sorted(data.monitors)) or 'none'})")
-                if field is None:
-                    return res
-                return res.fields[field]
-            finally:
-                data.close()
-        finally:
-            import shutil
-            shutil.rmtree(scratch, ignore_errors=True)
-
-    def _tmpdir(self):
-        import tempfile
-        return tempfile.mkdtemp(prefix="genie-results.")
-
-    # ══════════════════════════════════════════════════════════════
     # document commands
     # ══════════════════════════════════════════════════════════════
 
@@ -1119,98 +1158,6 @@ class Surface:
         return "<genie surface>"
 
 
-class _ROItem:
-    """Read-only view of one model item (attributes are reads only — Q25)."""
-
-    __slots__ = ("_obj", "_label")
-
-    def __init__(self, obj, label):
-        object.__setattr__(self, "_obj", obj)
-        object.__setattr__(self, "_label", label)
-
-    def __getattr__(self, name):
-        return getattr(self._obj, name)
-
-    def __setattr__(self, name, value):
-        raise AttributeError(
-            f"{self._label}.{name}: attributes are read-only — use "
-            f"genie.set_named(<address>, {name}=...)")
-
-    def __repr__(self):
-        return f"<{self._label} (read-only)>"
-
-
-class _ROCollection:
-    """Read-only collection view: index/iterate only, no add_*/remove/attr writes."""
-
-    __slots__ = ("_view", "_family")
-
-    def __init__(self, view, family):
-        object.__setattr__(self, "_view", view)
-        object.__setattr__(self, "_family", family)
-
-    def __getitem__(self, key):
-        if isinstance(key, int):
-            for it in self._view._items:
-                if it.id == key:
-                    return _ROItem(it, f"{self._family}[{key}]")
-            raise LookupError(f"{self._family}[{key}]: no item with id {key}")
-        for it in self._view._items:
-            if it.name == key:
-                return _ROItem(it, f"{self._family}[{key!r}]")
-        raise LookupError(f"{self._family}[{key!r}]: not found")
-
-    def __iter__(self):
-        return iter([_ROItem(it, f"{self._family}[{it.name!r}]")
-                     for it in self._view._items])
-
-    def __len__(self):
-        return len(self._view._items)
-
-    def __setattr__(self, name, value):
-        raise AttributeError(
-            f"{self._family}: read-only — use genie.add_* / genie.set_named")
-
-    def __getattr__(self, name):
-        raise AttributeError(
-            f"{self._family}.{name}: not available on the read-only view — "
-            f"use genie.add_* / genie.set_named / genie.remove")
-
-
-class _ROMapping:
-    """Read-only view over the parameters table (writes go through set_named)."""
-
-    __slots__ = ("_dict",)
-
-    def __init__(self, d):
-        object.__setattr__(self, "_dict", d)
-
-    def __getitem__(self, k):
-        return self._dict[k]
-
-    def get(self, k, default=None):
-        return self._dict.get(k, default)
-
-    def keys(self):
-        return self._dict.keys()
-
-    def items(self):
-        return self._dict.items()
-
-    def __iter__(self):
-        return iter(self._dict)
-
-    def __len__(self):
-        return len(self._dict)
-
-    def __setitem__(self, k, v):
-        raise TypeError("genie.parameters is read-only — use "
-                        "genie.set_named('parameter.<name>', value=...)")
-
-    def __setattr__(self, name, value):
-        raise AttributeError("genie.parameters is read-only")
-
-
 class _SolverChildren:
     """``genie.fdtd.add_source / add_monitor / add_mesh`` (mode solvers
     expose ``add_mesh`` too — Q30 symmetric migration)."""
@@ -1238,7 +1185,7 @@ class _SolverChildren:
         env.sources._add(type, name)
         # 新 source 默认继承全局（2026-11-28 站长拍）：Use global 初始 on，
         # GUI/脚本同路（快照回来 use_global=True）。想独立就显式关：
-        # GUI 开关或 set_named('global_source', sources=[...]) 去掉 id。
+        # GUI 开关或 set('global_source', sources=[...]) 去掉 id。
         sid = env._source[-1].id
         gs = self._s._model._global_source
         if sid not in gs.setdefault("sources", []):
@@ -1270,11 +1217,6 @@ class _SolverChildren:
 
     def __repr__(self):
         return f"<solver {self._name} children>"
-
-
-def core_results_open(path, jid, scratch):
-    from genie.core import results
-    return results.open_result(path, job_id=jid, scratch=scratch)
 
 
 def _payload(kind, **fields):

@@ -28,7 +28,6 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import archive
 from .. import results as core_results
 from ..results import FreqResult, IndexResult, TimeResult
 
@@ -139,16 +138,14 @@ class Sweep:
                 row = self.jobs[i]
                 if not row.get("ok"):
                     continue                   # failed point → NaN slice
-                path = archive.extract_result(self.dir / doc_name(i),
-                                              scratch, row["job_id"])
-                data = core_results.open_result(path,
-                                                job_id=row["job_id"])
+                data = core_results.open_member(
+                    self.dir / doc_name(i), row["job_id"], scratch=scratch)
                 try:
                     c = (data.get_time(name) if domain == "t" else
                          data.get_freq(name) if domain == "f" else
                          data.get_index(name))
                 finally:
-                    data.close()               # scratch dir cleared with it
+                    data.close()               # shared scratch: not cleared here
                 if first is None:
                     first = c
                 else:

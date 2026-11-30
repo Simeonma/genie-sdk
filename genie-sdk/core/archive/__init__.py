@@ -29,7 +29,7 @@ from typing import Iterable
 __all__ = ["STATE_KEYS", "Writer", "save", "inject_result", "read_config",
            "read_state", "result_jobs", "extract_result", "read_recipes",
            "write_recipes", "read_sweeps", "write_sweeps", "inject_post",
-           "remove_post", "post_names"]
+           "remove_post", "post_names", "read_post"]
 
 _CONFIG_MEMBER = "simconfig.json"
 _STATE_MEMBER = "state.json"
@@ -283,6 +283,20 @@ def post_names(path) -> "list[str]":
         names = [n for n in z.namelist()
                  if n.startswith(_POST_PREFIX) and n.endswith(_POST_SUFFIX)]
     return sorted(n[len(_POST_PREFIX):-len(_POST_SUFFIX)] for n in names)
+
+
+def read_post(path, name: str) -> bytes:
+    """``post/<name>.npz`` member → its raw bytes (the ``get`` read path
+    for an analysis object's output; member absent → ValueError with the
+    existing names)."""
+    with zipfile.ZipFile(path) as z:
+        member = _POST_PREFIX + name + _POST_SUFFIX
+        if member not in z.namelist():
+            existing = ", ".join(post_names(path)) or "none"
+            raise ValueError(
+                f"no post output named {name!r} in this .gensim (existing: "
+                f"{existing})")
+        return z.read(member)
 
 
 def extract_result(path, dest_dir, job_id=None) -> Path:

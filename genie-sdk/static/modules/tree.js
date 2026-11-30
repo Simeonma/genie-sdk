@@ -4,11 +4,11 @@ import { iconEl } from "../icons.js";
 import { selectObj } from "./inspector.js";
 import { GEO_TYPE_LABEL, previewEl } from "../views/previews.js";
 import { matColor } from "../views/scene3d.js";
-import { TREE_META, cfg, treeGroupOpen, treePreviewIcon, treeSel } from "./state.js";
+import { TREE_META, cfg, treeGroupOpen, treePreviewKey, treeSel } from "./state.js";
 /* modules/tree.js — 左树（普通树：一行一渲染器，2026-11-24 站长拍）
  *
  * 统一规则（替代旧 band/组头/项 三层三套样式）：
- * - 每行同一 DOM 形状（箭头槽 + 图标 + 标签 + 计数）同一套 CSS；
+ * - 每行同一 DOM 形状（箭头槽 + 图标槽 + 标签）同一套 CSS；
  * - folder 行（有子行）：箭头与行点击都是折叠/展开；
  * - 叶子行：点击 = 选中进检查器（selectObj）；
  * - 缩进按深度 --d 档位递进；虚拟滚动沿用（行高恒 28px）。 */
@@ -35,13 +35,15 @@ export function renderTree() {
   const model = [];
   const open = (key) => treeGroupOpen[key] !== false;
 
-  /* folder 行：{key, count?, select?}——select 给了则行点击 = 选中进检查器
-   * （箭头仍折叠），不给则行点击 = 折叠。叶子行：kind/i 进 selectObj，
-   * 图标三路（pv=渲染风预览键 / ic=线稿键 / 缺省=按对象类型 treePreviewIcon）。 */
+  /* folder 行：{key, select?}——select 给了则行点击 = 选中进检查器
+   * （箭头仍折叠），不给则行点击 = 折叠。iconKey 缺省 = 无图标（2026-11-29
+   * 站长拍：四个组行不带图标；计数 chip 全树退役——有没有东西看子行）。
+   * 叶子行：kind/i 进 selectObj，图标走 previews 3D 渲染件（16px，与工具栏
+   * 同套；无资产的用扁平线稿）。 */
   /* 返回 spec 本身（不要用 model.push 的返回值——那是数组长度，上一版
    * 把数字当 spec 写属性，严格模式下当场 TypeError、整棵树不渲染）。 */
-  const folder = (label, key, depth, iconKey, count, select) => {
-    const sp = { t: "row", depth, label, folder: { key, count, select }, iconKey };
+  const folder = (label, key, depth, iconKey, select) => {
+    const sp = { t: "row", depth, label, folder: { key, select }, iconKey };
     model.push(sp);
     return sp;
   };
@@ -51,36 +53,36 @@ export function renderTree() {
     return sp;
   };
 
-  /* Parameters / fdtd 同款 select-folder：行点击进表单，箭头折叠。
-   * 计数 0 时也保留节点（空参数页 = 参数系统入口）。 */
-  folder("Parameters", "params", 0, "params",
-    (cfg && cfg.parameters && Object.keys(cfg.parameters).length) || null,
-    "params");
-
-  folder(TREE_META.materials[1], "setup", 0, "materials",
-    (cfg && cfg.materials || []).length);
-  if (open("setup")) {
-    ((cfg && cfg.materials) || []).forEach((item, i) => {
-      const sp = leaf("materials", i, item.name || "?", 1);
-      /* 写/删地址族名 = material（单数；materials 只是模型里的数组名） */
-      if (item.name) sp.del = "material." + item.name;
-    });
-  }
-
-  /* 共享结构（不属于任何求解器——Q15 分层）：几何单独一节 */
-  folder("Structures", "structs", 0, "geometry",
-    (cfg && cfg.geometry || []).length);
-  if (open("structs")) {
-    ((cfg && cfg.geometry) || []).forEach((item, i) => {
-      const fallback = GEO_TYPE_LABEL[item.type] || item.type;
-      /* 删除走树 ✕（Q44 补二 C：不加独立按钮、remove 级联） */
-      const sp = leaf("geometry", i, item.name || fallback, 1);
-      if (item.name) sp.del = "geometry." + item.name;
-    });
+  /* ══ 三组两级结构（2026-11-29 站长拍）；Global 组退役——Parameters 并进
+   * Models。组行无图标、只折叠；组内第一层才是旧顶级（键沿用，开合态不丢）。═ */
+  folder("Models", "models", 0);
+  if (open("models")) {
+    /* Parameters = 叶子：参数页在检查器，树里没有子项（无下拉按钮）。 */
+    leaf("params", null, "Parameters", 1, null, "params");
+    const matSp = folder(TREE_META.materials[1], "setup", 1, "materials");
+    matSp.hasKids = ((cfg && cfg.materials) || []).length > 0;
+    if (open("setup")) {
+      ((cfg && cfg.materials) || []).forEach((item, i) => {
+        const sp = leaf("materials", i, item.name || "?", 2);
+        /* 写/删地址族名 = material（单数；materials 只是模型里的数组名） */
+        if (item.name) sp.del = "material." + item.name;
+      });
+    }
+    /* 共享结构（不属于任何求解器——Q15 分层）：几何单独一节 */
+    const geoSp = folder("Structures", "structs", 1, "structure");
+    geoSp.hasKids = ((cfg && cfg.geometry) || []).length > 0;
+    if (open("structs")) {
+      ((cfg && cfg.geometry) || []).forEach((item, i) => {
+        const fallback = GEO_TYPE_LABEL[item.type] || item.type;
+        /* 删除走树 ✕（Q44 补二 C：不加独立按钮、remove 级联） */
+        const sp = leaf("geometry", i, item.name || fallback, 2);
+        if (item.name) sp.del = "geometry." + item.name;
+      });
+    }
   }
 
   const solvers = (cfg && cfg.solvers) || [];
-  folder("Physics", "solvers", 0, "structure", solvers.length || null);
+  folder("Physics", "solvers", 0);
   if (open("solvers")) {
     /* 全局 source 设置（2026-11-28 站长拍）：不再单独树节点——
      * 内容住 fdtd 卡（Global source 节）；树只列求解器。 */
@@ -99,13 +101,15 @@ export function renderTree() {
        * mesh = 带名加密区集合（Q30），**平铺**在 fdtd 下（不设容器层，
        * 基础网格 dx/dy/dz 住在 domain）；source/monitor 同款平铺 */
       const key = "solver:" + sv.name;
-      const svSp = folder(sv.name, key, 1, "solver_fdtd", null, "domain");
+      const svSp = folder(sv.name, key, 1, "solver_fdtd", "domain");
+      const conf = sv.config || {};
+      svSp.hasKids = (conf.mesh || []).length + (conf.source || []).length
+        + (conf.monitor || []).length > 0;
       /* 删除求解器 = 级联（domain/source/monitor/mesh 一并消失）——
        * 大动作，确认后走 genie.remove(<solver>)（2026-11-28 站长拍）。 */
       svSp.del = sv.name;
       svSp.delConfirm = `删除 ${sv.name} 求解器（其 domain/source/monitor/mesh 一并删除）？`;
       if (!open(key)) continue;
-      const conf = sv.config || {};
       (conf.mesh || []).forEach((m, i) => {
         const sp = leaf("mesh", i, m.name || `refine ${i + 1}`, 2, "mesh");
         if (m.name) sp.del = sv.name + "." + m.name;
@@ -124,21 +128,19 @@ export function renderTree() {
     if (!solvers.length) model.push({ t: "hint" });
   }
 
-  /* 后处理配方（Q11）：模型级具名对象，不属于任何求解器——只读消费
-   * 结果，不创建任何模型对象。配方全文随 cfg 快照来（gui_snapshot）。 */
-  folder(TREE_META.analysis[1], "analysis", 0, "results",
-    (cfg && cfg.analysis || []).length);
-  if (open("analysis")) {
-    ((cfg && cfg.analysis) || []).forEach((rec, i) =>
-      leaf("analysis", i, rec.name || "?", 1));
-    if (!((cfg && cfg.analysis) || []).length) model.push({ t: "hint" });
-  }
-
-  /* 高级研究：具名流程对象（有地址、可增删，与模型对象同权进树）。
-   * 旧 Run ▸ Settings 叶随 Q38 退役（run 资源是提交参数，不是文档状态）。
-   * PSO 占位：API 随 L-24 落地，先给节点不造假入口。 */
-  folder("Advanced study", "adv", 0, "sweep", null);
-  if (open("adv")) {
+  /* Study：后处理配方（Q11，模型级具名对象）+ 具名流程对象（Sweep/PSO）。
+   * 配方全文随 cfg 快照来（gui_snapshot）；PSO 占位：API 随 L-24 落地，
+   * 先给节点不造假入口。 */
+  folder("Study", "study", 0);
+  if (open("study")) {
+    const anaSp = folder(TREE_META.analysis[1], "analysis", 1, "results");
+    anaSp.hasKids = ((cfg && cfg.analysis) || []).length > 0;
+    if (open("analysis")) {
+      ((cfg && cfg.analysis) || []).forEach((rec, i) => {
+        const sp = leaf("analysis", i, rec.name || "?", 2);
+        if (rec.name) sp.del = "analysis." + rec.name;
+      });
+    }
     leaf("sweep", null, "Sweep", 1, null, "sweep");
     const pso = leaf(null, null, "PSO", 1, null, "menu");
     pso.placeholder = "PSO 优化器随 L-24 落地后接线";
@@ -194,7 +196,7 @@ export function renderTree() {
           return;
         }
         try {
-          exec("genie.set_named(" + JSON.stringify(cur.addr) + ", name="
+          exec("genie.set(" + JSON.stringify(cur.addr) + ", name="
             + JSON.stringify(next) + ")", { echo: false }).catch(() => {
             el.textContent = cur.name;
           });
@@ -224,6 +226,7 @@ export function renderTree() {
       ? (!!sp.folder.select && treeSel.kind === sp.folder.select)
       : (sp.kind != null && treeSel.kind === sp.kind && treeSel.i == sp.i);
     row.className = "tree-item" + (sp.folder ? " tree-folder" : "")
+      + (sp.folder && !sp.iconKey ? " tree-group" : "")
       + (sp.placeholder ? " tree-ph" : "")
       + (active ? " active" : "");
     row.style.setProperty("--d", sp.depth || 0);
@@ -231,20 +234,32 @@ export function renderTree() {
     row.setAttribute("role", sp.folder ? "button" : "treeitem");
     if (sp.folder) {
       const openNow = open(sp.folder.key);
-      row.setAttribute("aria-expanded", openNow ? "true" : "false");
-      const ar = document.createElement("span");
-      ar.className = "tree-arrow";
-      ar.textContent = openNow ? "▾" : "▸";
-      ar.setAttribute("aria-hidden", "true");
-      if (sp.folder.select) {
-        /* select-folder：箭头自己折叠，别冒泡成行选中 */
-        ar.addEventListener("click", (e) => {
-          e.stopPropagation();
-          treeGroupOpen[sp.folder.key] = !open(sp.folder.key);
-          renderTree();
-        });
+      if (sp.iconKey && sp.hasKids !== false) {
+        /* chevron 只给"真有子行"的 folder（2026-11-29 站长拍 A：caret
+         * 不说谎）；空 folder 收成无箭头，行点击照旧（选中/折叠）。 */
+        row.setAttribute("aria-expanded", openNow ? "true" : "false");
+        const ar = document.createElement("span");
+        ar.className = "tree-arrow" + (openNow ? " open" : "");
+        ar.appendChild(iconEl("chev_down"));
+        ar.setAttribute("aria-hidden", "true");
+        if (sp.folder.select) {
+          /* select-folder：箭头自己折叠，别冒泡成行选中 */
+          ar.addEventListener("click", (e) => {
+            e.stopPropagation();
+            treeGroupOpen[sp.folder.key] = !open(sp.folder.key);
+            renderTree();
+          });
+        }
+        row.appendChild(ar);
+      } else if (!sp.iconKey) {
+        row.title = (openNow ? "收起" : "展开") + " " + sp.label;
+      } else {
+        /* 空 folder（无子行）：箭头不画，但槽要留——图标列与同级对齐 */
+        const pad = document.createElement("span");
+        pad.className = "tree-arrow-pad";
+        pad.setAttribute("aria-hidden", "true");
+        row.appendChild(pad);
       }
-      row.appendChild(ar);
     } else {
       /* 箭头槽占位：叶子无箭头，但图标列与 folder 行对齐 */
       const pad = document.createElement("span");
@@ -259,29 +274,43 @@ export function renderTree() {
     const ic = document.createElement("span");
     ic.className = "tree-ic";
     ic.setAttribute("aria-hidden", "true");
+    let hasIcon = true;
     if (sp.folder) {
       const key = sp.iconKey || "";
-      if (key.startsWith("solver_")) {
+      if (key.startsWith("solver_") || key === "materials"
+          || key === "structure" || key === "mesh") {
+        /* 3D 渲染件（2026-11-29 站长：与工具栏同套预览图） */
         ic.classList.add("tree-pv");
-        ic.appendChild(previewEl(key));      /* fdtd 用自家图标，不退回三角 */
-      } else {
+        ic.appendChild(previewEl(key));
+      } else if (key) {
         ic.appendChild(iconEl(key));
+      } else {
+        hasIcon = false;          /* 组行无图标：不占图标槽（2026-11-29 站长拍） */
       }
-    } else if (sp.pv) {
-      ic.classList.add("tree-pv");
-      if (TREE_META[sp.kind]) ic.classList.add(TREE_META[sp.kind][0]);
-      ic.appendChild(previewEl(sp.pv));
-    } else if (sp.ic) {
-      if (TREE_META[sp.kind]) ic.classList.add(TREE_META[sp.kind][0]);
-      ic.appendChild(iconEl(sp.ic));
     } else {
+      /* 对象行 = 3D 渲染件（previews 同工具栏）；无 3D 资产的
+       * （分析配方 / 参数 / 扫参 / PSO）用扁平线稿。 */
+      const key = sp.pv || sp.ic
+        || (sp.kind === "analysis" ? "results" : treePreviewKey(sp.kind, sp.i));
       if (TREE_META[sp.kind]) ic.classList.add(TREE_META[sp.kind][0]);
-      treePreviewIcon(ic, sp.kind, sp.i);
+      if (key === "results" || key === "params" || key === "sweep"
+          || key === "menu") {
+        ic.appendChild(iconEl(key));
+      } else {
+        ic.classList.add("tree-pv");
+        ic.appendChild(previewEl(key));
+      }
     }
-    row.appendChild(ic);
-    /* 材料色标（2026-10-21）：材料行在名字前列一枚 8×8 色块——3D 里
-     * 实体按材料上色，树是"颜色↔材料"的对照表；色源同 3D（color 字段
-     * 优先，缺省散列调色板）。几何行不重复显示（避免一屏色块噪声）。 */
+    if (hasIcon) row.appendChild(ic);
+    const nm = document.createElement("span");
+    nm.className = "tree-label";
+    nm.textContent = sp.label;
+    const rt = renameTarget(sp);
+    if (rt && rt.name) makeRenameable(nm, () => renameTarget(sp), row);
+    row.appendChild(nm);
+    /* 材料色标（2026-10-21）：3D 里实体按材料上色，树是"颜色↔材料"对照表。
+     * 2026-11-29 站长拍 A：色块移到行尾（margin-left auto）——名字列只由
+     * 缩进决定，不再被色块顶歪（mat_1/mat_2 与 box 同列）。 */
     if (sp.kind === "materials") {
       const mt = (cfg && cfg.materials || [])[sp.i] || {};
       let hex = "#" + (typeof matColor === "function" ? matColor(mt.name) : 0x8E9BB4)
@@ -295,18 +324,6 @@ export function renderTree() {
       dot.title = "材料显示色 " + hex.toUpperCase();
       dot.setAttribute("aria-hidden", "true");
       row.appendChild(dot);
-    }
-    const nm = document.createElement("span");
-    nm.className = "tree-label";
-    nm.textContent = sp.label;
-    const rt = renameTarget(sp);
-    if (rt && rt.name) makeRenameable(nm, () => renameTarget(sp), row);
-    row.appendChild(nm);
-    if (sp.folder && sp.folder.count != null) {
-      const c = document.createElement("span");
-      c.className = "tree-count";
-      c.textContent = sp.folder.count;
-      row.appendChild(c);
     }
     if (sp.folder) {
       if (sp.folder.select) {

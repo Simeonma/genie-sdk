@@ -6,7 +6,7 @@ import { getSweeps } from "./app.js";
  * 轴编辑 / Run / Plot 已删（站长拍 2026-11-23，随 L-37/M2 重接）；
  * 存活面 = 扫参事件的状态投影（sweepPaneEvent）+ 扫参账清单
  * （REST 只读，无拼码）。当前跑扫参 = 脚本编辑器里写
- * add_sweep / set_named / run_sweep（见 README）。 */
+ * add_sweep / set / run_sweep（见 README）。 */
 
 export const sweepState = {
   running: false,
@@ -68,7 +68,7 @@ export function renderSweepPane() {
   const note = document.createElement("div");
   note.className = "pane-note";
   note.textContent = "扫参定义与运行界面重接中——当前在脚本编辑器里用 "
-    + "genie.add_sweep / set_named / run_sweep 跑扫参（见 README）；"
+    + "genie.add_sweep / set / run_sweep 跑扫参（见 README）；"
     + "跑过的账在下表。";
   body.appendChild(note);
 

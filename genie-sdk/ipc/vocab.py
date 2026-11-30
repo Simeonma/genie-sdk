@@ -41,13 +41,14 @@ OUT_KIND_ERROR = "error"     # red error line; the text is the payload
 # contract in the optics repo docs/DIGEST.md; statuses carry it, SDK
 # passes it through untouched); a single run is a batch of length 1
 OUT_KIND_PROGRESS = "progress"
-# Result-view structure list (emitter = f.result_meta; consumer = the GUI's
-# result panel / plot builder). Q4.5 public read verbs:
+# Result-view structure list (emitter = genie._result_meta; consumer = the
+# GUI's result panel / plot builder). Q4.5 result-view verbs (internal
+# bridges since Q54):
 # data = {ok, job_id, executed_steps, dt, grid_shape,
 #         monitors: [{name, domain, fields, axes: {axis: length}}]}
 OUT_KIND_META = "meta"
-# One result-view series (emitter = f.visualize; consumer = the GUI plot
-# canvas). Full arrays (no downsampling — station decision 2026-11-06):
+# One result-view series (emitter = genie._visualize; consumer = the GUI
+# plot canvas). Full arrays (no downsampling — station decision 2026-11-06):
 # data = {ok, mon, field, dim, x, y[, z], x_label[, y_label], peak, tag}
 OUT_KIND_SERIES = "series"
 # Material fit preview (emitter = f.fit_preview; consumer = the GUI's

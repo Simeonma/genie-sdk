@@ -95,7 +95,7 @@ def _axis_values(seq) -> list:
 def validate_def(parameters, *, mode="product", on_failure="continue"):
     """Validate one sweep definition (shape / mode / 512-point rule).
 
-    Shared by the legacy ``add_verb`` and the Q25 ``set_named`` path so the
+    Shared by the legacy ``add_verb`` and the Q25 ``set`` path so the
     two entry points cannot drift."""
     if not isinstance(parameters, dict) or not parameters:
         raise TypeError(

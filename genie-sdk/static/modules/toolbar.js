@@ -111,7 +111,7 @@ export function buildToolbar() {
          * 2 µm（3D 体监视器起点；维度/方向切换后非活动轴归 0）。 */
         exec("genie." + solver + ".add_monitor(" + JSON.stringify(name)
           + ", '" + type + "')\n"
-          + "genie.set_named(" + JSON.stringify(name)
+          + "genie.set(" + JSON.stringify(name)
           + ", center=[0.0, 0.0, 0.0], size=[2e-6, 2e-6, 2e-6])",
           { echo: true }).catch(() => {});
       });
@@ -222,8 +222,27 @@ export function buildToolbar() {
     modeRun.appendChild(b);
   }
 
-  /* VIEW 页的 3D 显示开关镜像：真身仍是 3D 浮条上的 #btn-*。 */
-  const viewBtns = $("tb-view-btns");
+  /* ANALYSIS（M7·L-42）：新建空配方（genie.add_analysis，名字自动编号；
+   * 代码/调用行在中栏配方卡里写——见 inspector.renderAnalysisPane）。 */
+  const anaBtns = $("tb-ana-btns");
+  if (anaBtns) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tb-btn tb-add";
+    b.title = "新建后处理配方（genie.add_analysis(name)）：只读消费监视器结果";
+    b.appendChild(previewEl("structure"));
+    b.appendChild(document.createTextNode("Analysis"));
+    b.addEventListener("click", () => {
+      const taken = new Set(((cfg && cfg.analysis) || []).map((r) => r.name));
+      let name = "analysis", i = 1;
+      while (taken.has(name)) { i += 1; name = "analysis_" + i; }
+      exec("genie.add_analysis(" + JSON.stringify(name) + ")",
+        { echo: true }).catch(() => {});
+    });
+    anaBtns.appendChild(b);
+  }
+
+  /* VIEW 页的 3D 显示开关镜像：真身仍是 3D 浮条上的 #btn-*。 */  const viewBtns = $("tb-view-btns");
   if (viewBtns) {
     for (const [src, icon, label] of [
       ["btn-fitcam", "view_fit", "复位视角"],

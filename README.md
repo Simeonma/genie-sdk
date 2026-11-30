@@ -71,33 +71,33 @@ demand — there is no default (`genie.fdtd` exists only after
 
 ```python
 genie.add_solver(name="fdtd", type="fdtd")
-genie.set_named("fdtd", center=(0.0, 0.0, 0.0), size=(2e-6, 2e-6, 2e-6),
+genie.set("fdtd", center=(0.0, 0.0, 0.0), size=(2e-6, 2e-6, 2e-6),
                 total_time=60e-15, dx=40e-9)
 
 genie.add_material(name="Au", type="library", library="Au")
-genie.set_named("material.Au", band=(400e-9, 1000e-9), tolerance=0.01)
+genie.set("material.Au", band=(400e-9, 1000e-9), tolerance=0.01)
 genie.fit_material("Au")                    # explicit fit (lazy on run too)
 
 genie.add_geometry(name="wg", type="box")
-genie.set_named("geometry.wg", material="Au",
+genie.set("geometry.wg", material="Au",
                 center=(0.0, 0.0, 0.0), size=(1e-6, 1e-6, 1e-6))
 
 genie.fdtd.add_source(name="src", type="plane_wave")
-genie.set_named("fdtd.src", freq_center=300e12, freq_bw=60e12)
+genie.set("fdtd.src", freq_center=300e12, freq_bw=60e12)
 genie.fdtd.add_monitor(name="tr", type="freq")
-genie.set_named("fdtd.tr", field="Ex",
+genie.set("fdtd.tr", field="Ex",
                 freq_center=300e12, freq_bw=120e12, freq_n=200)
 
 genie.run_fdtd()          # run; the result is saved back into the local .gensim
-r = genie.get_result("tr", "Ex")     # one monitor field array
-d = genie.results()                  # advanced: the whole SimData view
+r = genie.get("fdtd.tr", "result")    # the monitor's whole result object
+ex = genie.get("fdtd.tr", "Ex")       # one result field array (same address)
 ```
 
 ## Parameter sweeps
 
 ```python
 genie.add_sweep(name="grid")
-genie.set_named("sweep.grid", parameters={"L": [2e-6, 3e-6, 4e-6]})
+genie.set("sweep.grid", parameters={"L": [2e-6, 3e-6, 4e-6]})
 sw = genie.run_sweep("grid")     # blocks until the whole batch finishes
 sw.get_result("tr")              # fields shaped (3, ...) — one leading axis
 sw.run_analysis("Q")             # re-run an analysis recipe over all points
@@ -110,7 +110,7 @@ with an `index.json` account beside them.
 
 ```python
 genie.add_analysis(name="Q")
-genie.set_named("analysis.Q", script="recipes/Q.py", call="calc(L=2e-6)")
+genie.set("analysis.Q", script="recipes/Q.py", call="calc(L=2e-6)")
 genie.run_analysis("Q")          # result dict → post/Q.npz in the document
 ```
 
@@ -123,5 +123,8 @@ genie.run_analysis("Q")          # result dict → post/Q.npz in the document
 | `genie connect` | Print the current Studio address and token (for agents) |
 | `genie logout` | Revoke cloud credentials |
 
-Full documentation is on its way (1.0.0 alpha). For issues, contact your
-service administrator.
+Full API documentation is shipped with the SDK — `manual/api.md`
+inside the installed package (the source lives at
+[genie-sdk/manual/api.md](genie-sdk/manual/api.md)): the address
+grammar, every verb, reading results, sweeps, analyses, and the error
+conventions. For issues, contact your service administrator.

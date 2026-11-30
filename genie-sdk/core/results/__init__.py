@@ -20,16 +20,19 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 from dataclasses import dataclass
 from typing import Any
 
 import h5py
 import numpy as np
 
+from .. import archive
+
 __all__ = ["H5_FORMAT_PREFIX", "SimData", "TimeResult", "FreqResult",
            "IndexResult", "ModeResult", "ModeExpansionResult",
            "ensure_supported_format", "read_monitor", "read_modes",
-           "read_expansion", "modes_manifest", "open_result"]
+           "read_expansion", "modes_manifest", "open_result", "open_member"]
 
 #: Result-file format contract prefix (the kernel driver writes root attrs ``format`` =
 #: ``"genie-results-h5/<minor>"``). SDK read-verb entry points validate the prefix — a
@@ -681,3 +684,20 @@ def open_result(path, *, job_id: str = "", scratch=None) -> SimData:
             shutil.rmtree(scratch, ignore_errors=True)
         raise
     return SimData(h5, job_id=job_id, scratch=scratch)
+
+
+def open_member(doc_path, job_id, scratch=None) -> SimData:
+    """``.gensim`` result member → SimData — **the single member-opening
+    machine** (Q54 收口：api.get 的结果成员 / GUI 桥 `_results` / post 配方
+    执行 / sweep cube 全部委托此处，各自不再手写 extract→open→close 舞步)。
+
+    ``scratch=None`` = 开一个私有读缓存目录，**所有权归返回对象**（close
+    即清）；调用方传入目录 = 共享缓存（sweep 批量逐点同目录），close 不清、
+    由调用方收尾。抽取 = ``archive.extract_result``（容器层），解析守卫 =
+    :func:`open_result`。"""
+    own = scratch is None
+    if own:
+        scratch = tempfile.mkdtemp(prefix="genie-result.")
+    path = archive.extract_result(doc_path, scratch, job_id)
+    return open_result(path, job_id=str(job_id),
+                       scratch=scratch if own else None)
