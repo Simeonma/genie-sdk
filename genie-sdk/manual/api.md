@@ -377,14 +377,14 @@ Shared excitation / shared measurement spectrum, held once at document
 level:
 
 ```python
-genie.set("global_source", freq=300e12, bandwidth=60e12)
-genie.set("global_monitor", freq=300e12, bandwidth=120e12, n=201)
+genie.set("global_source", freq_center=300e12, freq_bw=60e12)
+genie.set("global_monitor", freq_center=300e12, freq_bw=120e12, freq_n=201)
 ```
 
-`global_source` carries the genuinely shared trio — `freq`, `bandwidth`,
-`delay`. `phase` and `amplitude` stay on each source (they are what
-distinguishes one source from another, e.g. the two halves of a circular
-pair).
+`global_source` carries the genuinely shared trio — `freq_center`,
+`freq_bw`, `delay`. `phase` and `amplitude` stay on each source (they are
+what distinguishes one source from another, e.g. the two halves of a
+circular pair).
 
 Whether a given source or monitor follows the global settings is **its own
 field** (`use_global`), not a list on the global settings:
@@ -394,9 +394,8 @@ genie.set("fdtd.src2", use_global=False)   # this source carries its own band
 ```
 
 - unset (`null`) = automatic: a source follows unless it authored its own
-  `freq`/`freq_center`, `bandwidth`/`freq_bw` or `delay`; a freq monitor
-  follows unless it authored its own `freq_center/freq_bw/freq_n` or
-  `apodize`;
+  `freq_center`, `freq_bw` or `delay`; a freq monitor follows unless it
+  authored its own `freq_center`/`freq_bw`/`freq_n` or `apodize`;
 - explicit `True` / `False` overrides the automatic rule.
 
 `global_monitor` also takes `spectrum_from_source=True` (followers borrow

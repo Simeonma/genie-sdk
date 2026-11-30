@@ -307,10 +307,12 @@ export function buildToolbar() {
     modeRun.appendChild(b);
   }
 
-  /* ANALYSIS（M7·L-42）：新建空配方（genie.add_analysis，名字自动编号；
-   * 代码/调用行在中栏配方卡里写——见 inspector.renderAnalysisPane）。 */
-  const anaBtns = $("tb-ana-btns");
-  if (anaBtns) {
+  /* STUDY（2026-12-01 站长拍：原 Analysis 框改名，Study 一族一个入口）：
+   * Analysis（M7·L-42，新建空配方）+ Sweep（L-37/M2，新建扫参定义）。
+   * 名字都在这里按快照 mint（analysis / analysis_2；sweep / sweep_2），
+   * 写腿一条 exec——面板只管选/编辑/跑。 */
+  const studyBtns = $("tb-study-btns");
+  if (studyBtns) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "tb-btn tb-add";
@@ -324,7 +326,24 @@ export function buildToolbar() {
       exec("genie.add_analysis(" + JSON.stringify(name) + ")",
         { echo: true }).catch(() => {});
     });
-    anaBtns.appendChild(b);
+    studyBtns.appendChild(b);
+
+    const s = document.createElement("button");
+    s.type = "button";
+    s.className = "tb-btn tb-add";
+    s.title = "New parameter sweep (genie.add_sweep(name)): axes and values "
+      + "are edited in the Sweep page";
+    s.appendChild(previewEl("sweep"));
+    s.appendChild(document.createTextNode("Sweep"));
+    s.addEventListener("click", () => {
+      const taken = new Set(Object.keys((cfg && cfg.sweeps) || {}));
+      let name = "sweep", i = 1;
+      while (taken.has(name)) { i += 1; name = "sweep_" + i; }
+      /* 只建定义（树上长出子树）；点那一行才开卡片 —— 2026-12-01 站长拍 */
+      exec("genie.add_sweep(" + JSON.stringify(name) + ")",
+        { echo: true }).catch(() => {});
+    });
+    studyBtns.appendChild(s);
   }
 
   /* VIEW 页的 3D 显示开关镜像：真身仍是 3D 浮条上的 #btn-*。 */  const viewBtns = $("tb-view-btns");

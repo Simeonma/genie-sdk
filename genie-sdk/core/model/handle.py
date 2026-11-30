@@ -391,13 +391,14 @@ class Model:
     def __init__(self) -> None:
         self._alloc = _Allocator()
         self.parameters: dict = {}
-        #: 全局 source 设置（文档级单例，2026-11-28）：{freq, bandwidth,
-        #: delay, phase, amplitude, sources:[source id…]}。`sources` = 继承
-        #: 它的 source id 集合；文档只存显式字段，载荷由 resolver 展开。
+        #: 全局 source 设置（文档级单例，2026-11-28）：{freq_center,
+        #: freq_bw, delay}（2026-12-01 词汇统一；phase/amplitude 归各源
+        #: 自己——2026-11-30 第二拍）。文档只存显式字段，载荷由 resolver
+        #: 展开；跟随归子对象 use_global 槽。
         self._global_source: dict = {}
-        #: 全局 monitor 设置（文档级单例，2026-11-28 B 案）：{freq,
-        #: bandwidth, n, apodize, monitors:[monitor id…]}。测量频谱独立
-        #: 于激励（global_source）；`monitors` = 继承名单。
+        #: 全局 monitor 设置（文档级单例，2026-11-28 B 案）：{freq_center,
+        #: freq_bw, freq_n, apodize, spectrum_from_source}。测量频谱独立
+        #: 于激励（global_source）；跟随归子对象 use_global 槽。
         self._global_monitor: dict = {}
         self._geometry: list = []
         self._materials: list = []

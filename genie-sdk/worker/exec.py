@@ -117,6 +117,13 @@ class ExecContext:
         # Q12 结构库（随包脚本 + 清单）——GUI 新建菜单 / 将来画廊的数据源。
         from genie.core import structurelib as core_structurelib
         snap["structure_library"] = core_structurelib.describe_structure_library()
+        # 扫参定义（Q10；L-37 GUI 读面）：具名定义住 sweeps.json，GUI 编辑
+        # 只经 set('sweep.X', …) 一条写腿——读面随快照走（与 analysis 同款）。
+        snap["sweeps"] = {n: {"parameters": {k: list(v) for k, v in
+                                            (rec or {}).get("parameters", {}).items()},
+                              "mode": (rec or {}).get("mode") or "product",
+                              "on_failure": (rec or {}).get("on_failure") or "continue"}
+                          for n, rec in getattr(self, "sweeps", {}).items()}
         # 文档状态（M6/L-41）：GUI 显示"当前文档 + 未保存 •"的唯一出口。
         # dirty 的唯一源 = run.Genie._dirty（与档里 state.digest 比对）；
         # 用当前 model 现绑一次再问，不吃 exec 段里的旧绑定。

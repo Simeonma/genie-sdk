@@ -287,8 +287,9 @@ class Genie:
 
         Lumerical's rule: the material fit range follows the simulation
         band, not the raw data range. Sources are stored as
-        ``{freq, bandwidth}`` in Hz; the window is the union of
-        ``freq ± bandwidth/2`` converted to wavelength (min f → max λ).
+        ``{freq_center, freq_bw}`` in Hz (2026-12-01 词汇统一); the window
+        is the union of ``freq_center ± freq_bw/2`` converted to wavelength
+        (min f → max λ).
         """
         try:
             cfg = self._model.to_config()
@@ -299,8 +300,8 @@ class Genie:
             if not isinstance(src, dict):
                 continue
             try:
-                f0 = float(src.get("freq", 0.0))
-                bw = float(src.get("bandwidth", 0.0))
+                f0 = float(src.get("freq_center", 0.0))
+                bw = float(src.get("freq_bw", 0.0))
             except (TypeError, ValueError):
                 continue
             if not (f0 > 0.0):

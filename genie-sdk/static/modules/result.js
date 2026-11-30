@@ -2,7 +2,7 @@ import { renderInspector } from "./inspector.js";
 import { cancel } from "./app.js";
 import { toast } from "./state.js";
 import { runBtnRefresh } from "./toolbar.js";
-import { sweepPaneEvent } from "./sweep.js";
+import { sweepPaneProgress } from "./sweep.js";
 /* modules/result.js — 结果模式 + 进度 chip（L-35 拔线后 = 纯投影）
  *
  * Plot 多卡/折线/热图机器已删（站长拍 2026-11-23，随 L-43/M8 重接——
@@ -205,37 +205,10 @@ export const jobProgress = (function () {
   };
 })();
 
-/* ── 扫描进度（G168/R34，站长裁"汇总为王，点级降噪"）──
- * 数据链：SweepHandle 点/扫描终态 → worker sweep-progress 事件 →
- * term.js 转喂本入口；扫参页（sweep.js）也吃一份。 */
-export const sweepProgress = function (d) {
-  sweepPaneEvent(d);
-  const chip = document.getElementById("result-chip");
-  if (!chip || !d || !d.sweep_id) return;
-  const total = Number(d.total) || 0;
-  if (!total) return;
-  if (d.state && d.state !== "running") {   /* 终态：chip 交还摘要 */
-    refreshResultChip();
-    return;
-  }
-  const r = d.rollup || {};
-  const done = (r.succeeded || 0) + (r.failed || 0);
-  const bad = done - (r.succeeded || 0);
-  chip.classList.remove("hidden");
-  chip.innerHTML = "";
-  const wrap = document.createElement("span");
-  wrap.className = "jobprog";
-  wrap.title = "Parameter sweep " + d.sweep_id + " · " + total + " points";
-  const bar = document.createElement("span");
-  bar.className = "jobprog-bar";
-  const fill = document.createElement("i");
-  fill.style.width = Math.min(100, Math.round(done / total * 100)) + "%";
-  bar.appendChild(fill);
-  const txt = document.createElement("span");
-  txt.className = "jobprog-txt";
-  txt.textContent = "扫描 " + done + "/" + total
-    + (bad ? " · 失败 " + bad : "");
-  wrap.appendChild(bar);
-  wrap.appendChild(txt);
-  chip.appendChild(wrap);
+/* ── 批汇总（kind=progress：{total, done, failed, jobs}）──
+ * 一个事实一个消费者面：扫参页（sweep.js）读它显示 X/N；终端不落行
+ * （机器发射的汇总行不是叙事——"汇总为王，点级降噪"，G168/R34）。
+ * 单仿真批 = total 1，扫参页只在它自己 Run 过之后才吃（sweep.js 里判）。 */
+export const batchProgress = function (d) {
+  sweepPaneProgress(d);
 };

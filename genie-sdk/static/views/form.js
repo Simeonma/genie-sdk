@@ -789,8 +789,8 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
    * 时不渲染；source 自己的字段原样保留，所以来回切不丢值。 */
   const bound = s.use_global === true;
   const num = (x) => typeof x === "number" && isFinite(x);
-  const band = (num(s.freq) && num(s.bandwidth))
-    ? [s.freq - s.bandwidth / 2, s.freq + s.bandwidth / 2] : null;
+  const band = (num(s.freq_center) && num(s.freq_bw))
+    ? [s.freq_center - s.freq_bw / 2, s.freq_center + s.freq_bw / 2] : null;
   /* Waveform & spectrum 节：Use global 在节首；勾上时只留开关 + 提示。 */
   const wave = [{
     type: "row", label: "Use global", controls: [{
@@ -814,8 +814,8 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
       temporal: { delay: s.delay, phase: s.phase,
                   amplitude: s.amplitude },
       onBand: (v) => {
-        exec("genie.set(" + JSON.stringify(addr) + ", freq="
-          + py((v[0] + v[1]) / 2) + ", bandwidth=" + py(v[1] - v[0]) + ")",
+        exec("genie.set(" + JSON.stringify(addr) + ", freq_center="
+          + py((v[0] + v[1]) / 2) + ", freq_bw=" + py(v[1] - v[0]) + ")",
           { echo: false }).catch(() => {});
       },
       onTemporal: (field, v) => commit(field, py(v)),
@@ -953,7 +953,7 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
 export function GLOBAL_SCHEMA(cfg, setGs, gs) {
   /* 全局 source 设置 = 文档级单例（model.global_source）；值为 effective。 */
   const g = gs || {};
-  const f = g.freq, bw = g.bandwidth;
+  const f = g.freq_center, bw = g.freq_bw;
   const band = (typeof f === "number" && typeof bw === "number")
     ? [f - bw / 2, f + bw / 2] : null;
   return { sections: [{
@@ -961,8 +961,8 @@ export function GLOBAL_SCHEMA(cfg, setGs, gs) {
     items: spectrumTiming({
       band, path: "global_source",
       temporal: { delay: g.delay },   /* phase/amplitude 归源自己（2026-11-30） */
-      onBand: (v) => setGs({ freq: (v[0] + v[1]) / 2,
-                             bandwidth: v[1] - v[0] }),
+      onBand: (v) => setGs({ freq_center: (v[0] + v[1]) / 2,
+                             freq_bw: v[1] - v[0] }),
       onTemporal: (field, v) => setGs({ [field]: v }),
     }),
   }] };
@@ -979,9 +979,9 @@ export function GLOBAL_MONITOR_SCHEMA(cfg, setGm, gm) {
   const follow = g.spectrum_from_source === true;
   const num = (v) => typeof v === "number" ? v : null;
   /* off 时才读自己的频段画表；on 时频段跟源（源侧显示归 global_source 卡） */
-  const band = (!follow && num(g.freq) != null && num(g.bandwidth) != null)
-    ? [num(g.freq) - num(g.bandwidth) / 2,
-       num(g.freq) + num(g.bandwidth) / 2] : null;
+  const band = (!follow && num(g.freq_center) != null && num(g.freq_bw) != null)
+    ? [num(g.freq_center) - num(g.freq_bw) / 2,
+       num(g.freq_center) + num(g.freq_bw) / 2] : null;
   const ap = g.apodize || {};
   const setAp = (patch) => {
     if (patch.side === null || patch.side === "") {
@@ -1018,14 +1018,14 @@ export function GLOBAL_MONITOR_SCHEMA(cfg, setGm, gm) {
        * （本卡可编）。来回切不丢值：跟源时自己的频段字段原样保留。 */
       ...(follow ? [] : spectrumTiming({
             band, path: "global_monitor", temporal: null,
-            onBand: (v) => setGm({ freq: (v[0] + v[1]) / 2,
-                                   bandwidth: v[1] - v[0] }),
+            onBand: (v) => setGm({ freq_center: (v[0] + v[1]) / 2,
+                                   freq_bw: v[1] - v[0] }),
             onTemporal: null,
           })),
       { type: "row", label: "Frequency points",
-        controls: [{ kind: "num", path: "global_monitor.n", value: g.n,
+        controls: [{ kind: "num", path: "global_monitor.freq_n", value: g.freq_n,
           hint: "DFT sample count across the band; 0 = unset",
-          onSet: (v) => setGm({ n: v }) }] },
+          onSet: (v) => setGm({ freq_n: v }) }] },
       /* apodize：定量谱学的首程窗；side 空 = 无窗（矩形） */
       { type: "table", caption: "Apodization",
         cols: [{ label: "side" }, { label: "window (fs)" },
@@ -1957,9 +1957,8 @@ export function MONITOR_SCHEMA(cfg, commit, m, addr) {
     commit("size", py(sizeArr));
   };
   const bound = m.use_global === true;   /* freq 型：自身 use_global 槽 */
-  const f = m.freq || {};
-  const band = (num(f.center) && num(f.bw))
-    ? [f.center - f.bw / 2, f.center + f.bw / 2] : null;
+  const band = (num(m.freq_center) && num(m.freq_bw))
+    ? [m.freq_center - m.freq_bw / 2, m.freq_center + m.freq_bw / 2] : null;
 
   /* Polarization 多选（L-66）：str（"all"/单分量）或六分量子集 list。归一
    * 只在 GUI 写腿——全六开写 "all" 省表示（wire 层不归一）。空集不可写
@@ -2092,7 +2091,7 @@ export function MONITOR_SCHEMA(cfg, commit, m, addr) {
         onTemporal: null,
       }));
       observe.push({ type: "row", label: "Frequency points",
-        controls: [{ kind: "num", path: "mon.freq.n", value: f.n,
+        controls: [{ kind: "num", path: "mon.freq_n", value: m.freq_n,
           hint: "DFT sample count across the band",
           onSet: (v) => commit("freq_n", py(v)) }] });
       const ap = m.apodize || {};

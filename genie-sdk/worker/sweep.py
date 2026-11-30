@@ -53,13 +53,24 @@ from genie.core.orchestration.sweep import (INDEX_VERSION, Sweep,
 
 from . import chain, post
 
-__all__ = ["add_verb", "run_verb", "delete_verb", "WorkerSweep"]
+__all__ = ["add_verb", "run_verb", "delete_verb", "validate_name",
+           "WorkerSweep"]
 
 #: A definition name becomes a path component — filesystem-safe
 #: characters only (letters / digits / underscore / hyphen).
 _NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 _ON_FAILURE = ("continue", "abort")
+
+
+def validate_name(name) -> str:
+    """A sweep name is a folder component: letters / digits / ``_`` / ``-``.
+    One rule, two callers (``add_verb`` and the rename path in ``api``)."""
+    if not isinstance(name, str) or not _NAME_RE.match(name):
+        raise RuntimeError(
+            f"param_sweep name {name!r} is invalid — letters / digits / "
+            f"'_' / '-' only (it becomes a folder name)")
+    return name
 
 
 def sweep_dir(env, name) -> Path:
@@ -119,10 +130,7 @@ def add_verb(env, name, parameters, *, mode="product", n_gpu=None,
     on_failure}}``; same name overwrites (a definition is one line of
     data — redefining is editing). The name must be filesystem-safe (it
     becomes a folder name)."""
-    if not isinstance(name, str) or not _NAME_RE.match(name):
-        raise RuntimeError(
-            f"param_sweep name {name!r} is invalid — letters / digits / "
-            f"'_' / '-' only (it becomes a folder name)")
+    validate_name(name)
     defs = validate_def(parameters, mode=mode, on_failure=on_failure)
     env.sweeps[name] = {"parameters": defs,
                         "mode": mode, "n_gpu": n_gpu,

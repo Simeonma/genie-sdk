@@ -32,12 +32,14 @@ Example wire-format JSON shape (2.0.1a1 nested house, Q17)::
         "mesh":     [{"name": "core", "center": [0, 0, 0],
                       "size": [0.4e-6, 0.4e-6, 2e-6],
                       "factor_x": 2, "factor_y": 2}],   # named refine boxes
-        "source":   [{"type": "soft_source", "freq": 300e12, "bandwidth": 60e12,
+        "source":   [{"type": "soft_source", "freq_center": 300e12,
+                      "freq_bw": 60e12,
                       "name": "s0", "center": [0, 0, -0.3e-6],
                       "polarization": [1, 0, 0]}],
         "monitor":  [{"type": "freq", "name": "sp", "center": [0, 0, 0.2e-6],
                       "size": [0, 0, 0], "field": "Ey",
-                      "freq": {"center": 300e12, "bw": 120e12, "n": 200}}]},
+                      "freq_center": 300e12, "freq_bw": 120e12,
+                      "freq_n": 200}]},
       "run": {"n_gpu": 1}              # orchestration-level (top level)
     }
 
@@ -1129,8 +1131,13 @@ GeometrySpec = Annotated[
 
 
 class _TemporalMixin(_Identified, _StrictModel):
-    freq: float = Field(gt=0)
-    bandwidth: float = Field(gt=0)
+    # 2026-12-01 站长拍：频率词汇全系统统一——「频段中心」此前叫 freq
+    # （词没说出 center 的意思），「带宽」叫 bandwidth；monitor 里又嵌套
+    # 成 freq={center,bw,n}，api 别名层还收第三套。断代统一为
+    # freq_center / freq_bw（monitor 加 freq_n）——裸 center 不可用
+    # （source/monitor 还有位置 center，撞名）。
+    freq_center: float = Field(gt=0)
+    freq_bw: float = Field(gt=0)
     delay: float = 0.0
     phase: float = 0.0
     # 作者格式（提交前 strip）：这条 source 是否跟随文档级 global_source。
@@ -1237,10 +1244,10 @@ class ModeSourceSpec(_TemporalMixin):
     """Mode source (TFSF): the engine solves the cross-section's
     eigenmode on the source plane and injects that six-component field.
 
-    Time/frequency come from ``_TemporalMixin``; ``freq`` is the carrier
-    AND fixes the solve wavelength (lambda = ref/freq — a mode carrying
-    another wavelength would inject "another mode" and is rejected
-    engine-side).
+    Time/frequency come from ``_TemporalMixin``; ``freq_center`` is the
+    carrier AND fixes the solve wavelength (lambda = ref/freq_center — a
+    mode carrying another wavelength would inject "another mode" and is
+    rejected engine-side).
 
     ``center`` / ``size`` / ``propagation_axis`` follow PlaneWaveSpec's
     placement vocabulary. A mode is defined on the WHOLE cross-section,
@@ -1453,11 +1460,16 @@ class ModeExpansionSpec(_StrictModel):
 
 class FreqMonSpec(_MonitorMixin):
     type: Literal["freq"] = "freq"
-    freq: dict[str, float]  # {"center": Hz, "bw": Hz, "n": point count}
+    # 频段三键平铺（2026-12-01 词汇统一；此前嵌套 freq={center,bw,n}——
+    # 嵌套字典与 set 的一字段一写模型打架）。
+    freq_center: float = Field(gt=0)          # Hz
+    freq_bw: float = Field(default=0.0, ge=0) # Hz（0 = 单频；旧嵌套缺省同义）
+    freq_n: int = Field(default=100, ge=1)    # DFT 点数
     apodize: Optional[ApodizeSpec] = None
     # 作者格式（提交前 strip）：这条 freq monitor 是否跟随 global_monitor
-    # （2026-11-30 站长拍：跟随归子对象）。None = 自动（自己没写 freq /
-    # apodize 就跟随），True/False 显式覆盖。time/index 型持不到频谱，无此槽。
+    # （2026-11-30 站长拍：跟随归子对象）。None = 自动（自己没写
+    # freq_center / apodize 就跟随），True/False 显式覆盖。time/index 型
+    # 持不到频谱，无此槽。
     use_global: Optional[bool] = None
     # Same as TimeMonSpec: defaults to 'all'; str | subset list (L-66).
     field: Union[str, list[str]] = "all"
@@ -1470,50 +1482,24 @@ class FreqMonSpec(_MonitorMixin):
     def _f(cls, v):
         return _check_mon_field(v)
 
-    @field_validator("freq", mode="before")
+    @field_validator("freq_bw", "freq_center", mode="after")
     @classmethod
-    def _fr_shape(cls, v):
-        # Curation of a common type-mismatch: when a list / positional
-        # sequence is passed to a freq monitor, pydantic's generic
-        # "Input should be a valid dictionary" does not point the way —
-        # spell out the three named parameters here.
-        if not isinstance(v, dict):
-            raise ValueError(
-                "freq: freq monitors require three named params "
-                "(center [Hz], bw [Hz], n [points]) as a dict, e.g. "
-                '{"center": 300e12, "bw": 120e12, "n": 200}; got '
-                f"{type(v).__name__}: {v!r}")
-        return v
+    def _fr(cls, v, info):
+        # 保留原嵌套字典守卫的语义：n 的整型检查交给 int 注解（pydantic
+        # 对 200.7 会报「not a valid integer」）；这里守卫频段物理性。
+        if info.field_name == "freq_center" and v <= 0:
+            raise ValueError("freq_center must be > 0 (Hz)")
+        if info.field_name == "freq_bw" and v < 0:
+            raise ValueError("freq_bw must be >= 0")
+        return float(v)
 
-    @field_validator("freq", mode="after")
-    @classmethod
-    def _fr(cls, v):
-        # A misspelled key (like n_points) would be silently dropped on
-        # dict rebuild and n would fall back to the default 100 —
-        # exactly the silent surface _StrictModel extra=forbid exists
-        # to eliminate.
-        unknown = set(v) - {"center", "bw", "n"}
-        if unknown:
+    @model_validator(mode="after")
+    def _fr_band(self):
+        if self.freq_center - self.freq_bw / 2 < 0:
             raise ValueError(
-                f"freq: unknown key(s) {sorted(unknown)} — freq takes "
-                "exactly (center [Hz], bw [Hz], n [points])")
-        center = v.get("center")
-        bw = v.get("bw", 0.0)
-        n_raw = v.get("n", 100)
-        n = int(n_raw)
-        if n != n_raw:   # silent truncation of 200.7 to 200 is a
-                         # breeding ground for typos — reject
-            raise ValueError(
-                f"freq.n must be an integer, got {n_raw!r}")
-        if center is None or center <= 0:
-            raise ValueError("freq.center must be > 0 (Hz)")
-        if bw < 0:
-            raise ValueError("freq.bw must be >= 0")
-        if n < 1:
-            raise ValueError("freq.n must be >= 1")
-        if center - bw / 2 < 0:
-            raise ValueError("freq.center - bw/2 must be >= 0")
-        return {"center": float(center), "bw": float(bw), "n": n}
+                f"freq_center - freq_bw/2 must be >= 0 "
+                f"(got center={self.freq_center}, bw={self.freq_bw})")
+        return self
 
 
     @model_validator(mode='after')

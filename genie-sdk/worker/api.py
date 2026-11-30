@@ -94,10 +94,9 @@ _SOLVER_FIELDS = {
     "z_spacing": ("domain", "z_spacing"),
 }
 
-#: temporal source/monitor aliases (user name → wire field)
-_TEMPORAL = {"freq_center": "freq", "freq_bw": "bandwidth"}
-#: monitor band trio (merged into the wire ``freq`` dict)
-_MON_BAND = {"freq_center": "center", "freq_bw": "bw", "freq_n": "n"}
+#: temporal source/monitor 别名层已删（2026-12-01 词汇统一）：freq_center
+#: / freq_bw / freq_n 就是 wire 本名——此前 freq(=center)/bandwidth 与
+#: monitor 嵌套 freq={center,bw,n} 的三套拼法全部收敛到这一套。
 
 _SEVERITY = "error"
 
@@ -460,10 +459,11 @@ class Surface:
 
     def _set_global_source(self, t, fields):
         """The document-level global source values: the genuinely shared trio
-        (freq / bandwidth / delay). Which sources follow it is each source's
-        own ``use_global`` slot; ``phase`` / ``amplitude`` are per-source
-        properties and stay on the source (2026-11-30 站长两拍)."""
-        self._only(t, fields, {"freq", "bandwidth", "delay"})
+        (freq_center / freq_bw / delay — 2026-12-01 词汇统一). Which sources
+        follow it is each source's own ``use_global`` slot; ``phase`` /
+        ``amplitude`` are per-source properties and stay on the source
+        (2026-11-30 站长两拍)."""
+        self._only(t, fields, {"freq_center", "freq_bw", "delay"})
         gs = self._model._global_source
         for k, v in fields.items():
             if not isinstance(v, (int, float, str)):
@@ -478,7 +478,7 @@ class Surface:
         freq monitor's own ``use_global`` slot (2026-11-30 站长拍).
         ``spectrum_from_source``（拍 A，同日）：布尔——成员频段跟
         global_source 走（默认 on = 借源侧频段）。"""
-        self._only(t, fields, {"freq", "bandwidth", "n", "apodize",
+        self._only(t, fields, {"freq_center", "freq_bw", "freq_n", "apodize",
                                "spectrum_from_source"})
         gm = self._model._global_monitor
         for k, v in fields.items():
@@ -591,34 +591,25 @@ class Surface:
                 f"{', '.join(sorted(_SOLVER_FIELDS))} (or a dotted path)")
 
     #: 写这些字段 = source 要自己的时域值 → 退出全局继承（GUI 同语义：
-    #: Use global on 时 Spectrum/Temporal 表不渲染，能编就是独立态）
-    _TEMPORAL_FIELDS = {"freq", "bandwidth", "delay", "phase",
-                        "amplitude", "freq_center", "freq_bw"}
+    #: Use global on 时 Spectrum/Temporal 表不渲染，能编就是独立态）。
+    #: 2026-12-01 词汇统一：freq_center/freq_bw 即 wire 本名——别名层
+    #: （freq/bandwidth → wire）已随统一删除，一条路。
+    _TEMPORAL_FIELDS = {"freq_center", "freq_bw", "delay", "phase",
+                        "amplitude"}
 
     def _set_source(self, t, fields):
         draft = t.obj
-        mapping = dict(_TEMPORAL)
-        allowed = set(type(draft).model_fields) | set(_TEMPORAL)
-        self._only(t, fields, allowed)
+        self._only(t, fields, set(type(draft).model_fields))
         for k, v in fields.items():
-            if k in mapping:
-                setattr(draft, mapping[k], v)
-            else:
-                setattr(draft, k, v)
+            setattr(draft, k, v)
 
     def _set_monitor(self, t, fields):
         draft = t.obj
-        allowed = set(type(draft).model_fields) | set(_MON_BAND)
-        self._only(t, fields, allowed)
-        band = dict(getattr(draft, "freq", None) or {})
-        rest = {}
-        for k, v in fields.items():
-            if k in _MON_BAND:
-                band[_MON_BAND[k]] = v
-            else:
-                rest[k] = v
+        # freq_center/freq_bw/freq_n 即 wire 平铺本名（2026-12-01 统一；
+        #: 此前的 _MON_BAND 别名 + 嵌套 freq dict 合并已删）
+        self._only(t, fields, set(type(draft).model_fields))
         from ..core.model.handle import ModeEnvelope
-        for k, v in rest.items():
+        for k, v in fields.items():
             if k == "mode_expansion" and isinstance(v, dict) \
                     and "mode_solver" in v:
                 ref = dict(v)
@@ -639,11 +630,9 @@ class Surface:
             if k == "mode_expansion":
                 object.__setattr__(draft, "_mode_expansion_ref", None)
             setattr(draft, k, v)
-        if band:
-            draft.freq = band
-        # 显式写频谱组（center/bw/n）或 apodize = 退出全局 monitor 名单
-        # （同 source 的 Use global 语义：写即独立）
-        if set(fields) & (set(_MON_BAND) | {"apodize"}):
+        # 显式写频谱三键或 apodize = 退出全局 monitor（同 source 的
+        # Use global 语义：写即独立）
+        if set(fields) & ({"freq_center", "freq_bw", "freq_n", "apodize"}):
             gm = self._model._global_monitor
             ids = gm.get("monitors") or []
             if draft.id in ids:
@@ -676,8 +665,13 @@ class Surface:
             post.set_call(self._env, t.name, fields["call"])
 
     def _set_sweep(self, t, fields):
-        self._only(t, fields, {"parameters", "mode", "n_gpu", "on_failure"})
+        """定义字段写腿（parameters / mode / n_gpu / on_failure）+ **改名**
+        （``name=``，2026-12-01 站长拍：树上双击改——与其余对象同一条
+        ``set(addr, name=…)`` 通道，名字规则复用 add 的同一个校验器）。"""
+        self._only(t, fields, {"parameters", "mode", "n_gpu", "on_failure",
+                              "name"})
         rec = dict(self._env.sweeps[t.name])
+        new_name = fields.pop("name", None)
         for k, v in fields.items():
             if k == "parameters":
                 if not isinstance(v, dict) or not v:
@@ -695,7 +689,17 @@ class Surface:
             rec["parameters"] = sweep_mod.validate_def(
                 rec["parameters"], mode=rec.get("mode", "product"),
                 on_failure=rec.get("on_failure", "continue"))
-        self._env.sweeps[t.name] = rec
+        name = t.name
+        if new_name is not None:
+            nn = sweep_mod.validate_name(new_name)
+            if nn != t.name:
+                if nn in self._env.sweeps:
+                    raise ValueError(
+                        f"{t.addr()}.name: {nn!r} already exists "
+                        f"(existing: {sorted(self._env.sweeps)})")
+                self._env.sweeps.pop(t.name, None)
+                name = nn
+        self._env.sweeps[name] = rec
         sweep_mod.sync_sweeps(self._env)
 
     def _set_structure(self, t, fields):
@@ -961,22 +965,14 @@ class Surface:
         return out
 
     def _get_source(self, t):
-        snap = {k: getattr(t.obj, k) for k in type(t.obj).model_fields
+        # 词汇统一后读面零翻译：wire 本名即用户名（别名翻译已删）
+        return {k: getattr(t.obj, k) for k in type(t.obj).model_fields
                 if getattr(t.obj, k, None) is not None}
-        for user, wire in _TEMPORAL.items():
-            snap[user] = getattr(t.obj, wire)
-            snap.pop(wire, None)
-        return snap
 
     def _get_monitor(self, t):
         draft = t.obj
-        snap = {k: getattr(draft, k) for k in type(draft).model_fields
+        return {k: getattr(draft, k) for k in type(draft).model_fields
                 if getattr(draft, k, None) is not None}
-        band = snap.pop("freq", None) or {}
-        for user, wire in _MON_BAND.items():
-            if wire in band:
-                snap[user] = band[wire]
-        return snap
 
     def _get_mesh(self, t):
         return {k: getattr(t.obj, k) for k in type(t.obj).model_fields
@@ -1072,8 +1068,8 @@ class Surface:
         lo = hi = None
         for src in (cfg.get("config") or {}).get("source") or []:
             try:
-                f0 = float(src.get("freq", 0.0))
-                bw = float(src.get("bandwidth", 0.0))
+                f0 = float(src.get("freq_center", 0.0))
+                bw = float(src.get("freq_bw", 0.0))
             except (TypeError, ValueError):
                 continue
             if f0 <= 0:

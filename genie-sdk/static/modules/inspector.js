@@ -4,7 +4,7 @@ import { FormPanel } from "../views/form.js";
 import { attachCodeEditor } from "../views/codeedit.js";
 import { previewEl } from "../views/previews.js";
 import { cfg, inspectorSel, scene, setInspectorSel, setTreeSel, toast } from "./state.js";
-import { renderSweepPane } from "./sweep.js";
+import { renderSweepPane, sweepState } from "./sweep.js";
 import { renderTree } from "./tree.js";
 /* modules/inspector.js — 检查器（FormPanel 只读驱动 + 参数面板 + 选中路由）
  * G5 拆分（2026-10-14）：自 app.js 机械切出，零行为变化；
@@ -17,8 +17,14 @@ const STRUCT_CODE_H = {};
 export function renderInspector() {
   let k = inspectorSel.kind, i = inspectorSel.i;
   if (k === "params") { renderParamsPane(); return; }
-  /* G182 P6：扫参页（参数页底部入口进来；不是模型节点，故不进树选择） */
-  if (k === "sweep") { renderSweepPane(); return; }
+  /* G182 P6：扫参（2026-12-01 改：树里 Study ▸ Sweep 是文件夹，点某个定义
+   * 才进卡片——选中的名字由树的 i 定位） */
+  if (k === "sweep") {
+    const nm = Object.keys((cfg && cfg.sweeps) || {})[i];
+    if (nm) sweepState.sel = nm;
+    renderSweepPane();
+    return;
+  }
   /* 后处理配方（Q11）：模型级具名对象——编辑代码/调用行 + 跑一条 */
   if (k === "analysis") { renderAnalysisPane(i); return; }
   /* 参数化结构组（Q12）：脚本正本 + 输入字段 + Build（写即重建是

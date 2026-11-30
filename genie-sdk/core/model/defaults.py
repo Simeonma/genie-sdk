@@ -52,10 +52,11 @@ SOFT_POLARIZATION = [[1.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
 #: （global_source）——频段/点数/apodize 是测量侧参数；apodize 不预设
 #: （无窗 = 矩形窗），显式给才生效。``spectrum_from_source``（同日终拍：
 #: 默认 on）= 频段跟源走（显式 False = 独立）。
+#: 2026-12-01 词汇统一：freq→freq_center、bandwidth→freq_bw、n→freq_n。
 GLOBAL_MONITOR_DEFAULTS = {
-    "freq": C0 / 1.55e-6,
-    "bandwidth": 20.0e12,
-    "n": 200,
+    "freq_center": C0 / 1.55e-6,
+    "freq_bw": 20.0e12,
+    "freq_n": 200,
     "spectrum_from_source": True,
 }
 
@@ -66,8 +67,8 @@ GLOBAL_MONITOR_DEFAULTS = {
 #: per-source properties (a circular pair differs in phase, a pumped pair in
 #: amplitude), so they stay on the source (2026-11-30 站长第二拍).
 GLOBAL_SOURCE_DEFAULTS = {
-    "freq": C0 / 1.55e-6,
-    "bandwidth": 20.0e12,
+    "freq_center": C0 / 1.55e-6,
+    "freq_bw": 20.0e12,
     "delay": 0.0,
 }
 
@@ -141,9 +142,9 @@ def _source(s: dict) -> None:
     # 否则每个源都被"补"成了独立）。phase/amplitude 不属共享组（第二拍）。
     if s.get("use_global") is None:
         s["use_global"] = not any(
-            k in s for k in ("freq", "bandwidth", "delay"))
-    _set(s, "freq", DEFAULT_SOURCE_FREQ)
-    _set(s, "bandwidth", DEFAULT_SOURCE_BW)
+            k in s for k in ("freq_center", "freq_bw", "delay"))
+    _set(s, "freq_center", DEFAULT_SOURCE_FREQ)
+    _set(s, "freq_bw", DEFAULT_SOURCE_BW)
     _set(s, "delay", 0.0)
     _set(s, "phase", 0.0)
     t = s.get("type")
@@ -188,19 +189,16 @@ def _monitor(m: dict) -> None:
         _set(m, "field", "all")
     elif t == "freq":
         # 跟随全局 = monitor 自己的 use_global 槽：None = 自动——作者没写
-        # freq/apodize 就跟随（判定在补默认之前）
+        # 频段三键/apodize 就跟随（判定在补默认之前）
         if m.get("use_global") is None:
-            m["use_global"] = not any(k in m for k in ("freq", "apodize"))
+            m["use_global"] = not any(
+                k in m for k in ("freq_center", "freq_bw", "freq_n",
+                                 "apodize"))
         _set(m, "size", [0.0, 0.0, 0.0])
         _set(m, "field", "all")
-        freq = m.get("freq")
-        if not isinstance(freq, dict):
-            m["freq"] = {"center": DEFAULT_MON_CENTER,
-                         "bw": DEFAULT_MON_BW, "n": DEFAULT_MON_N}
-        else:
-            _set(freq, "center", DEFAULT_MON_CENTER)
-            _set(freq, "bw", DEFAULT_MON_BW)
-            _set(freq, "n", DEFAULT_MON_N)
+        _set(m, "freq_center", DEFAULT_MON_CENTER)
+        _set(m, "freq_bw", DEFAULT_MON_BW)
+        _set(m, "freq_n", DEFAULT_MON_N)
     elif t == "index":
         # size=(None,None,None) is the full-domain default; keep it absent
         _set(m, "field", "both")
@@ -273,7 +271,7 @@ def _apply_global(conf: dict, global_source: dict | None,
     the view keeps the effective boolean (GUI switch)."""
     if not isinstance(global_source, dict):
         global_source = {}
-    own = ("freq", "bandwidth", "delay")   # phase/amplitude 归源自己
+    own = ("freq_center", "freq_bw", "delay")   # phase/amplitude 归源自己
     for s in conf.get("source") or []:
         use = bool(s.get("use_global"))   # _source() 已定（自动或显式）
         if use:
@@ -288,11 +286,13 @@ def _apply_global(conf: dict, global_source: dict | None,
 def _apply_global_monitor(conf: dict, global_monitor: dict | None,
                           global_source: dict | None, strip: bool) -> None:
     """Expand the global-monitor setting into the freq monitors that follow it
-    (B 案): freq dict (center/bw/n) + apodize follow ``global_monitor`` — the
-    measurement spectrum is independent of the excitation (global_source).
+    (B 案): the flat band trio (freq_center/freq_bw/freq_n — 2026-12-01
+    词汇统一，此前嵌套 freq={center,bw,n}) + apodize follow
+    ``global_monitor`` — the measurement spectrum is independent of the
+    excitation (global_source).
 
     Ownership is the monitor's own ``use_global`` slot (2026-11-30 站长拍):
-    None = auto (authored its own freq/apodize → independent)；
+    None = auto (authored its own band/apodize → independent)；
     ``spectrum_from_source``（2026-11-28 站长拍 A，同日终拍：**默认 on**）：
     显式联动——成员的频段 center/bw 借 ``global_source``（真相仍只有
     一份，住源侧；缺值落 GLOBAL_SOURCE_DEFAULTS）；n/apodize 仍是测量
@@ -308,21 +308,18 @@ def _apply_global_monitor(conf: dict, global_monitor: dict | None,
             continue
         use = bool(m.get("use_global"))   # _monitor() 已定（自动或显式）
         if use:
-            freq = m.get("freq")
-            freq = dict(freq) if isinstance(freq, dict) else {}
             if follow:
-                freq["center"] = global_source.get(
-                    "freq", GLOBAL_SOURCE_DEFAULTS["freq"])
-                freq["bw"] = global_source.get(
-                    "bandwidth", GLOBAL_SOURCE_DEFAULTS["bandwidth"])
+                m["freq_center"] = global_source.get(
+                    "freq_center", GLOBAL_SOURCE_DEFAULTS["freq_center"])
+                m["freq_bw"] = global_source.get(
+                    "freq_bw", GLOBAL_SOURCE_DEFAULTS["freq_bw"])
             else:
-                freq["center"] = global_monitor.get(
-                    "freq", GLOBAL_MONITOR_DEFAULTS["freq"])
-                freq["bw"] = global_monitor.get(
-                    "bandwidth", GLOBAL_MONITOR_DEFAULTS["bandwidth"])
-            freq["n"] = global_monitor.get(
-                "n", GLOBAL_MONITOR_DEFAULTS["n"])
-            m["freq"] = freq
+                m["freq_center"] = global_monitor.get(
+                    "freq_center", GLOBAL_MONITOR_DEFAULTS["freq_center"])
+                m["freq_bw"] = global_monitor.get(
+                    "freq_bw", GLOBAL_MONITOR_DEFAULTS["freq_bw"])
+            m["freq_n"] = global_monitor.get(
+                "freq_n", GLOBAL_MONITOR_DEFAULTS["freq_n"])
             if "apodize" in global_monitor:
                 m["apodize"] = copy.deepcopy(global_monitor["apodize"])
         if strip:

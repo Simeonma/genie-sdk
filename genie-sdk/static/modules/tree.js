@@ -166,7 +166,17 @@ export function renderTree() {
         if (rec.name) sp.addr = "analysis." + rec.name;
       });
     }
-    leaf("sweep", null, "Sweep", 1, null, "sweep");
+    /* 扫参定义（2026-12-01 站长拍）：Sweep = 文件夹，一个定义一棵子树
+     * （工具栏 Study ▸ Sweep 建，名字树上双击改）；点定义才进卡片。 */
+    const swSp = folder(TREE_META.sweep[1], "sweeps", 1, TREE_META.sweep[0]);
+    const swNames = Object.keys((cfg && cfg.sweeps) || {});
+    swSp.hasKids = swNames.length > 0;
+    if (open("sweeps")) {
+      swNames.forEach((nm, i) => {
+        const sp = leaf("sweep", i, nm, 2);
+        sp.addr = "sweep." + nm;
+      });
+    }
     const pso = leaf(null, null, "PSO", 1, null, "menu");
     pso.placeholder = "PSO optimiser lands with L-24";
   }
@@ -195,6 +205,10 @@ export function renderTree() {
       return { addr: "geometry." + at(cfg.geometry, sp.i), name: at(cfg.geometry, sp.i) };
     if (sp.kind === "analysis")
       return { addr: "analysis." + at(cfg.analysis, sp.i), name: at(cfg.analysis, sp.i) };
+    if (sp.kind === "sweep") {
+      const nm = Object.keys((cfg && cfg.sweeps) || {})[sp.i];
+      return nm ? { addr: "sweep." + nm, name: nm } : null;
+    }
     if (sp.kind === "source" || sp.kind === "monitor" || sp.kind === "mesh") {
       /* 快照 v2（2026-11-28）：fdtd 子对象住 solvers[].config，不顶层 */
       const fd = solverNamed("fdtd");

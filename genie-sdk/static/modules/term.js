@@ -1,6 +1,6 @@
 
 import { enterResult, jobPhase, jobProgress, refreshResultChip, resultMode,
-         setLastJobId, setResultStatus, sweepProgress } from "./result.js";
+         setLastJobId, setResultStatus, batchProgress } from "./result.js";
 
 import { $, guiViewOf } from "./util.js";
 import { apiNotice } from "./api.js";
@@ -77,11 +77,10 @@ export const SessionSync = {
         jobProgress(l.data || {});
         continue;
       }
-      if (kind === "sweep-progress") {
-        /* G168/R34（站长裁"汇总为王，点级降噪"）：扫描级汇总
-         * （X/N · 失败数）——不落终端，喂 result-chip；点级过程事件
-         * 已在 worker 侧静默，每点终态行照常走文本环。 */
-        sweepProgress(l.data || {});
+      if (kind === "progress") {
+        /* 批汇总（chain 每秒一拍，机器发射、非叙事）：不落终端，只喂
+         * 扫参页状态行（"汇总为王，点级降噪"，G168/R34）。 */
+        batchProgress(l.data || {});
         continue;
       }
       if (kind === "job-done" && l.data) {

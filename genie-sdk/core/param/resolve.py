@@ -59,7 +59,7 @@ def select_union_member(members, disc_value):
 
 
 def _path_str(path) -> str:
-    """Path segments → in-config path string: ("source",0,"freq") → "source[0].freq"."""
+    """Path segments → in-config path string: ("source",0,"freq") → "source[0].freq_center"."""
     out = ""
     for seg in path:
         out += f"[{seg}]" if isinstance(seg, int) else (("." + seg) if out else seg)
@@ -75,7 +75,7 @@ def _member_for(nonnone, value):
 
     - str value: an exact ``str`` member wins (literal vocabulary, e.g.
       monitor ``field="all"``); else a numeric member (authoring
-      expression, e.g. ``freq="c0/516[nm]"``).
+      expression, e.g. ``freq_center="c0/516[nm]"``).
     - list/tuple value: the sequence member whose element kind matches
       the value's shape (scalar elements vs nested lists — soft_source
       ``polarization`` is the nested case).
@@ -168,7 +168,7 @@ def _resolve_value(ann, value, path, env, expr_at):
 
 
 def _eval_slot(expr: str, path, env, expr_at) -> float:
-    """Evaluate a single numeric-slot expression; errors carry the in-config path (e.g. source[0].freq)."""
+    """Evaluate a single numeric-slot expression; errors carry the in-config path (e.g. source[0].freq_center)."""
     try:
         v = eval_expr(expr, env)
     except ExprError as e:
@@ -233,7 +233,7 @@ def resolve_parameters(raw: dict) -> dict:
     - Numeric fields (including Optional / constrained Annotated / tuple
       elements / dict values / sequence unions): when the
       original value is a str → evaluate against the parameter environment,
-      errors carrying the in-config path (e.g. ``source[0].freq``);
+      errors carrying the in-config path (e.g. ``source[0].freq_center``);
     - **Idempotent**: with no numeric-slot strings, the output is
       value-by-value equal to the input (zero disturbance to legacy
       configs).
@@ -281,7 +281,7 @@ def validate_for_ui(cfg: dict) -> list[dict]:
     value guards" and **does not run the resource guard** (resource
     thresholds are deployment policy and do not enter the SDK). Return
     shape ``[{loc, msg}]`` — ``loc`` is the in-config path (e.g.
-    ``source[0].freq``); the empty string means a global error.
+    ``source[0].freq_center``); the empty string means a global error.
     """
     if not isinstance(cfg, dict):
         return [{"loc": "", "msg": "cfg must be an object (SimConfig JSON)"}]
