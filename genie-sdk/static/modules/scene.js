@@ -87,11 +87,7 @@ export function initScene() {
   if (secPos) secPos.addEventListener("input", () => {
     scene.setClipPos(Number(secPos.value) / 100);
   });
-  $("btn-grid").addEventListener("click", (e) => {
-    scene.setGridVisible(!scene.showGrid);
-    e.currentTarget.classList.toggle("active", scene.showGrid);
-    e.currentTarget.setAttribute("aria-pressed", String(scene.showGrid));
-  });
+
   /* 结构着色：实体 → 实体+棱线 → 纯线框（三态循环） */
   const wireBtn = $("btn-wire");
   const WIRE_LABEL = { solid: "实体", edges: "实体 + 线框", wire: "纯线框" };

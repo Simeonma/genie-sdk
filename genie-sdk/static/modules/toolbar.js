@@ -251,7 +251,6 @@ export function buildToolbar() {
       ["btn-wire", "view_wire", "结构线框"],
       ["btn-ruler", "view_ruler", "边框坐标"],
       ["btn-xray", "view_xray", "X 光"],
-      ["btn-grid", "view_grid", "参考网格"],
       ["btn-shot", "view_shot", "截图"],
     ]) {
       const b = document.createElement("button");
@@ -287,7 +286,7 @@ export function pruneEmptyGroups() {
 /* VIEW 镜像状态同步：真身的 aria-pressed 是唯一真源，镜像只读它。 */
 export function syncViewMirror() {
   for (const id of ["btn-fitcam", "btn-proj", "btn-sec", "btn-wire",
-                    "btn-ruler", "btn-xray", "btn-grid", "btn-shot"]) {
+                    "btn-ruler", "btn-xray", "btn-shot"]) {
     const a = $(id), b = $("view-" + id);
     if (!a || !b) continue;
     const p = a.getAttribute("aria-pressed");

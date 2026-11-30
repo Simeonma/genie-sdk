@@ -139,7 +139,7 @@ export class Scene3D {
     this.meshGroup = null;
     this.gridGroup = null;         /* Q55 网格坐标层（axes 驱动） */
     this._gridAxes = null; this._gridAxesJob = null; this._sectionGrid = null;
-    this.showPml = true; this.showGrid = false; this.showWireframe = true;
+    this.showPml = true; this.showWireframe = true;
     this.wireMode = "edges";     /* solid | edges | wire —— 结构着色三态 */
     this.showRulers = true;      /* 边框坐标尺（刻度 + µm 读数） */
     this.showXray = false;       /* X 光：结构半透明，看穿嵌套体 */
@@ -148,6 +148,8 @@ export class Scene3D {
     this.clipAxis = "z";         /* 剖切法轴 */
     this.clipT = 0.5;            /* 剖切位置（0..1 沿该轴） */
     this._clipPlane = null;
+    this._capUnits = null;       /* 剖面盖板：每对象一个独立 pass 场景 */
+    this._capPlaneGeo = null;    /* 自建的盖板平面几何（共享，重建时释放） */
     this._sel = null;            /* 当前选中 {kind, index} → 3D 高亮 */
     this._srcGroups = {}; this._monGroups = {};   /* 源/监视器的对象组（高亮用） */
     /* 能力表（G39）：scene.js 依此决定浮条按钮可用性，2D 降级是它的补集 */
@@ -721,9 +723,8 @@ export class Scene3D {
     this.fitCamera();
     this._applyWireMode();   /* 重建后按当前三态上色/显隐（新对象默认全可见） */
 
-    // ── 网格线（Q55：只吃内核回传 axes；本地零份实现——无快照即无网格，
-    //     绝不退回 dx 伪造。抽稀 ~200 条/轴保帧率）──
-    this._rebuildGridOverlays();
+    // 网格线在剖面/盖板重建之后画（顺序见下：Q55 切面网格要抬到盖板
+    // 之上，依赖盖板层数）——此处只留占位注释。
 
     // ── 源与监视器标记 ──
     const domainSz = Math.max(sx, sy, sz);
@@ -736,6 +737,16 @@ export class Scene3D {
     });
     (conf.monitor || []).forEach((m, i) => {
       if (m.enabled !== false) this._buildMonitorMarker(m, i, markerR, d);
+    });
+
+    // ── mesh 加密区：范围盒（2026-11-30 站长拍：mesh 要有自己的表示，
+    //    和 source/monitor 一样——只表示范围，不画切面投影框）──
+    (conf.mesh || []).forEach((m, i) => {
+      if (!m || m.enabled === false) return;
+      const c = Array.isArray(m.center) ? m.center.map((v) => this.resolveNum(v, "mesh[" + i + "].center")) : null;
+      const s = Array.isArray(m.size) ? m.size.map((v) => this.resolveNum(v, "mesh[" + i + "].size")) : null;
+      if (!c || !s || !(s[0] > 0) || !(s[1] > 0) || !(s[2] > 0)) return;
+      this.markerGroup.add(this._meshRangeBox(c, s));
     });
 
     // ── 简化模式收尾：徽标 + 包围盒（r128 Box3.setFromObject 不展开
@@ -755,6 +766,9 @@ export class Scene3D {
     /* 剖面/裁剪挂在材质上，重建后必须重新挂一遍 */
     this._applyClipPlane();
     if (this.showClip) this._applyClipping();
+    // ── 网格线（Q55：只吃内核回传 axes；本地零份实现——无快照即无网格。
+    //    放在盖板重建之后：切面网格的离面高度按盖板层数算）──
+    this._rebuildGridOverlays();
     this._applyHighlight();
     this.markDirty();   /* 结构重建必重画（相机不动也要） */
   }
@@ -1277,26 +1291,32 @@ export class Scene3D {
     this.clearGroup(this.gridGroup);
     this._sectionGrid = null;          /* 平移句柄（setClipPos 用） */
     const d = this._domRanges;
-    if (!d || !this._gridAxes || !this.showGrid) return;
+    /* 网格只服务截面（2026-11-30 站长拍）：没有"看界面/看网格"两个状态——
+     * 开截面即画切面网格，关截面什么都不画（旧的三面参考墙随网格按钮
+     * 一起退役：没有切面时密度无可读之处）。 */
+    if (!d || !this._gridAxes || !this.showClip) return;
     const ax = { x: this._gridLinesOf("x"), y: this._gridLinesOf("y"),
                  z: this._gridLinesOf("z") };
     if (!ax.x || !ax.y || !ax.z) return;
-    if (this.showClip) { this._buildSectionGrid(d, ax); return; }
-    const mat = new THREE.LineBasicMaterial(
-      { color: SCENE_PALETTE.GRID.MESH, transparent: true, opacity: 0.65, depthTest: true });
-    this._addGridPlane(ax.x, ax.y, d.zmin, null, mat);
-    this._addGridPlane(ax.x, ax.z, d.ymin, { axis: 1 }, mat);
-    this._addGridPlane(ax.y, ax.z, d.xmin, { axis: 0 }, mat);
+    this._buildSectionGrid(d, ax);
   }
 
   _buildSectionGrid(d, ax) {
-    /* 切面网格：法轴 = clipAxis；两根横轴各画 axes 线；mesh zone 画
-     * 投影框（MESH_PREVIEW 色）。全部以"法轴坐标 = 0"构建，组沿法轴
-     * 平移贴当前切面位置（滑杆拖动 = 只改组位置）。 */
+    /* 切面网格：法轴 = clipAxis；两根横轴各画 axes 线。全部以"法轴
+     * 坐标 = 0"构建，组沿法轴平移贴当前切面位置（滑杆拖动 = 只改组
+     * 位置）。mesh 加密区**不画投影框**——加密密度已经在格线里读得
+     * 出来，额外的框是无来源噪声（bench7 实机反馈，2026-11-30 撤）。 */
     const a = "xyz".indexOf(this.clipAxis);
     if (a < 0) return;
     const [t1, t2] = ["x", "y", "z"].filter((_, i) => i !== a);
-    const at = this._clipAt(d);
+    /* 切面网格抬到盖板之上（bench7 实锤：整层材料填满截面时，盖板是
+     * 不透明实心面，把贴着平面的网格完全盖住）。lift = 最上层盖板的
+     * 抬升 + 半步，随滑杆一起平移。 */
+    const span = Math.max(d.xmax - d.xmin, d.ymax - d.ymin, d.zmax - d.zmin);
+    const liftStep = span * 0.0022;
+    const units = (this._capUnits || []).length;
+    const lift = units ? units * liftStep : liftStep;
+    const at = this._clipAt(d) + lift;
     const grp = new THREE.Group();
     const mat = new THREE.LineBasicMaterial(
       { color: SCENE_PALETTE.GRID.MESH, transparent: true, opacity: 0.7, depthTest: true });
@@ -1316,40 +1336,8 @@ export class Scene3D {
       geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
       grp.add(new THREE.LineSegments(geo, mat));
     }
-    /* mesh 加密区投影框：zone 在切面上的边界（标注层，非密度计算） */
-    const conf = this._cfg && fdtdConfig(this._cfg);
-    const zones = (conf && conf.mesh) || [];
-    if (zones.length) {
-      const zmat = new THREE.LineBasicMaterial(
-        { color: SCENE_PALETTE.GRID.MESH_PREVIEW, transparent: true,
-          opacity: 0.85, depthTest: true });
-      const zpts = [];
-      const num = (v) => (typeof v === "number" && isFinite(v)) ? v : null;
-      for (const m of zones) {
-        if (!m || m.enabled === false) continue;
-        const c = Array.isArray(m.center) ? m.center.map(num) : null;
-        const s = Array.isArray(m.size) ? m.size.map(num) : null;
-        if (!c || !s) continue;
-        const i1 = "xyz".indexOf(t1), i2 = "xyz".indexOf(t2);
-        const a1 = c[i1] - s[i1] / 2, b1 = c[i1] + s[i1] / 2;
-        const a2 = c[i2] - s[i2] / 2, b2 = c[i2] + s[i2] / 2;
-        const corner = (p1, p2) => {
-          const w = [0, 0, 0];
-          w[i1] = p1; w[i2] = p2;
-          zpts.push(w[0], w[1], w[2]);
-        };
-        corner(a1, a2); corner(b1, a2);
-        corner(b1, a2); corner(b1, b2);
-        corner(b1, b2); corner(a1, b2);
-        corner(a1, b2); corner(a1, a2);
-      }
-      if (zpts.length) {
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute("position", new THREE.Float32BufferAttribute(zpts, 3));
-        grp.add(new THREE.LineSegments(geo, zmat));
-      }
-    }
     grp.position.setComponent(a, at);
+    grp.userData.lift = lift;          /* setClipPos 平移保持同一离面高度 */
     this.gridGroup.add(grp);
     this._sectionGrid = grp;
   }
@@ -1358,26 +1346,6 @@ export class Scene3D {
     const a = "xyz".indexOf(this.clipAxis);
     const lo = [d.xmin, d.ymin, d.zmin][a], hi = [d.xmax, d.ymax, d.zmax][a];
     return lo + (hi - lo) * this.clipT;
-  }
-
-  _addGridPlane(positionsA, positionsB, fixedVal, axisInfo, mat) {
-    const pts = [];
-    const aMin = positionsA[0], aMax = positionsA[positionsA.length - 1];
-    const bMin = positionsB[0], bMax = positionsB[positionsB.length - 1];
-    for (const t of positionsB) {
-      if (!axisInfo) pts.push(aMin, t, fixedVal, aMax, t, fixedVal);
-      else if (axisInfo.axis === 1) pts.push(aMin, fixedVal, t, aMax, fixedVal, t);
-      else pts.push(fixedVal, aMin, t, fixedVal, aMax, t);
-    }
-    for (const s of positionsA) {
-      if (!axisInfo) pts.push(s, bMin, fixedVal, s, bMax, fixedVal);
-      else if (axisInfo.axis === 1) pts.push(s, fixedVal, bMin, s, fixedVal, bMax);
-      else pts.push(fixedVal, s, bMin, fixedVal, s, bMax);
-    }
-    if (!pts.length) return;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-    this.gridGroup.add(new THREE.LineSegments(geo, mat));
   }
 
 
@@ -1697,10 +1665,13 @@ export class Scene3D {
   setClipPos(t) {
     this.clipT = Math.max(0, Math.min(1, Number(t)));
     this._applyClipPlane();
-    /* Q55：切面网格 = 预建几何只平移（毫秒级；盖板同法 1605-1611） */
+    /* Q55：切面网格 = 预建几何只平移（毫秒级；盖板同法 1605-1611）。
+     * 平移量 = 切面位置 + 抬升至盖板之上的常量（build 时存）。 */
     if (this._sectionGrid && this._domRanges) {
       const a = "xyz".indexOf(this.clipAxis);
-      this._sectionGrid.position.setComponent(a, this._clipAt(this._domRanges));
+      const lift = this._sectionGrid.userData.lift || 0;
+      this._sectionGrid.position.setComponent(
+        a, this._clipAt(this._domRanges) + lift);
     }
     this.markDirty();
   }
@@ -1719,10 +1690,10 @@ export class Scene3D {
     this._clipPlane.normal.setComponent(a, -1);   /* 保留 坐标 < at 的一侧 */
     this._clipPlane.constant = at;
     /* 截面盖板跟着平面走（盖板物体本身不动，只沿法轴平移 + 层间抬升） */
-    if (this._capGroup) {
-      for (const cap of this._capGroup.children) {
-        if (!cap.userData || !cap.userData.isCap) continue;
-        cap.position.setComponent(a, at + (cap.userData.lift || 0));
+    if (this._capUnits) {
+      for (const u of this._capUnits) {
+        const cap = u && u.userData && u.userData.cap;
+        if (cap) cap.position.setComponent(a, at + (cap.userData.lift || 0));
       }
     }
   }
@@ -1744,18 +1715,21 @@ export class Scene3D {
 
   /* ── 剖面盖板（2026-10-21 用户："切面看不清，要能看到被截开的结构"）──
    * 裁剪只挖掉半个实体，切口是空壳——看着像"掏空"，读不出这是实心材料。
-   * 用模板缓冲把"实体被切到的像素"填成实体颜色：每个颜色组画一对模板件
-   * （背面 +1 / 正面 −1），再用一个贴在切面上的大平面按 stencil≠0 上色，
-   * 于是切口读作一片实心截面。盖板不裁剪、跟随平面平移。 */
+   * 模板缓冲把"实体被切到的像素"填成实体颜色：每个对象画一对模板件
+   * （背面 +1 / 正面 −1，含同一裁剪面），再贴一片大平面按 stencil≠0 上色。
+   *
+   * 2026-11-30（bench7 实锤）**重构为每对象独立 pass**：此前所有盖板共用
+   * 一个模板缓冲、一个 pass——每块盖板都按"≠0"通过整片掩码，最终谁最后
+   * 画谁赢，截面呈现"武断一种颜色"。改成：一个对象一个独立场景
+   * （helpers + 它自己的盖板），渲染时逐单元 清模板 → +1/−1 → 上色，
+   * 单元之间零共享。对象数即 pass 数（>40 时按颜色合并；同色合并只影响
+   * 同色相邻对象的边界，可接受）。 */
   _rebuildSectionCaps() {
-    if (this._capGroup) {
-      this.scene.remove(this._capGroup);
-      /* 只释放自己建的平面几何：模板件用的是结构体**共享**的 geometry，
-       * 一起 dispose 会把还在渲染的实体几何也清掉（GPU 缓冲被回收，下一帧
-       * 重建时算出 NaN 包围球 → 控制台刷 computeBoundingSphere 警告）。 */
-      if (this._capPlaneGeo) { this._capPlaneGeo.dispose(); this._capPlaneGeo = null; }
-      this._capGroup = null;
-    }
+    this._capUnits = this._capUnits || [];
+    this._capUnits.length = 0;
+    /* 只释放自己建的平面几何：模板件用的是结构体**共享**的 geometry，
+     * 一起 dispose 会把还在渲染的实体几何也清掉。 */
+    if (this._capPlaneGeo) { this._capPlaneGeo.dispose(); this._capPlaneGeo = null; }
     if (!this.showClip || !this._clipPlane) return;
     const d = this._domRanges;
     if (!d) return;
@@ -1764,14 +1738,11 @@ export class Scene3D {
     const size = span * 1.6;
     const planeGeo = new THREE.PlaneGeometry(size, size);
     this._capPlaneGeo = planeGeo;
-    const grp = new THREE.Group();
-    /* 盖板单元（2026-10-21 G37）：**默认一个对象一块盖板**——同色的两块料
-     * 在切面上才分得开。对象太多（>CAP_PER_OBJECT_MAX）时回退到按颜色分组，
-     * 否则模板件数量（3 件/对象）会拖垮帧率。
-     * 排序按 priority 升序：低优先级垫后、高优先级贴前；嵌套体（球在盒子里）
-     * 共面时谁 priority 高谁盖在上面——与求解器语义一致。 */
+    /* 对象 → 盖板单元（>40 个时按颜色合并，模板件 3 件/对象会拖帧率；
+     * 排序按 priority 升序：低优先级垫后、高优先级贴前——与求解器语义
+     * 一致，嵌套体共面时高 priority 盖在上面）。 */
     const CAP_PER_OBJECT_MAX = 40;
-    const units = [];
+    let units = [];
     const meshes = this.structureMeshes.filter(
       (m) => m && m.material && m.material.color);
     if (meshes.length <= CAP_PER_OBJECT_MAX) {
@@ -1799,10 +1770,9 @@ export class Scene3D {
     const liftStep = span * 0.0022;      /* 每层盖板沿法向抬一点，避免共面打架 */
     let level = 0;
     for (const unit of units) {
-      const hex = unit.hex;
-      const meshes = unit.meshes;
       const lift = level * liftStep;
       level += 1;
+      const sc = new THREE.Scene();      /* 单元独立 pass：零共享 */
       const mkStencil = (side, op) => new THREE.MeshBasicMaterial({
         colorWrite: false, depthWrite: false, depthTest: false,
         side, stencilWrite: true,
@@ -1814,7 +1784,7 @@ export class Scene3D {
       });
       const backMat = mkStencil(THREE.BackSide, THREE.IncrementWrapStencilOp);
       const frontMat = mkStencil(THREE.FrontSide, THREE.DecrementWrapStencilOp);
-      for (const m of meshes) {
+      for (const m of unit.meshes) {
         m.updateWorldMatrix(true, false);
         for (const mat of [backMat, frontMat]) {
           const sm = new THREE.Mesh(m.geometry, mat);
@@ -1823,17 +1793,18 @@ export class Scene3D {
           sm.matrix.copy(m.matrixWorld);
           sm.renderOrder = 1;          /* 先建模板 */
           sm.frustumCulled = false;
-          grp.add(sm);
+          sc.add(sm);
         }
       }
-      const capMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color("#" + hex).convertSRGBToLinear(),
-        roughness: 0.88, metalness: 0.0, side: THREE.DoubleSide,
+      const capMat = new THREE.MeshBasicMaterial({
+        /* 平涂：截面 = 材料色（无光照），读作"切开的一层料"*/
+        color: new THREE.Color("#" + unit.hex),
+        side: THREE.DoubleSide,
         stencilWrite: true, stencilRef: 0,
         stencilFunc: THREE.NotEqualStencilFunc,
-        stencilFail: THREE.ReplaceStencilOp,
-        stencilZFail: THREE.ReplaceStencilOp,
-        stencilZPass: THREE.ReplaceStencilOp,
+        stencilFail: THREE.KeepStencilOp,
+        stencilZFail: THREE.KeepStencilOp,
+        stencilZPass: THREE.KeepStencilOp,
       });
       const cap = new THREE.Mesh(planeGeo, capMat);
       cap.userData.capHelper = true;
@@ -1846,11 +1817,33 @@ export class Scene3D {
         a === 0 ? 0 : (d.xmin + d.xmax) / 2,
         a === 1 ? 0 : (d.ymin + d.ymax) / 2,
         a === 2 ? 0 : (d.zmin + d.zmax) / 2);
-      grp.add(cap);
+      sc.add(cap);
+      sc.userData.cap = cap;
+      this._capUnits.push(sc);
     }
-    this.scene.add(grp);
-    this._capGroup = grp;
     this._applyClipPlane();            /* 把盖板放到当前切面位置 */
+  }
+
+  /* mesh 加密区范围盒（Q55 补充，2026-11-30 站长拍）：和 source/monitor
+   * 同族的 3D 标记——一个半透明细框表示 zone 范围；不参与裁剪盖板，
+   * 也不在切面上画投影（密度在格线里）。 */
+  _meshRangeBox(c, s) {
+    /* EdgesGeometry 对米制小几何（1e-7 量级）按退化三角形丢边（内部
+     * 1e-10 阈值）→ 空几何、框不显示。归一化到"大数"造边再缩回，
+     * 同 _edgesOf 的处理。 */
+    const K = 1e7;
+    const geo = new THREE.EdgesGeometry(
+      new THREE.BoxGeometry(s[0] * K, s[1] * K, s[2] * K));
+    geo.scale(1 / K, 1 / K, 1 / K);
+    const mat = new THREE.LineBasicMaterial({
+      color: SCENE_PALETTE.GRID.MESH_PREVIEW,
+      transparent: true, opacity: 0.9,
+      depthTest: false, depthWrite: false });   /* 区域内标记：实心体里也看得见 */
+    const box = new THREE.LineSegments(geo, mat);
+    box.position.set(c[0], c[1], c[2]);
+    box.renderOrder = 3;                  /* 压在盖板/结构之上（同 source 光晕语言） */
+    box.userData.meshMarker = true;
+    return box;
   }
 
   _edgesOf(geo, threshold) {
@@ -2018,7 +2011,6 @@ export class Scene3D {
   }
 
   setPmlVisible(v) { this.showPml = v; if (this._cfg) this.updateScene(this._cfg); }
-  setGridVisible(v) { this.showGrid = v; if (this._cfg) this.updateScene(this._cfg); }
   /* ── 着色模式三态（2026-10-21）──
    * solid = 纯实体；edges = 实体 + 深色棱线（默认）；wire = 纯线框（面隐藏）。
    * 线框模式下面仍是"可拾取"的：材质只是不画（material.visible=false），
@@ -2353,6 +2345,17 @@ export class Scene3D {
     this.controls.update();          /* 阻尼平滑：动 → change → markDirty → 下一帧画 */
     if (!this._dirty) return;        /* 按需渲染：场景无变化，零开销返回 */
     this.renderer.render(this.scene, this.camera);
+    /* 剖面盖板：一对象一 pass（清模板 → 该对象 +1/−1 → 上色），见
+     * _rebuildSectionCaps 的头注。autoClear 关掉，避免每 pass 清画面。 */
+    if (this.showClip && this._capUnits && this._capUnits.length) {
+      const ac = this.renderer.autoClear;
+      this.renderer.autoClear = false;
+      for (const u of this._capUnits) {
+        this.renderer.clear(false, false, true);      /* 只清 stencil */
+        this.renderer.render(u, this.camera);
+      }
+      this.renderer.autoClear = ac;
+    }
     // HUD 轴：反向跟随主视角方向，正交视锥固定（标签不随缩放变大小）
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);

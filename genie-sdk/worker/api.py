@@ -974,11 +974,8 @@ class Surface:
         d.dx = None
         d.dy = None
         d.dz = None
-        self._env.emit(ipc.out(
-            "auto-grid: " + ", ".join(f"{a}={len(tables[a])} segments"
-                                      for a in "xyz"),
-            kind=ipc.OUT_KIND_GRIDAXES,
-            data={"job_id": jid, "axes": axes}))
+        #（gridaxes 已由 _run_solver 随该作业的 build 报告统一发出——
+        #  这里不再重复，坐标单一来源）
         return {a: len(tables[a]) for a in "xyz"}
 
     def _job_digest_grid(self, jid):
@@ -1038,6 +1035,16 @@ class Surface:
                                   env.client().stream_result(jid),
                                   chain.state_for(staged, self._model.last_id,
                                                   [], staged_digest))
+            # Q55：网格坐标随该作业的 build 报告回传（任何 build/run
+            # 都有——GUI 切面网格只吃它，文档不存坐标）。
+            grid = self._job_digest_grid(jid)
+            if grid.get("axes"):
+                env.emit(ipc.out(
+                    "grid axes: "
+                    + ", ".join(f"{a}={len(grid['axes'][a])}"
+                                for a in "xyz"),
+                    kind=ipc.OUT_KIND_GRIDAXES,
+                    data={"job_id": jid, "axes": grid["axes"]}))
             if not build:                       # 预演无物理结果，post 链不跑
                 post.run_post(env, jid)
             return jid
