@@ -454,6 +454,9 @@ class Surface:
                 f"{t.addr()}.value: expected a number or an expression "
                 f"string, got {type(val).__name__}")
         self._model.parameters[t.name] = val
+        # 参数写的伴生重建（2026-12-01 站长拍）：结构输入的表达式引用
+        # 参数表，值变了结构要重跑（rebuild_all 全量、失败记 status 不炸）。
+        structure_mod.rebuild_all(self._env)
 
     def _set_global_source(self, t, fields):
         """The document-level global source values: the genuinely shared trio
@@ -1028,6 +1031,9 @@ class Surface:
             raise
         if t.kind == "parameter":
             self._model.parameters.pop(t.name, None)
+            # 同 _set_parameter：删了被表达式引用的参数 → 重建把错误
+            # 亮到结构 status（不炸 remove 本身）。
+            structure_mod.rebuild_all(self._env)
         elif t.kind == "material":
             self._model.materials.remove(t.name)
             self._mat_meta.pop(t.name, None)
@@ -1281,10 +1287,12 @@ class Surface:
     # ══════════════════════════════════════════════════════════════
 
     def _new(self):
-        """Blank document (File → New): empty model, no doc path, recipes,
-        sweeps and structure accounts cleared. Internal bridge (no
-        user-facing verb change); the GUI refreshes from the cfg
-        snapshot exec always emits."""
+        """Blank document (File → New): empty model, recipes, sweeps and
+        structure accounts cleared, doc path cleared (the GUI shows
+        "Untitled"; a bare Ctrl+S then prompts for a location — Set
+        directory / 甲拍板 2026-11-30). Internal bridge (no user-facing
+        verb change); the GUI refreshes from the cfg snapshot exec
+        always emits."""
         env = self._env
         env.model = Model()
         env.doc_path = None

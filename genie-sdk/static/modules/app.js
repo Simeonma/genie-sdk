@@ -49,6 +49,7 @@ document.addEventListener("DOMContentLoaded", function () {
     ed.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
+        e.stopPropagation();   /* 编辑器里 Ctrl+S = 存脚本；不冒泡给全局的文档 Save 腿 */
         saveScript(ed.value).catch(() => {});
       }
     });

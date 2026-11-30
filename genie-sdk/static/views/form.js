@@ -9,7 +9,7 @@ const SRC_TYPE_LABEL = { soft_source: "Soft source", plane_wave: "Plane wave",
   gaussian_beam: "Gaussian beam" };
 const MON_TYPE_LABEL = { time: "Time monitor", freq: "Frequency monitor",
   index: "Index monitor", mode: "Mode monitor" };
-import { matColor } from "./scene3d.js";
+import { matAutoColor } from "./scene3d.js";
 import { KIT } from "./kit.js";
 import { C0 } from "../modules/constants.js";
 /* Genie FDTD service — 参数面板（Phase B2 工作台版，2026-08-30）
@@ -1483,23 +1483,23 @@ export const FormPanel = {
 
   /* 材料「显示色」行（M3 2026-11-29；2026-11-30 站长拍恢复原生色板）：
    * native <input type="color"> 挑色（弹板含精确 hex 档与吸管），change
-   * 才提交（拖色不刷 exec）；Auto 按钮 = 写 color=None 回落按名散列的
-   * 自动色。3D 视图专用字段，求解器不读。 */
+   * 才提交（拖色不刷 exec）；Auto 按钮 = 写 color=None 回落自动色
+   * （2026-12-01 起两段制：const 按 n=√eps 明度带，lorentz 按名散列）。
+   * 3D 视图专用字段，求解器不读。 */
   _colorRow(mt, addr) {
     const norm = (v) => (typeof v === "string"
       && /^#?[0-9a-fA-F]{6}$/.test(v.trim())
       ? "#" + v.trim().replace(/^#/, "").toLowerCase() : null);
-    const autoHex = "#" + (typeof matColor === "function"
-      ? matColor(mt.name) : 0x8E9BB4).toString(16).padStart(6, "0");
+    const autoHex = "#" + matAutoColor(mt).toString(16).padStart(6, "0");
     const set = norm(mt.color);
     const inp = this._el("input", "color-inp");
     inp.type = "color";
     inp.value = set || autoHex;
-    inp.title = "3D display colour; Auto = hashed from the material name";
+    inp.title = "3D display colour; Auto = eps-based (const) or name-hashed";
     const auto = this._el("button", "color-auto", "Auto");
     auto.type = "button";
     auto.classList.toggle("on", !set);
-    auto.title = "Back to the automatic colour (hashed from the material name)";
+    auto.title = "Back to the automatic colour";
     inp.addEventListener("change", () => {
       exec("genie.set(" + JSON.stringify(addr) + ", color="
         + py(inp.value) + ")", { echo: false }).catch(() => {});

@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlparse
 
-from . import auth, card, cred, gw
+from . import auth, card, cred, dialogs, gw
 from .script import ScriptState
 from genie.net.client import WORKER_TOKEN_HEADER
 from genie.session import Session
@@ -325,6 +325,8 @@ class _RouteHandler(BaseHTTPRequestHandler):
                 return self._json(200, auth.usage(app))
             if path == "/sweeps":                   # sweep accounts (parameter_sweep_<name>/index.json)
                 return self._json(200, {"sweeps": _sweeps(app.workspace)})
+            if path == "/workspace":                # the working directory (read-only;
+                return self._json(200, {"root": app.workspace})   # external/agent read; no GUI display)
             if path == "/script":                   # editor backfill
                 focused = q.get("focus", ["0"])[0] == "1"
                 return self._json(200, app.script.read(focused=focused))
@@ -362,6 +364,27 @@ class _RouteHandler(BaseHTTPRequestHandler):
             ver = app.script.open_as(body.get("path", ""))
             return self._json(200, {"version": ver,
                                     "path": str(app.script.path)})
+        if path == "/pick":                         # native file/folder dialog (M6/L-41)
+            mode = (body or {}).get("mode") or "open"
+            # 起步目录：显式 initial > 当前工作目录（host 是它唯一住所）
+            initial = (body or {}).get("initial") or app.workspace
+            if mode == "folder":                    # Set directory（选文件夹）
+                picked = dialogs.ask_folder(
+                    (body.get("title") or ""), initial)
+            else:
+                fn = dialogs.ask_save if mode == "save" else dialogs.ask_open
+                picked = fn((body.get("title") or ""),
+                            [(body.get("label") or "Genie simulation",
+                              (body or {}).get("pattern") or "*.gensim")],
+                            initial)
+            return self._json(200, {"path": picked})
+        if path == "/setdir":                       # switch the working directory
+            target = (body or {}).get("path") or ""
+            if not target or not os.path.isdir(target):
+                return self._json(400, {"error": f"not a directory: {target!r}"})
+            app.workspace = target
+            app.script = ScriptState(target)        # script.py 跟随（项目语义）
+            return self._json(200, {"ok": True, "root": app.workspace})
         return self._json(404, {"error": "no route"})
 
     def _static(self, rel: str):

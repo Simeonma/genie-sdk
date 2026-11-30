@@ -117,6 +117,11 @@ class ExecContext:
         # Q12 结构库（随包脚本 + 清单）——GUI 新建菜单 / 将来画廊的数据源。
         from genie.core import structurelib as core_structurelib
         snap["structure_library"] = core_structurelib.describe_structure_library()
+        # 文档状态（M6/L-41）：GUI 显示"当前文档 + 未保存 •"的唯一出口。
+        # dirty 的唯一源 = run.Genie._dirty（与档里 state.digest 比对）；
+        # 用当前 model 现绑一次再问，不吃 exec 段里的旧绑定。
+        snap["doc"] = {"path": self.doc_path,
+                       "dirty": bool(bind(self.model, self)._dirty())}
         return _json_safe(snap)
 
     @staticmethod
@@ -175,6 +180,16 @@ class ExecContext:
         ns = dict(self.ns) if fresh else self.ns
         model = Model() if fresh else self.model
         ns["genie"] = bind(model, self)     # genie is re-injected on every exec
+        # fresh = **整份**重建：文档级账本（配方/扫参/结构组及其状态/日志）
+        # 与 model 同步换血——否则脚本第二次 Run 在 add_* 上撞 already
+        # exists（账本活着、模型却是空的）。失败连账本一起回滚：换血是
+        # 原子的（2026-12-01，bench7 重跑实测）。
+        stash = None
+        if fresh:
+            stash = (self.post_recipes, self.sweeps, self.structures,
+                     self.structure_status, self.structure_log)
+            self.post_recipes, self.sweeps, self.structures = {}, {}, {}
+            self.structure_status, self.structure_log = {}, {}
 
         saved_out, saved_err = sys.stdout, sys.stderr
         buf_out, buf_err = io.StringIO(), io.StringIO()
@@ -184,6 +199,9 @@ class ExecContext:
             exec(compile(code, "<genie>", "exec"), ns)
         except Exception as e:               # noqa: BLE001 — a user-code failure goes back as done
             # failure: neither namespace nor model moves (the fresh copy is simply discarded)
+            if stash is not None:
+                (self.post_recipes, self.sweeps, self.structures,
+                 self.structure_status, self.structure_log) = stash
             return False, f"{type(e).__name__}: {e}"
         finally:
             sys.stdout, sys.stderr = saved_out, saved_err

@@ -3,8 +3,8 @@ import { exec } from "../core/bus.js";
 import { iconEl } from "../icons.js";
 import { selectObj } from "./inspector.js";
 import { GEO_TYPE_LABEL, previewEl } from "../views/previews.js";
-import { matColor } from "../views/scene3d.js";
-import { TREE_META, cfg, treeGroupOpen, treePreviewKey, treeSel } from "./state.js";
+import { matAutoColor } from "../views/scene3d.js";
+import { TREE_META, cfg, displayCfg, treeGroupOpen, treePreviewKey, treeSel } from "./state.js";
 /* modules/tree.js — 左树（普通树：一行一渲染器，2026-11-24 站长拍）
  *
  * 统一规则（替代旧 band/组头/项 三层三套样式）：
@@ -151,7 +151,6 @@ export function renderTree() {
         if (item.name) sp.addr = sv.name + "." + item.name;
       });
     }
-    if (!solvers.length) model.push({ t: "hint" });
   }
 
   /* Study：后处理配方（Q11，模型级具名对象）+ 具名流程对象（Sweep/PSO）。
@@ -347,8 +346,11 @@ export function renderTree() {
      * 缩进决定，不再被色块顶歪（mat_1/mat_2 与 box 同列）。 */
     if (sp.kind === "materials") {
       const mt = (cfg && cfg.materials || [])[sp.i] || {};
-      let hex = "#" + (typeof matColor === "function" ? matColor(mt.name) : 0x8E9BB4)
-        .toString(16).padStart(6, "0");
+      /* 与 3D 同源：显式 color > 自动色（const-eps 明度带，优先求值孪生
+       * ——文档形状的 eps 可能是表达式串）> 名字散列 */
+      const rmt = (((displayCfg && displayCfg.materials) || [])
+        .find((m) => m && m.name === mt.name)) || mt;
+      let hex = "#" + matAutoColor(rmt).toString(16).padStart(6, "0");
       if (typeof mt.color === "string" && /^#?[0-9a-fA-F]{6}$/.test(mt.color.trim())) {
         hex = "#" + mt.color.trim().replace(/^#/, "");
       }
@@ -432,22 +434,11 @@ export function renderTree() {
     return row;
   };
 
-  const mkHintEl = () => {
-    const hint = document.createElement("div");
-    hint.className = "tree-empty-hint";
-    const ic = iconEl("brandmark");
-    ic.setAttribute("aria-hidden", "true");
-    ic.classList.add("tree-hint-ic");
-    hint.appendChild(ic);
-    hint.appendChild(document.createTextNode(
-      cfg ? "空模型——终端里 add_material / add_geometry，或在检查器里填 domain"
-          : "登录后即可编辑；也可以粘贴脚本按 Run"));
-    return hint;
-  };
+  /* 空态即空（2026-12-01 站长拍）：树里不再放解释性文案——空组就是空组，
+   * 引导靠工具栏与手册，不靠树里的字。 */
 
   const materialize = (sp) => {
-    if (sp.t === "row") return mkRowEl(sp);
-    return mkHintEl();
+    return mkRowEl(sp);
   };
 
   /* ══ 小配置：一次性物化 ═════════════════════════════════════ */

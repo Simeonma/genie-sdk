@@ -114,8 +114,11 @@ class ViewControl {
 }
 
 /* 材料调色：优先取材料节点自带的 color（2026-10-21 用户定案：对象按材料
- * 上色；脚本/表单可定义，材料库材料自带预设色——G46），否则按材料名稳定
- * 散列取调色板一色（同名同色）。
+ * 上色；脚本/表单可定义，材料库材料自带预设色——G46）。
+ * 自动色两段制（2026-12-01 站长拍）：const 材料 → n=√eps 的**明度带**
+ * （浅 #F2F5F8 → 深钴蓝 #1D2E6E，n∈[1,4] 夹持）——折射率对比读作明暗，
+ * 不撞源(粉)/监视器(青)/PML(琥珀)/高亮(橙)；lorentz / 表达式未解 →
+ * 名字散列兜底（色散材料不猜频率，想要准的色手设 color）。
  * 色值单源 = scene_palette.js（P2-6）；勿在本文件再写字面。 */
 export const MAT_PALETTE = SCENE_PALETTE.MATERIALS;
 export function matColor(name) {
@@ -123,6 +126,19 @@ export function matColor(name) {
   const s = String(name || "mat");
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
   return MAT_PALETTE[h % MAT_PALETTE.length];
+}
+/* const 材料（eps 为数值）→ 明度带；否则散列。rec = cfg.materials 条目。 */
+export function matAutoColor(rec) {
+  if (rec && (rec.type || rec.kind) === "const") {
+    const eps = Number(rec.eps);
+    if (isFinite(eps) && eps > 0) {
+      const t = Math.min(1, Math.max(0, (Math.sqrt(eps) - 1) / 3));
+      const lerp = (a, b) => Math.round(a + (b - a) * t);
+      return (lerp(0xF2, 0x1D) << 16) | (lerp(0xF5, 0x2E) << 8)
+        | lerp(0xF8, 0x6E);
+    }
+  }
+  return matColor(rec && rec.name);
 }
 /* "#RRGGBB" / "RRGGBB" → 0xRRGGBB；非法返回 null */
 export function parseHexColor(v) {
@@ -403,16 +419,15 @@ export class Scene3D {
     return sp;
   }
 
-  /* 材料名 → 画布色：优先材料节点自带 color，其次名字散列 */
+  /* 材料名 → 画布色：显式 color > 自动两段制（见 matAutoColor） */
   _materialColor(name) {
-    const list = (this._cfg && this._cfg.materials) || [];
-    for (const m of list) {
-      if (!m || m.name !== name) continue;
-      const over = parseHexColor(m.color);
+    const rec = ((this._cfg && this._cfg.materials) || [])
+      .find((m) => m && m.name === name) || null;
+    if (rec) {
+      const over = parseHexColor(rec.color);
       if (over !== null) return over;
-      break;
     }
-    return matColor(name);
+    return matAutoColor(rec);
   }
 
   /* ── 细杆边：以 12 根细长方体画盒边 ──
@@ -441,28 +456,6 @@ export class Scene3D {
    * 里的贴片要么糊、要么随相机缩放变形）。
    * 每条轴有 4 条平行棱：每帧选"投影离框心最远"的那条（贴轮廓），
    * 其余三条连刻度一起隐藏。 */
-  _showDomainEmptyHint(on) {
-    let el = this.container.querySelector(".scene-domain-hint");
-    if (!on) {
-      if (el) el.classList.add("hidden");
-      return;
-    }
-    if (!el) {
-      el = document.createElement("div");
-      el.className = "scene-domain-hint";
-      const t = document.createElement("div");
-      t.className = "sdh-title";
-      t.textContent = "未定义 domain";
-      const h = document.createElement("div");
-      h.className = "sdh-hint";
-      h.textContent = "结构照常显示；填好 x / y / z 范围后出现域框、网格与标尺";
-      el.appendChild(t);
-      el.appendChild(h);
-      this.container.appendChild(el);
-    }
-    el.classList.remove("hidden");
-  }
-
   _buildAxisRulers(cx, cy, cz, sx, sy, sz) {
     const half = [sx / 2, sy / 2, sz / 2];
     const center = [cx, cy, cz];
@@ -643,7 +636,7 @@ export class Scene3D {
     for (const ax of ["x", "y", "z"]) {
       if (!(d[ax + "max"] > d[ax + "min"])) { hasDomain = false; break; }
     }
-    this._showDomainEmptyHint(!hasDomain);
+    /* 空态即空（2026-12-01 站长拍）：域没定义时中间不放解释文案，纯留白。 */
     if (!hasDomain) {
       const vb = this._geometryBounds(cfg.geometry) || {
         xmin: -5e-7, xmax: 5e-7, ymin: -5e-7, ymax: 5e-7,

@@ -45,9 +45,10 @@ export const Dock = (function () {
   let uidSeq = 0;
   const adopted = new Map();     // id → 面板 DOM 原件
   const adoptedActions = new Map(); // id → 动作钮原件（同收养纪律）
-  /* load-py/download-py 归脚本面板头（语义针对 script，站长裁决不随
-   * 迁）；term-dl/import-cfg/export-cfg 在 File 下拉，不进收养清单。 */
-  const ACTION_IDS = ["run-py", "load-py", "download-py", "term-stop",
+  /* 脚本文件动作（script-open/save/saveas）归脚本面板头（语义针对
+   * script，站长裁决不迁）；term 动作同头。 */
+  const ACTION_IDS = ["run-py", "script-open-btn", "script-save-btn",
+                      "script-saveas-btn", "term-stop",
                       "term-reset", "term-clear", "result-chip"];
   const leafByUid = new Map();   // uid → 叶子对象（drop 落点 → 树节点）
 
@@ -102,7 +103,7 @@ export const Dock = (function () {
     });
     /* 收养原件先摘离 main-layout——render 的 innerHTML="" 会销毁一切
      * 未摘离的子树；面板由 build 重新挂载尚可幸免，但「当前活动面板
-     * 头部用不到的动作钮」（如移动模式 3D 激活时的 download-py）会
+     * 头部用不到的动作钮」（如移动模式 3D 激活时的脚本存开钮）会
      * 游离被毁 → boot 按钮接线空引用（2026-10 移动模式实测）。 */
     adopted.forEach((p) => { if (p.parentNode) p.remove(); });
     adoptedActions.forEach((b) => { if (b.parentNode) b.remove(); });
@@ -178,7 +179,8 @@ export const Dock = (function () {
     /* 动作钮右组：仿真 open/save 在 File 菜单，脚本头留 Run+脚本两钮 */
     /* Script 卡 = 编辑器 + 终端（2026-11-25 站长拍）：脚本动作与终端动作
      * 合并到同一张卡的头部——进度 chip / 停止 / 清理重启 / 清屏跟着它走。 */
-    "json-panel": ["result-chip", "run-py", "load-py", "download-py",
+    "json-panel": ["result-chip", "run-py", "script-open-btn",
+                   "script-save-btn", "script-saveas-btn",
                    "term-stop", "term-reset", "term-clear"],
   };
   function makeHead(leafObj) {

@@ -1,5 +1,5 @@
 import { fdtdConfig } from "../modules/util.js";
-import { matColor } from "./scene3d.js";
+import { matColor, matAutoColor, parseHexColor } from "./scene3d.js";
 import { SCENE_PALETTE } from "./scene_palette.js";
 /* Genie FDTD service — 3D 预览的 Canvas 2D 等距投影降级（Phase B2，2026-08-30）
  *
@@ -255,9 +255,13 @@ export class Scene2D {
       }
     }
 
-    // 结构线框
+    // 结构线框（材料色与 3D 同源：显式 color > const-eps 明度带 > 名字散列）
     for (const g of (cfg.geometry || [])) {
-      const color = this._cssHex(matColor(g.material));  // 材料色与 3D 同源（SCENE_PALETTE.MATERIALS）
+      const rec = ((cfg.materials || []).find(
+        (m) => m && m.name === g.material)) || null;
+      const mc = rec && parseHexColor(rec.color) !== null
+        ? parseHexColor(rec.color) : matAutoColor(rec);
+      const color = this._cssHex(mc);
       if (g.type === "box") {
         /* 放置词汇 v2：box = center + size（画线框转 min/max） */
         const c = g.center || [0, 0, 0], sz = g.size || [2e-7, 2e-7, 2e-7];

@@ -1041,19 +1041,7 @@ button.files-del { padding: 1px 8px; font-size: var(--fs-xs); }
   background: var(--bg-primary);
 }
 .auth-gate.hidden { display: none; }
-/* 空域提示（新建模型无任何默认值）：域没填全时不画盒子，只留一句话 */
-.scene-domain-hint {
-  position: absolute; inset: 0; z-index: 6;
-  display: flex; flex-direction: column; align-items: center;
-  justify-content: center; gap: 6px; pointer-events: none;
-}
-.scene-domain-hint.hidden { display: none; }
-.scene-domain-hint .sdh-title {
-  font-size: var(--fs-sm); color: var(--text-secondary); letter-spacing: 0.02em;
-}
-.scene-domain-hint .sdh-hint {
-  font-size: var(--fs-xs); color: var(--text-muted);
-}
+/* （空域提示已删，2026-12-01 站长拍：空态即空——域没定义时 3D 纯留白。） */
 .auth-gate-inner {
   display: flex; flex-direction: column; align-items: center; gap: 10px;
   opacity: 0.8; pointer-events: none;
@@ -1319,6 +1307,7 @@ body.auth-locked #v2-conn { background: transparent; }
 /* 图标型 .mini（面板头动作组）：22px 方钮 + 15px 图标 */
 .mini.icon-btn { width: 24px; height: 24px; padding: 0; }
 .mini.icon-btn svg { width: 15px; height: 15px; }
+.mini.icon-btn .pv-img { width: 15px; height: 15px; }
 /* 主行动（Run）：唯一带强调色的工具钮 */
 .mini.icon-btn.primary { color: var(--accent); }
 .mini.icon-btn.primary:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-2); }
@@ -1570,28 +1559,6 @@ body.auth-locked #v2-conn { background: transparent; }
   flex-wrap: nowrap;
   padding: 0 2px;
 }
-/* 当前工作区路径（File 组右侧，G4a 2026-10-30）：常显、可截断，
- * 完整路径在 title——用户不该猜"文件存哪了"。 */
-.file-ws-path {
-  margin-left: 10px;
-  max-width: 340px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font: 11px/1.4 var(--font-mono);
-  color: var(--text-muted);
-  direction: rtl;              /* 长路径省略左侧，保住盘符以外最末段 */
-  text-align: left;
-}
-/* 当前文档名（2026-11-22 File 面）：未保存改动 = 文件名后弁柄红圆点 */
-.file-doc {
-  margin-left: 4px; padding: 2px 6px;
-  max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font: 600 12px/1.2 system-ui, sans-serif;
-  color: var(--text-secondary);
-  border-left: 1px solid var(--border);
-}
-.file-doc.dirty { color: var(--brand-bengara); }
 /* Agent 已迁顶栏（2026-10-17 站长裁决）：ribbon 里不再有 Agent 框，
  * 旧 #tb-agent-box / #tb-agent-btns 的框 chrome 与按钮规则一并删除。 */
 /* Geometry 形状钮：8 个一排 34px 方瓦（透明底，hover 浮灰 + 图标转强调）；
@@ -1852,18 +1819,8 @@ body.result-mode #submit .pv-img { display: none; }
 
 /* 危险项 hover 背景统一走语义 token（--danger-soft），见下方审美收敛组；不再硬编码 #fdecec */
 
-/* ══ 空状态引导(08-31bx) ══ */
-.tree-empty-hint {
-  display: flex; align-items: center; gap: 6px;
-  font-size: var(--fs-xs); color: var(--text-muted); cursor: default;
-  padding: 6px 8px 6px 24px;
-  line-height: 1.5;                /* 换行行距拉开，避免两行挤作一团 */
-  text-wrap: pretty;               /* Chrome 117+：消除孤字（"器"单独成行） */
-}
-/* R-F: 引导前缀 —— 小型 brand 标记（弁柄红，半透不抢眼），
-   读作安静的品牌化「下一步」提示，而非裸箭头 */
-.tree-hint-ic { width: 12px; height: 12px; color: var(--brand-bengara); opacity: 0.55; flex: none; }
-.tree-empty-hint:hover { background: none; color: var(--text-muted); }
+/* （空状态引导已删，2026-12-01 站长拍：空态即空——树里不放解释文案。）
+ * （.tree-empty-hint / .tree-hint-ic 死规则同删。） */
 
 /* toolpanel(fit/mesh 预览)内的输入不受 150px 定宽约束 */
 

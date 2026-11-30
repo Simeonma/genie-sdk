@@ -32,8 +32,8 @@ import textwrap
 
 from genie.core import archive
 
-__all__ = ["add_verb", "build", "delete_verb", "purge", "sync_structures",
-           "parse_entry", "compose_script", "CTX_ATTR"]
+__all__ = ["add_verb", "build", "delete_verb", "purge", "rebuild_all",
+           "sync_structures", "parse_entry", "compose_script", "CTX_ATTR"]
 
 #: The attribute exec.py's owner accounting reads (set on the ExecContext
 #: for the duration of one build; absent / None = normal session writes).
@@ -115,11 +115,20 @@ def compose_script(name: str, params: "list[str]", body: str) -> str:
     return f"def {name}({sig}):\n" + textwrap.indent(text, "    ") + "\n"
 
 
+def _live_model(env):
+    """The model the **running exec** is building into. exec.py 注入的 genie
+    恒在 ns 里：fresh 途中它指向脚本正在建的新模型（换血前 env.model
+    还是旧的）；idle 时它就绑 env.model。结构组对模型的每一步（purge /
+    位移 / disable / 产物盘点）都必须走它——直取 env.model 会把 purge
+    撕在活模型上（失败回滚后模型已残，2026-12-01 实测）。"""
+    return env.current_ns()["genie"]._model
+
+
 def purge(env, name) -> "list[str]":
     """Delete every model component whose ``owner`` is this structure
     (geometry + materials). Returns the purged names (for drift reports:
     names the new code no longer produces)."""
-    model = env.model
+    model = _live_model(env)
     removed = []
     mat_meta = (getattr(env, "api_state", None) or {}).get("mat_meta", {})
     for coll, view in ((model._geometry, model.geometry),
@@ -146,7 +155,7 @@ def _offset_products(env, name, position) -> None:
     dx, dy, dz = (float(v) for v in position)
     if dx == 0.0 and dy == 0.0 and dz == 0.0:
         return
-    for it in env.model._geometry:
+    for it in _live_model(env)._geometry:
         if getattr(it, "owner", None) != name:
             continue
         if getattr(it, "type", None) == "polygon_z":
@@ -215,6 +224,37 @@ def build(env, name) -> "list[str] | None":
         raise
 
 
+def _resolve_inputs(env, name, values):
+    """字符串输入 = **表达式**：build 前连同模型参数表求值成数再喂函数
+    （数字 / bool / list / dict 原样透传）。求值**失败**的字符串当字面量
+    （材料名、标签）；写错的表达式也会落到字面量——下游算术会用带原串
+    的 TypeError 把它暴露出来。求值器与模型槽位同源（core.param.expr，
+    唯一求值器）。参数写/删伴生 rebuild_all（api._set_parameter /
+    remove 挂钩，2026-12-01 站长拍）：值变了结构自动重跑，失败记
+    status 不炸参数写。"""
+    from genie.core.param.expr import (ExprError, eval_expr,
+                                       resolve_parameter_table)
+    # 参数表取「正在跑的 exec 手里那份模型」——fresh 途中 env.model 是
+    # 旧模型（参数还没换血进去），直取会拿到空表（同族坑第三处，
+    # 2026-12-01 实测 TypeError str/float）。
+    raw = dict(getattr(_live_model(env), "parameters", None) or {})
+    try:
+        table = resolve_parameter_table(raw)
+    except ExprError:                   # 参数表本身坏：数值部分仍可用
+        table = {k: v for k, v in raw.items()
+                 if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    out = {}
+    for k, v in values.items():
+        if isinstance(v, str) and v.strip():
+            try:
+                out[k] = eval_expr(v, table)
+            except ExprError:
+                out[k] = v
+        else:
+            out[k] = v
+    return out
+
+
 def _build(env, name, entry) -> "list[str]":
     code = entry.get("script") or ""
     if not code:
@@ -240,9 +280,14 @@ def _build(env, name, entry) -> "list[str]":
     if not callable(fn):
         raise RuntimeError(
             f"structure {name!r}: exec did not yield a callable {name!r}")
-    from .run import bind                 # lazy: run imports api, not this
-    g = bind(env.model, env)
-    values = {p: inputs[p] for p in parsed["params"]}
+    # genie 用 ns 里现成的那份——exec.py 每次注入保证它在，且 fresh 跑
+    # 途中它指向脚本正在建的模型（换血前 env.model 还是旧的；此前此处
+    # 自行 bind(env.model) = 第二份真相，fresh Run 的结构产物全落进被
+    # 换掉的旧模型——2026-12-01 bench7 实测丢产物根因）。缺 genie =
+    # 内部契约已破，大声炸。
+    g = ns["genie"]
+    values = _resolve_inputs(env, name,
+                             {p: inputs[p] for p in parsed["params"]})
     prev = getattr(env, CTX_ATTR, None)
     setattr(env, CTX_ATTR, name)
     try:
@@ -256,15 +301,17 @@ def _build(env, name, entry) -> "list[str]":
         if entry.get("enabled") is False:
             # 整组 disable（Q12）：产物照常生成，但全部置 enabled=False →
             # 3D 不渲染、载荷边界 drop_disabled 整剔（对象仍在文档里，可逆）
-            for coll in (env.model._geometry, env.model._materials):
+            m = _live_model(env)
+            for coll in (m._geometry, m._materials):
                 for it in coll:
                     if getattr(it, "owner", None) == name:
                         it.enabled = False
     finally:
         setattr(env, CTX_ATTR, prev)
+    m = _live_model(env)
     products = [f"{label}.{it.name}"
-                for label, coll in (("geometry", env.model._geometry),
-                                    ("material", env.model._materials))
+                for label, coll in (("geometry", m._geometry),
+                                    ("material", m._materials))
                 for it in coll
                 if getattr(it, "owner", None) == name]
     status = getattr(env, "structure_status", None)
@@ -273,6 +320,21 @@ def _build(env, name, entry) -> "list[str]":
     status[name] = {"ok": True, "error": None, "products": products}
     _log(env, name, f"build ok · {len(products)} product(s)")
     return products
+
+
+def rebuild_all(env) -> "dict[str, list[str] | None]":
+    """参数写的伴生重建（2026-12-01 站长拍）：重跑**所有**结构。不做
+    「哪个结构用了哪个参数」的依赖追踪——结构是纯函数、重建毫秒级，
+    追踪表是会漂移的第二本账；全量重建永远正确。失败**不抛**：参数写
+    本身合法（因），结构错误是果——记 status（GUI 结构卡红字可见），
+    不把合法的参数写判死。返回 {结构名: 产物清单 | None(失败)}。"""
+    out: "dict[str, list[str] | None]" = {}
+    for name in list(getattr(env, "structures", None) or {}):
+        try:
+            out[name] = build(env, name)
+        except Exception:                   # noqa: BLE001 — status 已记
+            out[name] = None
+    return out
 
 
 def delete_verb(env, name) -> None:

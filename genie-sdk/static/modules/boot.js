@@ -1,11 +1,12 @@
 import { runScript } from "./script.js";
-import { login, logout, status } from "./app.js";
+import { login, logout, status, getScript, saveScript } from "./app.js";
 import { SessionSync } from "./term.js";
 import { onBatch, pollOnce } from "../core/ring.js";
+import { exec, post } from "../core/bus.js";
 import { jobProgress, refreshResultChip, resultStatus,
          setLastJobId } from "./result.js";
 
-import { $ } from "./util.js";
+import { $, py } from "./util.js";
 import { genieForgetUser } from "./api.js";
 import { Dock } from "./dock.js";
 import { FormPanel } from "../views/form.js";
@@ -22,6 +23,100 @@ import { renderTree } from "./tree.js";
  * G5 拆分（2026-10-14）：自 app.js 机械切出，零行为变化；
  * 经典 script 按序加载，跨模块引用为运行期全局查找。 */
 
+
+
+/* ══ FILE（M6/L-41）：文档腿 = pick(拿路径) → exec(公开动词) ════
+ * 零本地状态：当前文档路径与脏标唯一来源 = cfg 快照的 doc 键
+ * （worker gui_snapshot 随每次 exec / 启动恢复下发）。
+ * 成功不 toast——快照本身就是反馈（路径变、• 消失）；失败 = 终端红行
+ * （stderr 恒进环）。New 语义（c785897）：脏则先自动保存再新建，
+ * 一条 exec 里 save 失败 REPL 即停、_new 不会执行；无落点先选位置
+ * （甲拍板：不静默落 <工作目录>/genie.gensim——撞旧档风险）。
+ * 工作目录唯一住所 = host（/pick 起步目录、script.py、扫参账全在它
+ * 那边）；GUI 不持目录值，Set directory 只是替 host 改它。 */
+const _doc = () => (cfg && cfg.doc) || {};
+const _pick = async (mode, initial) => {
+  try {
+    const j = await post("/pick", { mode, initial });
+    return (j && j.path) || null;
+  } catch (e) {
+    toast("文件对话框不可用：" + (e && e.message || e), "err");
+    return null;
+  }
+};
+
+export async function fileNew() {
+  const d = _doc();
+  if (d.dirty && !d.path) {
+    const p = await _pick("save");
+    if (!p) return null;
+    return exec("genie.save(" + py(p) + ")\ngenie._new()",
+      { echo: true }).catch(() => {});
+  }
+  const code = (d.dirty ? "genie.save()\n" : "") + "genie._new()";
+  return exec(code, { echo: true }).catch(() => {});
+}
+
+export async function fileOpen() {
+  const p = await _pick("open");
+  if (!p) return null;
+  /* 换档前先存（好习惯，与 New 同规）：一条 exec 里 save 失败 REPL
+   * 即停、open 不执行——未保存改动绝不静默丢（无脏标显示后的兜底）。
+   * Untitled 有改动 → 先选位置存（取消 = 放弃换档，不丢）。 */
+  const d = _doc();
+  if (d.dirty && !d.path) {
+    const sp = await _pick("save");
+    if (!sp) return null;
+    return exec("genie.save(" + py(sp) + ")\ngenie.open(" + py(p) + ")",
+      { echo: true }).catch(() => {});
+  }
+  const code = (d.dirty ? "genie.save()\n" : "")
+    + "genie.open(" + py(p) + ")";
+  return exec(code, { echo: true }).catch(() => {});
+}
+
+export function fileSave() {
+  /* 无落点（Untitled / worker 旧档守卫）→ Save As 选位置（甲拍板） */
+  if (!_doc().path) return fileSaveAs();
+  return exec("genie.save()", { echo: true }).catch(() => {});
+}
+
+export async function fileSaveAs() {
+  const p = await _pick("save", _doc().path);
+  if (!p) return null;
+  return exec("genie.save(" + py(p) + ")", { echo: true }).catch(() => {});
+}
+
+/* Set directory：替 host 改工作目录（对话框起步目录 / script.py 的家 /
+ * 扫参账表全部跟随——"工作目录 = 当前项目"）。脚本文档随切换重载
+ * （各项目各的 script.py）；模型/档不受影响（档在哪跟档走）。 */
+export async function setDirectory() {
+  const p = await _pick("folder");
+  if (!p) return null;
+  try {
+    await post("/setdir", { path: p });
+    const s = await getScript().catch(() => null);
+    const ed = $("code-editor");
+    if (ed && s && typeof s.text === "string") {
+      ed.value = s.text;                    /* 不发 input：避免打字存档回写 */
+      if (typeof window.hlRefresh === "function") window.hlRefresh();
+    }
+    toast("工作目录已切换：" + p, "ok");
+  } catch (e) {
+    toast("切换工作目录失败：" + (e && e.message || e), "err");
+  }
+  return null;
+}
+
+$("file-new-btn")?.addEventListener("click", () => fileNew());
+$("file-open-btn")?.addEventListener("click", () => fileOpen());
+$("file-save-btn")?.addEventListener("click", () => fileSave());
+$("file-saveas-btn")?.addEventListener("click", () => fileSaveAs());
+$("file-setdir-btn")?.addEventListener("click", () => setDirectory());
+
+/* 文档路径/脏标不设显示（2026-12-01 站长拍）：run/build 提交即自动落盘
+ * （staging = 一次 save），脏窗口只剩"改了还没跑"；快照的 doc 键仅供
+ * 动作逻辑用（New 的先存判断 / Save 的落点），不再投影到任何 UI。 */
 
 
 /* ══ 接线（显示链路 + 表单编辑通道；工具条等器官仍不接线） ══════ */
@@ -199,8 +294,7 @@ document.querySelectorAll("[data-preview]").forEach((b) => {
   if (pv) b.insertBefore(pv, b.firstChild);
 });
 
-/* 文件 I/O 直上工具栏的转发块已删（L-35）：$("import-cfg") 在
- * index.html 里本就不存在——原块点击即抛。文件腿随 M6 重接。 */
+/* （L-35 拔线的 import-cfg 转发块不复存在；文件腿见顶部 FILE 段。） */
 
 /* 行号 gutter + 语法高亮镜像（唯一实现住 views/codeedit.js；结构卡的
  * 函数体编辑器用同一套）。2026-10-21：同一钩子兼管两件事——行号与高亮
@@ -208,43 +302,56 @@ document.querySelectorAll("[data-preview]").forEach((b) => {
 attachCodeEditor($("code-editor"), { interceptValueSetter: true });
 
 /* 脚本面板：唯一活编辑面（terminal 战役：运行 = 整体 exec，运行即生效）。
- * 快捷键（2026-10-14 精简）：Ctrl/Cmd+Enter = 运行；Ctrl+S 仅拦截浏览器
- * 默认保存（脚本由 worker 在每次执行时自动存档——无 GUI 保存概念）。 */
+ * 快捷键：Ctrl/Cmd+Enter = 运行；Ctrl+S 在编辑器里由 app.js 拦下存
+ * 脚本（stopPropagation，不再冒泡给全局的文档 Save 腿）。 */
 $("code-editor").addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === "Enter") { e.preventDefault(); runScript(); }
-  if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S")) { e.preventDefault(); }
 });
-$("download-py").addEventListener("click", () => {
-  const blob = new Blob([$("code-editor").value], { type: "text/x-python" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "genie_sim.py";
-  a.click();
-  URL.revokeObjectURL(a.href);
-});
-/* ── FILE：空壳（2026-11-24 站长拍清空；文件腿随 M6/L-41 重接）──────── */
-
-/* load-py 本机文件上岗（G17 走查补漏 2026-10-16）：f4d1e23 只上了钮
- * 没接线——出生即死钮。语义同工作区点行载入：File API 读用户笔记本
- * （零上传），ed.value + input 事件（未存态，Run 前必存进工作区）。 */
-export function loadPyText(text, name) {
-  const ed = $("code-editor");
-  ed.value = text;
-  ed.dispatchEvent(new Event("input", { bubbles: true }));
-  toast("Loaded " + (name || "local file") + "（未存态——Run 前必存）", "info");
+/* ── 脚本文件动作（2026-12-01 站长拍）：Open… / Save / Save As… ──────
+ * 与 File 页同一套通路：/pick（*.py 原生对话框）+ /script/target 换
+ * 编辑目标。导出（Blob 下载）与 <input type=file> 装载已删——下载就是
+ * 存储、打开本地就是打开。编辑器内容不等服务端回填：显式动作直接写
+ * ed.value（不发 input——打字即存会把旧文本写回去）。 */
+const _pickPy = async (mode) => {
+  try {
+    const j = await post("/pick", { mode, pattern: "*.py",
+                                    label: "Python script" });
+    return (j && j.path) || null;
+  } catch (e) {
+    toast("文件对话框不可用：" + (e && e.message || e), "err");
+    return null;
+  }
+};
+export async function scriptOpen() {
+  const p = await _pickPy("open");
+  if (!p) return null;
+  try {
+    await post("/script/target", { path: p });   /* 换目标 + 读入该文件 */
+    const s = await getScript();
+    const ed = $("code-editor");
+    if (ed && s && typeof s.text === "string") ed.value = s.text;
+  } catch (e) {
+    toast("打开失败：" + (e && e.message || e), "err");
+  }
+  return null;
 }
-export function loadPyLocal() {
-  const inp = document.createElement("input");
-  inp.type = "file";
-  inp.accept = ".py,text/x-python";
-  inp.addEventListener("change", async () => {
-    const f = inp.files && inp.files[0];
-    if (!f) return;
-    loadPyText(await f.text(), f.name);
-  });
-  inp.click();
+export function scriptSave() {
+  return saveScript($("code-editor").value).catch(() => {});
 }
-$("load-py").addEventListener("click", loadPyLocal);
+export async function scriptSaveAs() {
+  const p = await _pickPy("save");
+  if (!p) return null;
+  try {
+    await post("/script/target", { path: p });   /* 目标跟随（覆盖确认在对话框） */
+    await saveScript($("code-editor").value);    /* 当前文本写进新目标 */
+  } catch (e) {
+    toast("另存失败：" + (e && e.message || e), "err");
+  }
+  return null;
+}
+$("script-open-btn")?.addEventListener("click", () => scriptOpen());
+$("script-save-btn")?.addEventListener("click", () => scriptSave());
+$("script-saveas-btn")?.addEventListener("click", () => scriptSaveAs());
 /* 账号对话框（M1）：Sign in（未登录）/ Account（已登录）/ 子视图
  * （Create account、Reset password、Change password）。
  * 视觉：统一 gc-* 类（一次注入 style，替代散落 inline style）；
@@ -616,14 +723,24 @@ onBatch((snap, epochChanged) => {
   if (snap.job_progress) feedJobProgress(snap.job_progress);
 });
 
-/* 窗口内刷新（2026-11-22）：Ctrl+R / F5 重载。
- * Ctrl+N/O/S 文件快捷键已删（L-35，文件腿随 M6 重接）。 */
+/* 窗口内刷新（2026-11-22）：Ctrl+R / F5 重载；Ctrl+N/O/S/Shift+S =
+ * 文件腿（M6/L-41 重接；Ctrl+S 同时接住编辑器冒泡——脚本本身仍由
+ * worker 每次执行自动存档，S 不再是"拦掉就完事"的哑键）。 */
 document.addEventListener("keydown", (e) => {
   const ctrl = e.ctrlKey || e.metaKey;
   const k = e.key.toLowerCase();
   if ((ctrl && !e.shiftKey && !e.altKey && k === "r") || e.key === "F5") {
     e.preventDefault();
     location.reload();
+  } else if (ctrl && !e.altKey && k === "n") {
+    e.preventDefault();
+    fileNew();
+  } else if (ctrl && !e.shiftKey && !e.altKey && k === "o") {
+    e.preventDefault();
+    fileOpen();
+  } else if (ctrl && !e.altKey && k === "s") {
+    e.preventDefault();
+    e.shiftKey ? fileSaveAs() : fileSave();
   }
 });
 

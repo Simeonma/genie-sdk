@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh">
 <head>
   <meta charset="utf-8">
@@ -80,9 +80,29 @@
   <!-- 仿真要素横条（2026-08-31bk：站长裁决——域/网格/材料/几何是仿真
        重要信息, 置于顶部横条而非左栏上方） -->
   <div id="workspace-bar">
-      <!-- ══ FILE：空壳（L-35 清空；文件功能随 M6/L-41 重接）══ -->
+      <!-- ══ FILE：文档 I/O（M6/L-41 重接）══ -->
       <div class="obj-toolbar tb-page" id="page-file" role="tabpanel"
            aria-labelledby="tab-file" hidden>
+        <div class="tb-box" id="tb-file-box">
+          <span class="tb-box-title">Project</span>
+          <div class="tb-box-btns">
+            <button id="file-new-btn" class="tb-btn" type="button" data-preview="file_new"
+              title="新建空白项目；有未保存改动先自动保存 (Ctrl+N)">
+              <span>New</span></button>
+            <button id="file-open-btn" class="tb-btn" type="button" data-preview="file_open"
+              title="打开仿真文件 (.gensim) — 系统文件对话框 (Ctrl+O)">
+              <span>Open…</span></button>
+            <button id="file-save-btn" class="tb-btn" type="button" data-preview="file_save"
+              title="保存到当前文档；无当前档时落工作区 genie.gensim (Ctrl+S)">
+              <span>Save</span></button>
+            <button id="file-saveas-btn" class="tb-btn" type="button" data-preview="file_save_as"
+              title="另存为 .gensim (Ctrl+Shift+S)">
+              <span>Save As…</span></button>
+            <button id="file-setdir-btn" class="tb-btn" type="button" data-preview="file_workspace"
+              title="切换工作目录（原生选文件夹对话框）——脚本与扫参账的落点跟随">
+              <span>Set directory</span></button>
+          </div>
+        </div>
       </div>
 
       <!-- ══ VIEW：脸的摆法 + 3D 显示开关（原 Layout 组 + 场景工具钮镜像）══ -->
@@ -229,13 +249,16 @@
       <button id="run-py" class="mini icon-btn primary" type="button" data-icon="run"
         title="Run — executes in the Terminal session (f.run submits)"
         aria-label="Run script"></button>
-      <!-- load-py / download-py 归脚本面板头（2026-10 站长裁决：语义
-           针对 script，不随文件 I/O 上收）；import-cfg/export-cfg/
-           导出会话记录功能已删（2026-10 站长裁决：不重要） -->
-      <button id="load-py" class="mini icon-btn" type="button" data-icon="upload"
-        title="Open a .py from your computer" aria-label="Open script file"></button>
-      <button id="download-py" class="mini icon-btn" type="button" data-icon="download"
-        title="Download .py" aria-label="Download script"></button>
+      <!-- 脚本文件动作（2026-12-01 站长拍）：Open… / Save / Save As… ——
+           与 File 页同一套原生对话框（/pick，*.py）与 file_* 图标；编辑
+           目标切换走 /script/target。导出（Blob 下载）已删：下载=存储、
+           打开本地=打开，归位成真存真开。 -->
+      <button id="script-open-btn" class="mini icon-btn" type="button" data-preview="file_open"
+        title="Open a .py file (switches the edit target)" aria-label="Open script file"></button>
+      <button id="script-save-btn" class="mini icon-btn" type="button" data-preview="file_save"
+        title="Save the script now (also autosaves as you type; Ctrl+S)" aria-label="Save script"></button>
+      <button id="script-saveas-btn" class="mini icon-btn" type="button" data-preview="file_save_as"
+        title="Save the script to a new .py file (edit target follows)" aria-label="Save script as"></button>
       <button id="term-stop" class="mini" type="button" data-icon="stop"
         title="停止当前执行" aria-label="停止当前执行" hidden></button>
       <!-- R31：清理重启（进程级兜底）——停止投不进（死循环/无控制台）
