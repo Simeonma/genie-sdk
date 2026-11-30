@@ -56,20 +56,19 @@ GLOBAL_MONITOR_DEFAULTS = {
     "freq": C0 / 1.55e-6,
     "bandwidth": 20.0e12,
     "n": 200,
-    "monitors": [],
     "spectrum_from_source": True,
 }
 
-#: Global source defaults (document-level singleton + the source ids that
-#: inherit it). The document stores only explicit fields; the resolver
-#: fills the rest and expands ``use_global`` into each source's payload.
+#: Global source values (document-level singleton). Which sources follow it
+#: is NOT stored here (2026-11-30 站长拍): the ownership flag lives on each
+#: source (``use_global``); the resolver expands it into payloads.
+#: Only the genuinely shared trio lives here — ``phase`` / ``amplitude`` are
+#: per-source properties (a circular pair differs in phase, a pumped pair in
+#: amplitude), so they stay on the source (2026-11-30 站长第二拍).
 GLOBAL_SOURCE_DEFAULTS = {
     "freq": C0 / 1.55e-6,
     "bandwidth": 20.0e12,
     "delay": 0.0,
-    "phase": 0.0,
-    "amplitude": 1.0,
-    "sources": [],
 }
 
 
@@ -137,6 +136,12 @@ def _mesh(m: dict) -> None:
 
 
 def _source(s: dict) -> None:
+    # 跟随全局 = 源自己的 use_global 槽（2026-11-30 站长拍）：None = 自动
+    # ——作者没写任何**共享**时域字段就跟随（判定必须在下面补默认之前，
+    # 否则每个源都被"补"成了独立）。phase/amplitude 不属共享组（第二拍）。
+    if s.get("use_global") is None:
+        s["use_global"] = not any(
+            k in s for k in ("freq", "bandwidth", "delay"))
     _set(s, "freq", DEFAULT_SOURCE_FREQ)
     _set(s, "bandwidth", DEFAULT_SOURCE_BW)
     _set(s, "delay", 0.0)
@@ -182,6 +187,10 @@ def _monitor(m: dict) -> None:
         _set(m, "size", [0.0, 0.0, 0.0])
         _set(m, "field", "all")
     elif t == "freq":
+        # 跟随全局 = monitor 自己的 use_global 槽：None = 自动——作者没写
+        # freq/apodize 就跟随（判定在补默认之前）
+        if m.get("use_global") is None:
+            m["use_global"] = not any(k in m for k in ("freq", "apodize"))
         _set(m, "size", [0.0, 0.0, 0.0])
         _set(m, "field", "all")
         freq = m.get("freq")
@@ -255,20 +264,20 @@ def _mode(conf: dict) -> None:
 
 def _apply_global(conf: dict, global_source: dict | None,
                   *, strip: bool) -> None:
-    """Expand the document-level global source into the referencing sources.
+    """Expand the document-level global source into the sources that follow it.
 
-    Membership is by source id (stable across renames); the document keeps
-    each source's own fields untouched, so turning ``use_global`` off
-    restores the authored values. The payload strips the authoring-only
-    keys; the view keeps them.
-    """
+    Ownership is the source's own authoring slot (2026-11-30 站长拍：跟随
+    归子对象，不是文档级名单): ``use_global`` None = auto — a source that
+    authored none of its own temporal fields follows, authoring any of them
+    opts out; explicit True/False overrides. The payload strips the flag;
+    the view keeps the effective boolean (GUI switch)."""
     if not isinstance(global_source, dict):
         global_source = {}
-    ids = set(global_source.get("sources") or [])
+    own = ("freq", "bandwidth", "delay")   # phase/amplitude 归源自己
     for s in conf.get("source") or []:
-        use = s.get("id") in ids
+        use = bool(s.get("use_global"))   # _source() 已定（自动或显式）
         if use:
-            for k in ("freq", "bandwidth", "delay", "phase", "amplitude"):
+            for k in own:
                 s[k] = global_source.get(k, GLOBAL_SOURCE_DEFAULTS[k])
         if strip:
             s.pop("use_global", None)
@@ -278,11 +287,12 @@ def _apply_global(conf: dict, global_source: dict | None,
 
 def _apply_global_monitor(conf: dict, global_monitor: dict | None,
                           global_source: dict | None, strip: bool) -> None:
-    """Expand the global-monitor membership into each freq monitor (B 案):
-    freq dict (center/bw/n) + apodize follow ``global_monitor`` — the
+    """Expand the global-monitor setting into the freq monitors that follow it
+    (B 案): freq dict (center/bw/n) + apodize follow ``global_monitor`` — the
     measurement spectrum is independent of the excitation (global_source).
-    Explicit writes mean leaving the list (same semantics as sources).
 
+    Ownership is the monitor's own ``use_global`` slot (2026-11-30 站长拍):
+    None = auto (authored its own freq/apodize → independent)；
     ``spectrum_from_source``（2026-11-28 站长拍 A，同日终拍：**默认 on**）：
     显式联动——成员的频段 center/bw 借 ``global_source``（真相仍只有
     一份，住源侧；缺值落 GLOBAL_SOURCE_DEFAULTS）；n/apodize 仍是测量
@@ -293,9 +303,10 @@ def _apply_global_monitor(conf: dict, global_monitor: dict | None,
         global_source = {}
     v = global_monitor.get("spectrum_from_source")
     follow = True if v is None else bool(v)
-    ids = set(global_monitor.get("monitors") or [])
     for m in conf.get("monitor") or []:
-        use = m.get("id") in ids and m.get("type") == "freq"
+        if m.get("type") != "freq":
+            continue
+        use = bool(m.get("use_global"))   # _monitor() 已定（自动或显式）
         if use:
             freq = m.get("freq")
             freq = dict(freq) if isinstance(freq, dict) else {}
@@ -333,6 +344,50 @@ def effective_config(conf: dict, kind: str,
         _apply_global(out, global_source, strip=strip_authoring)
         _apply_global_monitor(out, global_monitor, global_source,
                               strip=strip_authoring)
+    return out
+
+
+#: The item lists that carry ``enabled`` (solver excluded: disabling the
+#: solver would leave nothing to run).
+_ITEM_LISTS = ("materials", "geometry", "source", "monitor", "mesh")
+
+
+def drop_disabled(payload: dict) -> dict:
+    """The **payload boundary** for ``enabled`` (2026-11-30 站长拍).
+
+    A disabled object is left out of the submitted payload and out of the
+    3D view; it stays in the document, so the switch is reversible. One
+    rule, two consequences:
+
+    - drop ``enabled is False`` entries from every item list (model and
+      config sides alike) and strip the authoring flag from the survivors —
+      the kernel never sees this concept;
+    - everything downstream (validation, resource estimate) sees the pruned
+      payload, so a disabled object cannot fail or cost anything.
+
+    A material disabled while an enabled geometry still uses it surfaces as
+    the **existing** dangling-reference error at the single validation
+    surface (``validate_for_ui``) — no second check here (校验只留一份).
+    """
+    out = copy.deepcopy(payload or {})
+    for section in ("model", "config"):
+        conf = out.get(section)
+        if not isinstance(conf, dict):
+            continue
+        for key in _ITEM_LISTS:
+            items = conf.get(key)
+            if not isinstance(items, list):
+                continue
+            kept = []
+            for it in items:
+                if not isinstance(it, dict):
+                    kept.append(it)
+                    continue
+                if it.get("enabled") is False:
+                    continue
+                it.pop("enabled", None)
+                kept.append(it)
+            conf[key] = kept
     return out
 
 

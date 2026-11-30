@@ -334,14 +334,44 @@ genie.set("global_source", freq=300e12, bandwidth=60e12)
 genie.set("global_monitor", freq=300e12, bandwidth=120e12, n=201)
 ```
 
-New sources join the global-source list automatically; writing any of a
-source's own temporal fields (`freq`/`freq_center`, `bandwidth`/
-`freq_bw`, `delay`, `phase`, `amplitude`) opts it out. Likewise new
-freq monitors join the global-monitor list; writing their own
-`freq_center/freq_bw/freq_n` or `apodize` opts them out. Membership can
-be set explicitly with `sources=[ids]` / `monitors=[ids]` (ids from
-`genie.get("fdtd.src", "id")`). `global_monitor` also takes
-`spectrum_from_source=True` and `apodize={…}` (`None` = rectangular).
+`global_source` carries the genuinely shared trio — `freq`, `bandwidth`,
+`delay`. `phase` and `amplitude` stay on each source (they are what
+distinguishes one source from another, e.g. the two halves of a circular
+pair).
+
+Whether a given source or monitor follows the global settings is **its own
+field** (`use_global`), not a list on the global settings:
+
+```python
+genie.set("fdtd.src2", use_global=False)   # this source carries its own band
+```
+
+- unset (`null`) = automatic: a source follows unless it authored its own
+  `freq`/`freq_center`, `bandwidth`/`freq_bw` or `delay`; a freq monitor
+  follows unless it authored its own `freq_center/freq_bw/freq_n` or
+  `apodize`;
+- explicit `True` / `False` overrides the automatic rule.
+
+`global_monitor` also takes `spectrum_from_source=True` (followers borrow
+the source band; the band then has one owner) and `apodize={…}` (`None` =
+rectangular).
+
+### 4.5b Enabling and disabling objects
+
+Every geometry, material, source, monitor and mesh takes an `enabled`
+field — the on/off switch, not a delete:
+
+```python
+genie.set("geometry.slab", enabled=False)   # not submitted, not drawn
+genie.set("geometry.slab", enabled=True)    # back
+```
+
+A disabled object stays in the document (the switch is reversible) but
+is **left out of the submitted payload and out of the 3D view**: no
+validation, no resource estimate, no field. Disabling a material that an
+enabled geometry still uses therefore surfaces as the ordinary
+dangling-material error — enable the material or disable that geometry
+too; nothing cascades silently.
 
 ### 4.6 Grids
 
@@ -355,10 +385,15 @@ genie.set("fdtd.m1", center=(0.0, 0.0, 0.0), size=(1e-6, 1e-6, 1e-6),
           factor_x=2, factor_y=2, factor_z=2)    # or absolute dx/dy/dz
 ```
 
-`genie.auto_grid(n=None, growth=1.2, solver=None)` is a one-shot
-helper: it projects geometry + material dispersion onto each axis and
-writes spacing tables — a product you can edit or delete, no hidden
-recompute at submit. `n` = points per wavelength (default 14).
+`genie.auto_grid(solver=None)` is a one-shot helper: it submits a
+plan-mode build preview, the kernel planner projects geometry + material
+dispersion onto each axis, and the returned spacing tables are written
+back to the domain — a product you can edit or delete, no hidden
+recompute at submit. Criteria are kernel constants (14 points per
+wavelength, growth 1.2); tune them by hand-filling the tables. The same
+report carries the real per-axis coordinates (the GUI's section grid
+draws them). Needs the gateway (offline users: hand-fill `dx` or the
+tables). fdtd only.
 
 ## 5. Reference
 
@@ -437,7 +472,7 @@ genie.Rational(num=(a0, a1, a2), den=(b0, b1), axis=None)   # with zeros
 | `get(addr[, field])` | the only read — config fields and result members |
 | `remove(addr)` | delete (idempotent) |
 | `fit_material(name)` | fit a library material now (also lazy on run) |
-| `auto_grid(n, growth, solver)` | one-shot spacing tables |
+| `auto_grid(solver)` | one-shot spacing tables (kernel planner) |
 | `run_fdtd(n_gpu)` / `build_fdtd(n_gpu)` / `run_mode(name, n_gpu)` | run (build = dry build) |
 | `run_sweep(name)` | run a defined sweep → handle |
 | `run_analysis(name, call)` | run recipe(s) |

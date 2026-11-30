@@ -576,6 +576,8 @@ class _NamedMesh(_Identified):
     其他集合共池——SDK 记账专用，内核不消费（not in translate）。"""
 
     name: str = Field(min_length=1)
+    # 作者格式（2026-11-30）：False = 提交时不出现；内核无此概念。
+    enabled: Optional[bool] = None
 
 
 class MeshSpec(_BoxVocab, _NamedMesh):
@@ -773,6 +775,9 @@ class ConstMatSpec(_Identified, _StrictModel):
     mu_yy: Optional[float] = None
     mu_zz: Optional[float] = None
     color: Optional[str] = None
+    # 作者格式（2026-11-30）：False = 提交时不出现；禁用 ≠ 删除。
+    # 仍被启用的几何引用时拒绝（载荷边界守卫），不静默级联。
+    enabled: Optional[bool] = None
 
     _v = field_validator(
         "eps", "eps_xx", "eps_yy", "eps_zz",
@@ -804,6 +809,8 @@ class LorentzMatSpec(_Identified, _StrictModel):
     poles: list[PoleSpec] = Field(default_factory=list)
     mu_poles: list[PoleSpec] = Field(default_factory=list)
     color: Optional[str] = None
+    # 作者格式（2026-11-30）：False = 提交时不出现；禁用 ≠ 删除。
+    enabled: Optional[bool] = None
 
     _v = field_validator(
         "eps_inf", "eps_inf_xx", "eps_inf_yy", "eps_inf_zz",
@@ -929,6 +936,10 @@ class _NamedGeo(_Identified):
 
     name: str = Field(min_length=1)
     attribute: Optional[str] = None
+    # 作者格式（2026-11-30 站长拍）：False = 本次提交不出现（不渲染、不进
+    # 载荷）；None/True = 照常。禁用 ≠ 删除——对象留在文档里、可随时恢复。
+    # 载荷边界（core/model/defaults）整条剔除并剥掉本字段；内核无此概念。
+    enabled: Optional[bool] = None
 
 
 # ── 几何旋转（任务 4，2026-11-12 站长拍板：欧拉角）──────────────────
@@ -1113,6 +1124,12 @@ class _TemporalMixin(_Identified, _StrictModel):
     bandwidth: float = Field(gt=0)
     delay: float = 0.0
     phase: float = 0.0
+    # 作者格式（提交前 strip）：这条 source 是否跟随文档级 global_source。
+    # 跟随归子对象（2026-11-30 站长拍：不是文档级名单）——``None`` = 自动
+    # （自己没写任何时域字段就跟随，写了就独立），True/False 显式覆盖。
+    use_global: Optional[bool] = None
+    # 作者格式（2026-11-30）：False = 本次提交不出现（不渲染、不进载荷）。
+    enabled: Optional[bool] = None
     # The four item classes require names, unique within their class;
     # this is a generational break: configs without a name are rejected
     # across the board.
@@ -1332,6 +1349,8 @@ class _MonitorMixin(_Identified, _StrictModel):
     # would make key parsing ambiguous (the field of "a.b" would be
     # swallowed by monitor "a"'s prefix).
     name: str = Field(min_length=1)
+    # 作者格式（2026-11-30）：False = 本次提交不出现（不渲染、不进载荷）。
+    enabled: Optional[bool] = None
 
     @field_validator("name", mode="after")
     @classmethod
@@ -1427,6 +1446,10 @@ class FreqMonSpec(_MonitorMixin):
     type: Literal["freq"] = "freq"
     freq: dict[str, float]  # {"center": Hz, "bw": Hz, "n": point count}
     apodize: Optional[ApodizeSpec] = None
+    # 作者格式（提交前 strip）：这条 freq monitor 是否跟随 global_monitor
+    # （2026-11-30 站长拍：跟随归子对象）。None = 自动（自己没写 freq /
+    # apodize 就跟随），True/False 显式覆盖。time/index 型持不到频谱，无此槽。
+    use_global: Optional[bool] = None
     # Same as TimeMonSpec: defaults to 'all'; str | subset list (L-66).
     field: Union[str, list[str]] = "all"
     #: optional mode-expansion profile (a14); requires the full field
@@ -1538,6 +1561,13 @@ class RunSpec(_StrictModel):
     #: neff 报告），不跑时间步。fdtd 专属（mode 无"贵的后半段"可省）；
     #: solver=mode 带它 = 422（守卫在 SimConfig）。
     build: bool = False
+    #: Q55：内核规划模式——fdtd 专属。true 时内核 serve 面规划器
+    #: （几何折影 + λ/(ppw·n)）**重新生成**三轴段表（载荷里已有的
+    #: dx/段表被覆盖），build 预演报告的 digest 增回两键：
+    #: grid.tables（wire 形段表，SI）与 grid.axes（三轴格心，物理域
+    #: 去 PML，SI）——坐标唯一真源 = 该报告，永不落文档/h5 attrs。
+    #: solver=mode 带它 = 422（守卫在 SimConfig，与 build 同点）。
+    plan: bool = False
 
 
 # ── 求解器选择面 ───────────────────────────────────────────────────
@@ -2132,4 +2162,10 @@ class SimConfig(_StrictModel):
             raise ValueError(
                 "run.build is an fdtd-only preview mode — mode's eigen "
                 "solve IS the whole job; submit it as a normal mode job")
+        # ── Q55：规划同是 fdtd 专属（mode 侧副本挂账 L-62），同一守卫
+        #    点、同一措辞面。
+        if self.run.plan and solver == "mode":
+            raise ValueError(
+                "run.plan is an fdtd-only kernel planner mode — the mode "
+                "planner copy is not migrated yet (LEDGER L-62)")
         return self

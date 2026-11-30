@@ -102,8 +102,8 @@ export function initScene() {
     wireBtn.classList.toggle("active", on);
     wireBtn.setAttribute("aria-pressed", String(on));
     wireBtn.setAttribute("data-mode", mode);
-    wireBtn.title = "结构着色：" + WIRE_LABEL[mode] + "（点击切换）";
-    wireBtn.setAttribute("aria-label", "结构着色：" + WIRE_LABEL[mode]);
+    wireBtn.title = "Structure shading: " + WIRE_LABEL[mode] + " (click to cycle)";
+    wireBtn.setAttribute("aria-label", "Structure shading: " + WIRE_LABEL[mode]);
     /* G38：纯线框下没有面，剖面盖板无处可填 → 自动收掉剖面并禁用按钮 */
     const wireOnly = mode === "wire";
     if (secBtn && !secBtn.dataset.capOff) {
@@ -116,7 +116,7 @@ export function initScene() {
       }
       secBtn.disabled = !!blocked;
       secBtn.classList.toggle("is-disabled", !!blocked);
-      secBtn.title = blocked ? "剖面切片（纯线框模式下不可用）" : "剖面切片";
+      secBtn.title = blocked ? "Section cut (unavailable in wire mode)" : "Section cut";
       if (blocked) syncSecPanel();
     }
   };
@@ -165,6 +165,13 @@ export function updateScene() {
   if (!scene) return;
   try { scene.updateScene(displayCfg || cfg || { domain: {}, mesh: {} }); } catch { /* 渲染失败不拦主流程 */ }
   renderRibbonMeta();
+}
+
+/* Q55：内核网格坐标进 3D（切面网格/三面墙的唯一内容源）。快照缓存由
+ * scene3d 自持——本函数只在事件到达时转发，2D 降级无此能力（静默）。 */
+export function setGridAxes(g) {
+  if (!scene || !scene.setGridAxes) return;
+  try { scene.setGridAxes(g); } catch { /* 同 updateScene 的容错口径 */ }
 }
 
 /* Ribbon 右端遥测（2026-10-21）：把模型的"仪器读数"写到工具条右端——

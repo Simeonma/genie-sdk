@@ -26,7 +26,7 @@ export function renderTree() {
   const root = $("obj-tree");
   if (!root) return;
   root.setAttribute("role", "tree");
-  root.setAttribute("aria-label", "场景内容树");
+  root.setAttribute("aria-label", "Object tree");
 
   const TREE_VIRTUAL_THRESHOLD = 250;
   const TREE_ROW_H = 28;          /* 虚拟模式行高（CSS 同步钉死，见 style.css） */
@@ -65,7 +65,7 @@ export function renderTree() {
       ((cfg && cfg.materials) || []).forEach((item, i) => {
         const sp = leaf("materials", i, item.name || "?", 2);
         /* 写/删地址族名 = material（单数；materials 只是模型里的数组名） */
-        if (item.name) sp.del = "material." + item.name;
+        if (item.name) sp.addr = "material." + item.name;
       });
     }
     /* 共享结构（不属于任何求解器——Q15 分层）：几何单独一节 */
@@ -76,7 +76,7 @@ export function renderTree() {
         const fallback = GEO_TYPE_LABEL[item.type] || item.type;
         /* 删除走树 ✕（Q44 补二 C：不加独立按钮、remove 级联） */
         const sp = leaf("geometry", i, item.name || fallback, 2);
-        if (item.name) sp.del = "geometry." + item.name;
+        if (item.name) sp.addr = "geometry." + item.name;
       });
     }
   }
@@ -92,7 +92,7 @@ export function renderTree() {
          * solvers[].config 的 mode 槽）；mode 无 source/monitor（本征
          * 问题不吃激励），加密区子行待 L-13 mode 表单分段再长 */
         const sp = leaf("mode", null, sv.name, 1, "solver_" + (sv.kind || "mode"));
-        sp.del = sv.name;                 /* 删求解器 = 包络整体消失 */
+        sp.addr = sv.name;                 /* 删求解器 = 包络整体消失 */
         sp.delConfirm = `删除 ${sv.name} 求解器？`;
         continue;
       }
@@ -107,22 +107,22 @@ export function renderTree() {
         + (conf.monitor || []).length > 0;
       /* 删除求解器 = 级联（domain/source/monitor/mesh 一并消失）——
        * 大动作，确认后走 genie.remove(<solver>)（2026-11-28 站长拍）。 */
-      svSp.del = sv.name;
+      svSp.addr = sv.name;
       svSp.delConfirm = `删除 ${sv.name} 求解器（其 domain/source/monitor/mesh 一并删除）？`;
       if (!open(key)) continue;
       (conf.mesh || []).forEach((m, i) => {
         const sp = leaf("mesh", i, m.name || `refine ${i + 1}`, 2, "mesh");
-        if (m.name) sp.del = sv.name + "." + m.name;
+        if (m.name) sp.addr = sv.name + "." + m.name;
       });
       (conf.source || []).forEach((item, i) => {
         const fallback = KIND_TYPE_LABEL[item.type] || item.type;
         const sp = leaf("source", i, item.name || fallback, 2);
-        if (item.name) sp.del = sv.name + "." + item.name;
+        if (item.name) sp.addr = sv.name + "." + item.name;
       });
       (conf.monitor || []).forEach((item, i) => {
         const fallback = KIND_TYPE_LABEL[item.type] || item.type;
         const sp = leaf("monitor", i, item.name || fallback, 2);
-        if (item.name) sp.del = sv.name + "." + item.name;
+        if (item.name) sp.addr = sv.name + "." + item.name;
       });
     }
     if (!solvers.length) model.push({ t: "hint" });
@@ -138,12 +138,12 @@ export function renderTree() {
     if (open("analysis")) {
       ((cfg && cfg.analysis) || []).forEach((rec, i) => {
         const sp = leaf("analysis", i, rec.name || "?", 2);
-        if (rec.name) sp.del = "analysis." + rec.name;
+        if (rec.name) sp.addr = "analysis." + rec.name;
       });
     }
     leaf("sweep", null, "Sweep", 1, null, "sweep");
     const pso = leaf(null, null, "PSO", 1, null, "menu");
-    pso.placeholder = "PSO 优化器随 L-24 落地后接线";
+    pso.placeholder = "PSO optimiser lands with L-24";
   }
 
   /* ══ 物化器：一行一渲染器 ═══════════════════════════════════ */
@@ -175,7 +175,7 @@ export function renderTree() {
     return null;
   };
   const makeRenameable = (el, target, row) => {
-    el.title = "点一下选中，再点名字改名（或双击）";
+    el.title = "Click to select; click the name again (or double-click) to rename";
     const startEdit = (e) => {
       e.stopPropagation();
       e.preventDefault();
@@ -252,7 +252,7 @@ export function renderTree() {
         }
         row.appendChild(ar);
       } else if (!sp.iconKey) {
-        row.title = (openNow ? "收起" : "展开") + " " + sp.label;
+        row.title = (openNow ? "Collapse" : "Expand") + " " + sp.label;
       } else {
         /* 空 folder（无子行）：箭头不画，但槽要留——图标列与同级对齐 */
         const pad = document.createElement("span");
@@ -321,7 +321,7 @@ export function renderTree() {
       const dot = document.createElement("span");
       dot.className = "tree-swatch";
       dot.style.background = hex;
-      dot.title = "材料显示色 " + hex.toUpperCase();
+      dot.title = "Material display colour " + hex.toUpperCase();
       dot.setAttribute("aria-hidden", "true");
       row.appendChild(dot);
     }
@@ -338,20 +338,46 @@ export function renderTree() {
     } else if (sp.kind != null) {
       row.addEventListener("click", () => selectObj(sp.kind, sp.i));
     }
+    /* 启用/禁用（2026-11-30 站长拍）：开关放在**树行**上（不占卡片头）。
+     * enabled=false = 不渲染、不进载荷，对象仍在文档里——行置灰、圆点变
+     * 空心。写腿仍是公开字段 set(addr, enabled=…)，没有新动词。 */
+    const TOGGLE_KINDS = ["geometry", "materials", "source", "monitor", "mesh"];
+    if (!sp.folder && sp.addr && TOGGLE_KINDS.includes(sp.kind)) {
+      const list = (sp.kind === "source" || sp.kind === "monitor"
+                    || sp.kind === "mesh")
+        ? (fdtdConfig(cfg || {})[sp.kind] || []) : ((cfg || {})[sp.kind] || []);
+      const it = list[sp.i];
+      const off = !!(it && it.enabled === false);
+      if (off) row.classList.add("is-disabled");
+      const tg = document.createElement("button");
+      tg.className = "tree-toggle" + (off ? " is-off" : "");
+      tg.type = "button";
+      tg.textContent = off ? "○" : "●";
+      tg.title = off
+        ? "Enable " + sp.label
+        : "Disable " + sp.label + " (not rendered, not submitted)";
+      tg.setAttribute("aria-label", tg.title);
+      tg.addEventListener("click", (e) => {
+        e.stopPropagation();
+        exec("genie.set(" + JSON.stringify(sp.addr) + ", enabled="
+          + (off ? "True" : "False") + ")", { echo: false }).catch(() => {});
+      });
+      row.appendChild(tg);
+    }
     /* 删除 ✕（Q44 补二 C）：树上给叉、不加独立按钮；remove 是级联语义
      * （2026-11-28：几何 + 求解器 + source/monitor/mesh 全覆盖；求解器
-     * 删除级联整包络，走确认）。 */
-    if (sp.del) {
+     * 删除级联整包络，走确认）。地址 = sp.addr（同一份地址也给启用/禁用） */
+    if (sp.addr) {
       const del = document.createElement("button");
       del.className = "tree-del";
       del.type = "button";
       del.textContent = "✕";
-      del.title = "删除 " + sp.label;
-      del.setAttribute("aria-label", "删除 " + sp.label);
+      del.title = "Delete " + sp.label;
+      del.setAttribute("aria-label", "Delete " + sp.label);
       del.addEventListener("click", (e) => {
         e.stopPropagation();
         if (sp.delConfirm && !window.confirm(sp.delConfirm)) return;
-        exec("genie.remove(" + JSON.stringify(sp.del) + ")", { echo: true })
+        exec("genie.remove(" + JSON.stringify(sp.addr) + ")", { echo: true })
           .catch(() => {});
       });
       row.appendChild(del);

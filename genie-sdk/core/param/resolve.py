@@ -66,6 +66,36 @@ def _path_str(path) -> str:
     return out
 
 
+def _member_for(nonnone, value):
+    """Union member selection by value shape — the single rule the union
+    branch needs: which member's annotation governs this value? Then the
+    existing walk recursion (float slot / list / tuple / model) applies
+    unchanged, so a numeric slot evaluates and a string-enum list does
+    not. None = no member matches → the caller leaves the value as is.
+
+    - str value: an exact ``str`` member wins (literal vocabulary, e.g.
+      monitor ``field="all"``); else a numeric member (authoring
+      expression, e.g. ``freq="c0/516[nm]"``).
+    - list/tuple value: the sequence member whose element kind matches
+      the value's shape (scalar elements vs nested lists — soft_source
+      ``polarization`` is the nested case).
+    - anything else (dict / bool / Literal): untouched.
+    """
+    if isinstance(value, str):
+        if str in nonnone:
+            return str
+        return next((m for m in nonnone if m in (float, int)), None)
+    if isinstance(value, (list, tuple)):
+        nested = bool(value) and isinstance(value[0], (list, tuple))
+        for m in nonnone:
+            args = get_args(m)
+            if get_origin(m) in (list, tuple) and args and \
+                    (get_origin(args[0]) in (list, tuple)) == nested:
+                return m
+        return None
+    return None
+
+
 def _resolve_value(ann, value, path, env, expr_at):
     """Walk the raw dict tree alongside the SimConfig annotations;
     numeric-slot strings → expression evaluation.
@@ -89,13 +119,9 @@ def _resolve_value(ann, value, path, env, expr_at):
         nonnone = [m for m in members if m is not type(None)]
         if len(nonnone) == 1:     # unwrap Optional[X]
             return _resolve_value(nonnone[0], value, path, env, expr_at)
-        # sequence-shaped unions (numeric ∪ tuple/list): str → evaluate; sequences → element-wise
-        if isinstance(value, str) and any(m in (float, int) for m in nonnone):
-            return _eval_slot(value, path, env, expr_at)
-        if isinstance(value, (list, tuple)):
-            return [_resolve_seq_elem(v, path + [i], env, expr_at)
-                    for i, v in enumerate(value)]
-        return value
+        sub = _member_for(nonnone, value)
+        return (value if sub is None
+                else _resolve_value(sub, value, path, env, expr_at))
     if ann in (float, int):
         if isinstance(value, str):
             return _eval_slot(value, path, env, expr_at)
@@ -139,16 +165,6 @@ def _resolve_value(ann, value, path, env, expr_at):
                     for k, v in value.items()}
         return value
     return value                      # str/bool/Literal/unknown shapes: untouched
-
-
-def _resolve_seq_elem(v, path, env, expr_at):
-    """Sequence element: str → evaluate; nested lists element-wise."""
-    if isinstance(v, str):
-        return _eval_slot(v, path, env, expr_at)
-    if isinstance(v, list):
-        return [_resolve_seq_elem(x, path + [i], env, expr_at)
-                for i, x in enumerate(v)]
-    return v
 
 
 def _eval_slot(expr: str, path, env, expr_at) -> float:

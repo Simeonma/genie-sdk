@@ -153,7 +153,10 @@ function CS_PAIR_TABLE({ caption, path, center, size, setSlot, centerOnly }) {
 
 /* 整对物化的公共读法：槽位保真（表达式串原样保留，不做 typeof number
  * 强转——否则改一格会把别的格的表达式悄悄冲成 0）；center 未设槽补
- * fill（fdtd/source/monitor = 0，mode = null），size 未设槽写 None。 */
+ * fill（fdtd/source/monitor = 0，mode = null），size 未设槽写 None。
+ * 调用点：**每张卡在 render 时取一次**（本 render 的写腿镜像），此后槽位
+ * 编辑直接改镜像再整份写——原来每次编辑都从快照重建，两格连改时第二笔
+ * 会把第一笔冲掉（2026-11-30 站长实测）。重画后镜像随新快照重建。 */
 function csPair(center, size, fill = 0) {
   return {
     c: [0, 1, 2].map((k) =>
@@ -192,10 +195,10 @@ export function DOMAIN_SCHEMA(cfg, commit, gs, setGs, gmon, setGm) {
   const setFaceKind = (f, kind) => commitFace(f, { kind });
 
   /* 1. General settings —— 域放置（center/size 原生对表）+ 时间步进 */
+  const pair = csPair(d.center, d.size);   /* 本 render 的镜像（逐格累加） */
   const setSlot = (i, field, v) => {
-    const { c, z } = csPair(d.center, d.size);
-    (field === "center" ? c : z)[i] = v;
-    csWrite("fdtd", c, z);          /* 一条 exec 写对（同 source 先例） */
+    (field === "center" ? pair.c : pair.z)[i] = v;
+    csWrite("fdtd", pair.c, pair.z);  /* 一条 exec 写对（同 source 先例） */
   };
 
   const sections = [{
@@ -397,6 +400,8 @@ export function MODE_SCHEMA(cfg, commit, solverName) {
    * core/model 的 resolver 按 axis 产出（L-62，GUI 不写默认值）。 */
   const switchAxis = (v) => commit("axis", py(v));
 
+  /* 本 render 的写腿镜像（mode 的未设槽是槽级 null，fill = null） */
+  const pair = csPair(d.center, d.size, null);
   const sections = [{
     type: "section", key: "mode:general", title: "General settings", open: true,
     items: [
@@ -410,9 +415,8 @@ export function MODE_SCHEMA(cfg, commit, solverName) {
         centerOnly: [propI],       /* 传播轴 = position，只编 center */
         setSlot: (i, field, v) => {
           if (i === propI) { commit("position", py(v)); return; }
-          const { c, z } = csPair(d.center, d.size, null);  /* mode 槽级 null */
-          (field === "center" ? c : z)[i] = v;
-          csWrite(name, c, z);     /* 一条 exec 写对（同 domain 先例） */
+          pair[(field === "center" ? "c" : "z")][i] = v;
+          csWrite(name, pair.c, pair.z);  /* 一条 exec 写对（同 domain 先例） */
         } }),
       { type: "table", caption: "mode solver control",
         cols: [{ label: "Wavelength", unit: "µm" }, { label: "Modes" },
@@ -645,15 +649,15 @@ export function MESH_SCHEMA(cfg, commit, addr, m) {
         hint: "ratio to the base step; 1 = unchanged",
         onSet: (v) => commit(`factor_${a}`, py(v)),
         onClear: () => commit(`factor_${a}`, "None") });
+  const pair = csPair(m.center, m.size);   /* 本 render 的写腿镜像 */
   return { sections: [{
     type: "section", key: "mesh:general", title: "General settings", open: true,
     items: [
       CS_PAIR_TABLE({ caption: "Range", path: "mesh",
         center: m.center, size: m.size,
         setSlot: (i, field, v) => {
-          const { c, z } = csPair(m.center, m.size);
-          (field === "center" ? c : z)[i] = v;
-          csWrite(addr, c, z);   /* 一条 exec 写对（同 domain 先例） */
+          (field === "center" ? pair.c : pair.z)[i] = v;
+          csWrite(addr, pair.c, pair.z);  /* 一条 exec 写对（同 domain 先例） */
         } }),
       /* 方法与渐变率放在同一张表（2026-11-25 站长拍）：都是"怎么加密"的控制量 */
       { type: "table", caption: "Mesh control",
@@ -685,10 +689,17 @@ export function MESH_SCHEMA(cfg, commit, addr, m) {
  *   Temporal = delay / phase / amplitude 三列
  * 数据与写腿由调用方给；SIM_UNIT 是同一份视图状态：在哪张卡切频率/波长，
  * 所有卡一起跟。 */
-function spectrumTiming({ band, temporal, path, onBand, onTemporal }) {
+function spectrumTiming({ band, temporal, path, onBand, onTemporal,
+                          withSpectrum = true }) {
   const wl = SIM_UNIT === "wavelength";
   const unit = wl ? "len" : "freq";
   const pair = band ? (wl ? [C0 / band[1], C0 / band[0]] : band) : null;
+  const TF = {
+    delay: { label: "delay", unit: "fs", kind: "time",
+             hint: "extra offset after the auto-placed pulse peak; 0 = none" },
+    phase: { label: "phase", unit: "rad", kind: null },
+    amplitude: { label: "amplitude", unit: "", kind: null },
+  };
   const cell = (field, value, unitKind, hint) => {
     const c = { kind: "num", path: `${path}.${field}`, value };
     if (unitKind) c.unit = unitKind;
@@ -700,17 +711,27 @@ function spectrumTiming({ band, temporal, path, onBand, onTemporal }) {
     kind: "num", path: `${path}.band.${slot}`, unit,
     value: pair ? pair[slot] : undefined,
   });
-  const out = [{
-    type: "table", caption: "Spectrum",
-    cols: [{ label: "" },
-      { label: "min", unit: wl ? "µm" : "THz" },
-      { label: "max", unit: wl ? "µm" : "THz" }],
+  /* 时域行由调用方给的键决定；``delay`` 与频段同表（v.Fmax 右边一格）——
+   * 它是包络时刻，与激励表同读最顺（2026-11-30 站长拍）。delay 格
+   * group:false：不参与行级写腿（频段走 onRow），自己单格写。 */
+  const tkeys = temporal == null ? [] : Object.keys(temporal);
+  const delayKeys = tkeys.filter((k) => k === "delay");
+  const restKeys = tkeys.filter((k) => k !== "delay");
+  const specCols = [{ label: "" },
+    { label: "min", unit: wl ? "µm" : "THz" },
+    { label: "max", unit: wl ? "µm" : "THz" }]
+    .concat(delayKeys.map((k) => ({ label: TF[k].label, unit: TF[k].unit })));
+  const specCells = [
+    { kind: "select", value: wl ? "wavelength" : "frequency",
+      options: ["frequency", "wavelength"], rerender: true,
+      onPick: (v) => { SIM_UNIT = v; } },
+    bandCell(0), bandCell(1)]
+    .concat(delayKeys.map((k) => Object.assign(
+      cell(k, temporal[k], TF[k].kind, TF[k].hint), { group: false })));
+  const SPECTRUM_TABLE = {
+    type: "table", caption: "Spectrum", cols: specCols,
     rows: [{
-      cells: [
-        { kind: "select", value: wl ? "wavelength" : "frequency",
-          options: ["frequency", "wavelength"], rerender: true,
-          onPick: (v) => { SIM_UNIT = v; } },
-        bandCell(0), bandCell(1)],
+      cells: specCells,
       unit, badMsg: "band takes numbers only — expressions are not wired here",
       validate: (vals) => {
         if (vals.some((v) => !(v > 0)))
@@ -727,19 +748,15 @@ function spectrumTiming({ band, temporal, path, onBand, onTemporal }) {
         onBand([lo, hi]);
       },
     }],
-  }];
-  /* temporal == null = monitor 版（测量侧无时域参数），只出 Spectrum */
-  if (temporal != null) {
+  };
+  const out = withSpectrum ? [SPECTRUM_TABLE] : [];
+  /* 剩余时域键（phase/amplitude）单列一张 Temporal 表；没有就不出表 */
+  if (restKeys.length) {
     out.push({
       type: "table", caption: "Temporal",
-      cols: [{ label: "delay", unit: "fs" }, { label: "phase", unit: "rad" },
-             { label: "amplitude" }],
-      rows: [{ cells: [
-        cell("delay", temporal && temporal.delay, "time",
-          "extra offset after the auto-placed pulse peak; 0 = none"),
-        cell("phase", temporal && temporal.phase, null),
-        cell("amplitude", temporal && temporal.amplitude, null),
-      ] }],
+      cols: restKeys.map((k) => ({ label: TF[k].label, unit: TF[k].unit })),
+      rows: [{ cells: restKeys.map((k) =>
+        cell(k, temporal[k], TF[k].kind, TF[k].hint)) }],
     });
   }
   return out;
@@ -766,34 +783,31 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
   };
   const pol = (Array.isArray(s.polarization) && Array.isArray(s.polarization[0]))
     ? s.polarization : [];
-  /* Use global（2026-11-28 站长拍）：节首一个二元开关。勾上 = 这个 source
-   * 的 id 进文档级 `global_source.sources`（resolver 在 view/载荷里展开），
-   * 频谱/时域两张表不渲染。关掉 = 从集合移除；source 自己的字段原样保留，
-   * 所以来回切不丢值。 */
+  /* Use global（2026-11-28 站长拍；2026-11-30 改归子对象）：source 自己的
+   * `use_global` 槽——勾上/关掉各写一个显式布尔，resolver 在 view/载荷里
+   * 展开（None = 自动：没写自己的时域字段就跟随）。频谱/时域两张表在跟随
+   * 时不渲染；source 自己的字段原样保留，所以来回切不丢值。 */
   const bound = s.use_global === true;
   const num = (x) => typeof x === "number" && isFinite(x);
   const band = (num(s.freq) && num(s.bandwidth))
     ? [s.freq - s.bandwidth / 2, s.freq + s.bandwidth / 2] : null;
-  const toggleGlobal = (on) => {
-    if (s.id == null) return;
-    const known = new Set((fdtdConfig(cfg).source || []).map((x) => x.id));
-    const cur = new Set((((cfg || {}).global_source || {}).sources) || []);
-    if (on) cur.add(s.id); else cur.delete(s.id);
-    const ids = Array.from(cur).filter((x) => known.has(x))
-      .sort((a, b) => a - b);
-    exec("genie.set('global_source', sources=" + py(ids) + ")",
-      { echo: false }).catch(() => {});
-  };
   /* Waveform & spectrum 节：Use global 在节首；勾上时只留开关 + 提示。 */
   const wave = [{
     type: "row", label: "Use global", controls: [{
       kind: "select", path: "source.use_global",
       value: bound ? "on" : "off", options: ["off", "on"],
-      onSet: (v) => toggleGlobal(v === "on"),
+      onSet: (v) => commit("use_global", py(v === "on")),
     }] }];
   if (bound) {
     wave.push({ type: "note",
       text: "Spectrum and timing follow the Global source setting." });
+    /* phase/amplitude 归源自己（2026-11-30）：跟随全局时这两格仍要给，
+     * 只藏共享的 spectrum + delay。园偏振对正是靠相位差区分的。 */
+    wave.push(...spectrumTiming({
+      withSpectrum: false, path: "source",
+      temporal: { phase: s.phase, amplitude: s.amplitude },
+      onTemporal: (field, v) => commit(field, py(v)),
+    }));
   } else {
     wave.push(...spectrumTiming({
       band, path: "source",
@@ -861,15 +875,16 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
     const center = Array.isArray(s.center) ? s.center : null;
     const size = Array.isArray(s.size) ? s.size : null;
     const hasSize = size && size.some((x) => x != null);
+    /* 本 render 的放置镜像（center/size 逐格累加，两格连改不互相回滚） */
+    const place = {
+      c: [0, 1, 2].map((k) => (center && center[k] != null) ? center[k] : 0.0),
+      z: [0, 1, 2].map((k) => (size && size[k] != null) ? size[k] : null),
+    };
+    if (axis) place.z[IDX[axis]] = null;   /* 传播槽恒 null（wire 契约） */
     const setPlacement = (mut) => {
-      const c = [0, 1, 2].map((k) =>
-        (center && center[k] != null) ? center[k] : 0.0);
-      const z = [0, 1, 2].map((k) =>
-        (size && size[k] != null) ? size[k] : null);
-      if (axis) z[IDX[axis]] = null;     /* 传播槽恒 null（wire 契约） */
-      mut(c, z);
+      mut(place.c, place.z);
       exec("genie.set(" + JSON.stringify(addr)
-        + ", center=" + py(c) + ", size=" + py(z) + ")",
+        + ", center=" + py(place.c) + ", size=" + py(place.z) + ")",
         { echo: false }).catch(() => {});
     };
     general = [
@@ -945,7 +960,7 @@ export function GLOBAL_SCHEMA(cfg, setGs, gs) {
     type: "section", key: "sim:source", title: "Global source", open: true,
     items: spectrumTiming({
       band, path: "global_source",
-      temporal: { delay: g.delay, phase: g.phase, amplitude: g.amplitude },
+      temporal: { delay: g.delay },   /* phase/amplitude 归源自己（2026-11-30） */
       onBand: (v) => setGs({ freq: (v[0] + v[1]) / 2,
                              bandwidth: v[1] - v[0] }),
       onTemporal: (field, v) => setGs({ [field]: v }),
@@ -1360,6 +1375,13 @@ export const FormPanel = {
     return null;
   },
 
+  /* 卡片整体置灰：禁用状态下表单仍可读（值都在），只是明确"这次不参与"。
+   * 开关本身住在树行（tree.js 的 tree-toggle），卡片头不再重复一个。 */
+  _dimIfOff(card, obj) {
+    if (card && obj && obj.enabled === false) card.classList.add("is-disabled");
+    return card;
+  },
+
   _matNames() {
     return (this.cfg.materials || []).map((m) => m.name).filter(Boolean);
   },
@@ -1473,11 +1495,11 @@ export const FormPanel = {
     const inp = this._el("input", "color-inp");
     inp.type = "color";
     inp.value = set || autoHex;
-    inp.title = "3D 显示色；Auto = 按材料名散列自动色";
+    inp.title = "3D display colour; Auto = hashed from the material name";
     const auto = this._el("button", "color-auto", "Auto");
     auto.type = "button";
     auto.classList.toggle("on", !set);
-    auto.title = "回到自动色（按材料名散列）";
+    auto.title = "Back to the automatic colour (hashed from the material name)";
     inp.addEventListener("change", () => {
       exec("genie.set(" + JSON.stringify(addr) + ", color="
         + py(inp.value) + ")", { echo: false }).catch(() => {});
@@ -1536,6 +1558,13 @@ export const FormPanel = {
          * Δε / γ / ✕。方向 = axis 下拉（all = 三轴展开，x/y/z = 轴挂载）
          * ——一张表装全部，不再按轴分表。添加 = 表题行右侧 Add pole（幽灵行不适用
          * 于下拉开头的表：下拉必须有值，空行没有"空"这个状态）。 */
+        /* 列的"适用性"由行的 kind 决定（2026-11-30 站长拍）：lorentz 用
+         * ω0+Δε、drude 用 ωp——另一组置灰显 `—`（kit disabled 语义，与
+         * ε∞ 的 iso 展开格同一条规则）。留空会被读成"待填/漏了"。 */
+        const POLE_FIELDS = {
+          lorentz: { unused: ["omega_p"] },
+          drude: { unused: ["omega_0", "delta_eps"] },
+        };
         /* 列宽交给 grid 的 1fr（表格铺满卡片宽；动作列在 _table 里追加） */
         const POLE_COLS = [
           { label: "axis" }, { label: "kind" }, { label: "ω0", unit: "THz" },
@@ -1546,10 +1575,11 @@ export const FormPanel = {
             (k2 === idx ? Object.assign({}, p, patch) : p)));
           const replace = (obj) => writeList(listKey, listNow.map((p, k2) =>
             (k2 === idx ? obj : p)));
+          const unused = (POLE_FIELDS[pl.kind || "lorentz"] || {}).unused || [];
           const num = (field, unitKind) => ({
             kind: "num", unit: unitKind,
             path: `material.${mt.name}.${listKey}.${idx}.${field}`,
-            value: pl[field],
+            value: pl[field], disabled: unused.includes(field),
             onSet: (v) => put({ [field]: v }) });
           const axSel = { kind: "select",
             path: `material.${mt.name}.${listKey}.${idx}.axis`,
@@ -1581,11 +1611,11 @@ export const FormPanel = {
             poleRow(listKey, listNow, pl, j));
           this._item({}, { type: "table", caption: "Poles",
             cols: POLE_COLS, rows,
-            deleteRow: { title: "删除这个 pole", max: listNow.length,
+            deleteRow: { title: "Delete this pole", max: listNow.length,
               onClick: (idx) => writeList(listKey,
                 listNow.filter((p, k2) => k2 !== idx)) },
             actions: [{ text: "Add pole",
-              title: "加一行 pole（方向 isotropic、1 µm 处 Lorentz 振子起手）",
+              title: "Add a pole row (starts as an isotropic Lorentz oscillator at 1 µm)",
               onClick: () => commit(listKey,
                 py(listNow.concat([DEFAULT_POLE]))) }] }, sec.body);
           if (!listNow.length) { /* 空表 = 表头 + 一行全空 + Add pole：
@@ -1640,7 +1670,7 @@ export const FormPanel = {
       const gHead = this._objHead(g.type,
         GEO_TYPE_LABEL[g.type] || g.type);
       gHead.push(this._delBtn("geometry", i));
-      body.appendChild(this._card(gHead, inner));
+      body.appendChild(this._dimIfOff(this._card(gHead, inner), g));
     }
   },
 
@@ -1664,8 +1694,9 @@ export const FormPanel = {
       };
       const wrap = this._el("div", "pane-body");
       this.renderPage(SOURCE_SCHEMA(this.cfg || {}, commit, src, addr), wrap);
-      body.appendChild(this._card(this._objHead(src.type,
-        SRC_TYPE_LABEL[src.type] || src.type), wrap));
+      const head = this._objHead(src.type,
+        SRC_TYPE_LABEL[src.type] || src.type);
+      body.appendChild(this._dimIfOff(this._card(head, wrap), src));
     }
   },
 
@@ -1690,8 +1721,9 @@ export const FormPanel = {
       };
       const wrap = this._el("div", "pane-body");
       this.renderPage(MONITOR_SCHEMA(this.cfg || {}, commit, m, addr), wrap);
-      body.appendChild(this._card(this._objHead("mon_" + m.type,
-        MON_TYPE_LABEL[m.type] || m.type), wrap));
+      const head = this._objHead("mon_" + m.type,
+        MON_TYPE_LABEL[m.type] || m.type);
+      body.appendChild(this._dimIfOff(this._card(head, wrap), m));
     }
   },
 
@@ -1739,27 +1771,33 @@ function parseVertices(text) {
 }
 
 export function GEOMETRY_SCHEMA(cfg, commit, g, matNames) {
+  /* 槽值词汇 = 数字 | 表达式串：卡片只搬运、不解释（L-72）。文档里是什么
+   * 就显示什么——几何卡与 CS_PAIR_TABLE 同一条规则；"是不是数"不归表单
+   * 判断（求值归服务端 resolve，生效值走 resolved 孪生）。写回时其余槽
+   * 保原值，不补 0（表达式串不能被邻格编辑冲掉）。 */
   const AX = ["x", "y", "z"];
-  const num = (x) => typeof x === "number" && isFinite(x);
   const center = Array.isArray(g.center) ? g.center : null;
   const size = Array.isArray(g.size) ? g.size : null;
-  const centerOf = (i) => ((center && num(center[i])) ? center[i] : undefined);
-  const centerArr = () => AX.map((a, i) =>
-    (center && num(center[i])) ? center[i] : 0.0);
+  const centerOf = (i) => ((center && center[i] != null) ? center[i] : undefined);
   const addr = "geometry." + g.name;
 
-  /* 行内写腿：单个字段一条 exec */
+  /* 行内写腿：单个字段一条 exec。center/size/rotation 是整份 tuple，
+   * 其镜像在本 render 内逐格累加（两格连改不互相回滚，2026-11-30）。 */
   const setField = (field, literal) => commit(field, literal);
+  const centerMirror = AX.map((a, i) =>
+    (center && center[i] != null) ? center[i] : 0.0);
   const setCenterSlot = (i, v) => {
-    const c = centerArr();
-    c[i] = v;
-    setField("center", py(c));
+    centerMirror[i] = v;
+    setField("center", py(centerMirror));
   };
-  const setVecSlot = (field, i, v) => {
+  const vecMirror = (field) => {
     const cur = Array.isArray(g[field]) ? g[field] : null;
-    const a = [0, 1, 2].map((k) => (cur && num(cur[k])) ? cur[k] : 0.0);
-    a[i] = v;
-    setField(field, py(a));
+    return [0, 1, 2].map((k) => (cur && cur[k] != null) ? cur[k] : 0.0);
+  };
+  const rotMirror = vecMirror("rotation");
+  const setVecSlot = (field, i, v) => {
+    rotMirror[i] = v;              /* 当前唯一消费者 = rotation */
+    setField(field, py(rotMirror));
   };
 
   const items = [{
@@ -1788,7 +1826,7 @@ export function GEOMETRY_SCHEMA(cfg, commit, g, matNames) {
   }[g.type] || [];
   let shapeTable;
   if (g.type === "box") {
-    const sizeVals = AX.map((a, i) => ((size && num(size[i])) ? size[i] : null));
+    const sizeVals = AX.map((a, i) => ((size && size[i] != null) ? size[i] : null));
     shapeTable = { type: "table", caption: "Shape",
       cols: AX.map((a) => ({ label: a, unit: "µm" })),
       rows: [{ cells: AX.map((a, i) => ({
@@ -1807,23 +1845,29 @@ export function GEOMETRY_SCHEMA(cfg, commit, g, matNames) {
         unit: f === "n_sides" ? null : "len",
         onSet: (v) => setField(f, py(v)) })) }] };
   }
-  /* Rotation 列名 = 欧拉角 α/β/γ（wire 唯一真相：绕全局固定轴 x→y→z
-   * 依次外旋，R = Rz(γ)·Ry(β)·Rx(α)；写 x/y/z 会被读成"旋转轴分量"）。 */
-  const rotTable = { type: "table", caption: "Rotation (Rz·Ry·Rx)",
+  /* Rotation 列名 = 欧拉角 α/β/γ（wire 唯一真相：绕全局固定轴外旋，
+   * 顺序 x→y→z——α 先绕 x、β 再绕 y、γ 最后绕 z；等价矩阵写法
+   * R = Rz(γ)·Ry(β)·Rx(α)（右乘先作用，别读成"先转 γ"）。
+   * 写 x/y/z 会被读成"旋转轴分量"，所以列名只用希腊字母。 */
+  const rotTable = { type: "table", caption: "Rotation (x→y→z, extrinsic)",
     cols: [{ label: "α (°)" }, { label: "β (°)" }, { label: "γ (°)" }],
     rows: [{ cells: AX.map((a, i) => ({
       kind: "num", path: addr + ".rotation." + i,
-      hint: ["绕全局 x 轴外旋（先）", "绕全局 y 轴外旋（次）",
-             "绕全局 z 轴外旋（末）"][i],
+      hint: ["about global x; applied first",
+             "about global y; applied second",
+             "about global z; applied last"][i],
       value: Array.isArray(g.rotation) ? g.rotation[i] : undefined,
       onSet: (v) => setVecSlot("rotation", i, v) })) }] };
 
   /* polygon_z（形状由顶点定义，无 center）：vertices + Extrusion + Rotation */
   const polygonItems = [];
   if (g.type === "polygon_z") {
+    /* 数字 → µm 展示；表达式串原样（串里自带单位） */
+    const fmtSlot = (v) =>
+      (Number.isFinite(v) ? fmtUserNum(v * 1e6) : String(v));
     const verts = (g.vertices || []).map((p) =>
       (!Array.isArray(p) || p[0] == null || p[1] == null)
-        ? "" : `${fmtUserNum(p[0] * 1e6)}, ${fmtUserNum(p[1] * 1e6)}`);
+        ? "" : `${fmtSlot(p[0])}, ${fmtSlot(p[1])}`);
     polygonItems.push({
       type: "row", label: "vertices (µm)", controls: [{
         kind: "area", path: addr + ".vertices", value: verts.join("\n"),
@@ -1876,15 +1920,17 @@ export function MONITOR_SCHEMA(cfg, commit, m, addr) {
    * > 0 = 长度）即该轴占维。0D = 点，1D = 线，2D = 面，3D = 体。
    * 维度不落 wire：切维度/方向只写 size（非活动轴 0 = 单格；新活动轴
    * 默认 2 µm、center 默认 0），重开按 size 反推——活动轴恒有值，派生
-   * 无歧义（无会话态、无 pending）。 */
+   * 无歧义（无会话态、无 pending）。
+   * 槽值词汇 = 数字 | 表达式串（2026-11-30，同几何卡规则）：表达式本地
+   * 不求值，一律按"有值"算——用 `typeof === "number"` 判会把它读成
+   * "该轴没开"，2D 面显示成 0D、切维度还会把轴写 0。 */
   const DEFAULT_MON_SIZE = 2e-6;
-  const rawSize = (a) => {
-    const v = Array.isArray(m.size) ? m.size[AX.indexOf(a)] : undefined;
-    return v === null || num(v) ? v : undefined;
-  };
+  const sizeOf = (a) => (Array.isArray(m.size)
+    ? m.size[AX.indexOf(a)] : undefined);
+  const isZero = (v) => num(v) && v === 0;   /* 数字 0 = 收窄成单格 */
   const hasDim = (a) => {
-    const v = rawSize(a);
-    return v === null || (num(v) && v > 0);
+    const v = sizeOf(a);
+    return v === null || (v !== undefined && !isZero(v));
   };
   const ds = { dim: AX.filter(hasDim).length,
                dir: AX.filter(hasDim).join("") };
@@ -1896,34 +1942,24 @@ export function MONITOR_SCHEMA(cfg, commit, m, addr) {
     else if (n === 1) act = [dirStr || (ds.dir.length === 1 ? ds.dir : "x")];
     else act = (dirStr || (ds.dir.length === 2 ? dirLabel(ds.dir) : "xy"))
       .split("");
-    /* 活动轴长度按顺序搬（改方向不丢已填长度）；新活动轴没有来源 =
-     * 默认 2 µm（站长 2026-11-28：默认 center=0 / size=2 µm，只有
-     * 维度/方向固定的轴才为 0）。 */
-    const oldLens = (ds.dir || "").split("").map((a) => rawSize(a));
+    /* 活动轴长度按顺序搬（改方向不丢已填长度，表达式原样搬）；新活动轴
+     * 没有来源 = 默认 2 µm（站长 2026-11-28：默认 center=0 / size=2 µm，
+     * 只有维度/方向固定的轴才为 0）。 */
+    const oldLens = (ds.dir || "").split("").map((a) => sizeOf(a));
     const sizeArr = AX.map((a) => {
       const k = act.indexOf(a);
       if (k < 0) return 0;
       if (k < oldLens.length) return oldLens[k];
-      const v = rawSize(a);
-      return (v === null || (num(v) && v > 0)) ? v : DEFAULT_MON_SIZE;
+      const v = sizeOf(a);
+      return (v === null || (v !== undefined && !isZero(v)))
+        ? v : DEFAULT_MON_SIZE;
     });
     commit("size", py(sizeArr));
   };
-  const bound = m.use_global === true;   /* freq 型：名单内 */
+  const bound = m.use_global === true;   /* freq 型：自身 use_global 槽 */
   const f = m.freq || {};
   const band = (num(f.center) && num(f.bw))
     ? [f.center - f.bw / 2, f.center + f.bw / 2] : null;
-  const toggleGlobal = (on) => {
-    if (m.id == null) return;
-    const known = new Set((fdtdConfig(cfg).monitor || [])
-      .filter((x) => x.type === "freq").map((x) => x.id));
-    const cur = new Set((((cfg || {}).global_monitor || {}).monitors) || []);
-    if (on) cur.add(m.id); else cur.delete(m.id);
-    const ids = Array.from(cur).filter((x) => known.has(x))
-      .sort((a, b) => a - b);
-    exec("genie.set('global_monitor', monitors=" + py(ids) + ")",
-      { echo: false }).catch(() => {});
-  };
 
   /* Polarization 多选（L-66）：str（"all"/单分量）或六分量子集 list。归一
    * 只在 GUI 写腿——全六开写 "all" 省表示（wire 层不归一）。空集不可写
@@ -2000,15 +2036,15 @@ export function MONITOR_SCHEMA(cfg, commit, m, addr) {
    * 只编 center。 */
   const active = (k) => ds.dir.includes(AX[k]);
   const centerOnly = [0, 1, 2].filter((k) => !active(k));
+  const pair = csPair(center, size);   /* 本 render 的写腿镜像（逐格累加） */
   const setSlot = (i, field, v) => {
-    const { c, z } = csPair(center, size);
     if (field === "center" && !active(i)) {
-      c[i] = v;
-      commit("center", py(c));      /* 非活动轴只写 center（size = 整轴） */
+      pair.c[i] = v;
+      commit("center", py(pair.c));   /* 非活动轴只写 center（size = 整轴） */
       return;
     }
-    (field === "center" ? c : z)[i] = v;
-    csWrite(addr, c, z);            /* 一条 exec 写对（同 source 先例） */
+    (field === "center" ? pair.c : pair.z)[i] = v;
+    csWrite(addr, pair.c, pair.z);    /* 一条 exec 写对（同 source 先例） */
   };
   const dimItems = [{ type: "row", label: "Dimensionality",
     controls: [{ kind: "select", path: "mon.dim",
@@ -2040,7 +2076,7 @@ export function MONITOR_SCHEMA(cfg, commit, m, addr) {
       type: "row", label: "Use global monitor setting", controls: [{
         kind: "select", path: "mon.use_global",
         value: bound ? "on" : "off", options: ["off", "on"],
-        onSet: (v) => toggleGlobal(v === "on") }] }];
+        onSet: (v) => commit("use_global", py(v === "on")) }] }];
     if (bound) {
       observe.push({ type: "note",
         text: "Spectrum and apodization follow the Global monitor setting." });

@@ -89,8 +89,6 @@ export const SCENE_PALETTE = {
     MESH: 0xA6BCD0,         /* 3D 常规网格线（= --scene-grid; "COMSOL 浅底网格",
                              * 浅画布上 alpha 0.65） */
     MESH_PREVIEW: 0x7DD3FC, /* 3D agent mesh_preview 叠加网格线（亮天蓝 alpha 0.8） */
-    REFINE: 0xE8B34B,       /* 3D refine 加密区叠加线（琥珀，E-5 移植：与名义网格
-                             * 区分——加密示意线，真值以 mesh_preview 为准） */
     CANVAS_2D: 0x1E90FF,    /* 2D 降级网格 dodger 蓝（深画布底上 alpha 0.35）。
                              * 同语义判断为否：2D 底色深、3D 底色浅，网格色按底
                              * 各自调过，故不并入 MESH/MESH_PREVIEW（P2-6 已审） */

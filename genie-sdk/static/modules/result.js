@@ -85,7 +85,7 @@ export function refreshResultChip() {
   chip.classList.remove("hidden");
   chip.innerHTML = "";
   const sp = document.createElement("span");
-  sp.textContent = "作业 " + lastJobId;
+  sp.textContent = "Job " + lastJobId;
   sp.title = sp.textContent;
   chip.appendChild(sp);
 }
@@ -101,7 +101,7 @@ export function _cancelJobButton(jobId) {
   const b = document.createElement("button");
   b.className = "jobprog-cancel";
   b.textContent = "✕ 取消";
-  b.title = "取消作业 " + (jobId || "?");
+  b.title = "Cancel job " + (jobId || "?");
   b.style.cssText = "margin-left:8px;padding:1px 8px;font-size:11px;"
     + "border:1px solid #d0d7de;background:#fff;border-radius:6px;"
     + "cursor:pointer;color:#c0392b";
@@ -130,7 +130,7 @@ export const jobPhase = (function () {
     chip.innerHTML = "";
     const wrap = document.createElement("span");
     wrap.className = "jobprog";
-    wrap.title = "作业 " + (job || "?") + " · " + LABEL[phase];
+    wrap.title = "Job " + (job || "?") + " · " + LABEL[phase];
     const bar = document.createElement("span");
     bar.className = "jobprog-bar ind";
     const fill = document.createElement("i");
@@ -187,7 +187,7 @@ export const jobProgress = (function () {
     chip.innerHTML = "";
     const wrap = document.createElement("span");
     wrap.className = "jobprog";
-    wrap.title = "作业 " + (d.job_id || "?") + " 运行中"
+    wrap.title = "Job " + (d.job_id || "?") + " running"
       + (phase ? " · " + phase : "")
       + (d.batch ? " · 批 " + d.batch.finished + "/" + d.batch.total : "");
     const bar = document.createElement("span");
@@ -225,7 +225,7 @@ export const sweepProgress = function (d) {
   chip.innerHTML = "";
   const wrap = document.createElement("span");
   wrap.className = "jobprog";
-  wrap.title = "参数扫描 " + d.sweep_id + " · 共 " + total + " 点";
+  wrap.title = "Parameter sweep " + d.sweep_id + " · " + total + " points";
   const bar = document.createElement("span");
   bar.className = "jobprog-bar";
   const fill = document.createElement("i");

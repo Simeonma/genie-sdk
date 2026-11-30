@@ -17,7 +17,7 @@ __all__ = [
     "OP_EXEC", "EV_READY", "EV_OUT", "EV_CFG", "EV_DONE",
     "OUT_KIND_PLOT", "OUT_KIND_ERROR", "OUT_KIND_PROGRESS",
     "OUT_KIND_META", "OUT_KIND_SERIES", "OUT_KIND_MATFIT", "OUT_KIND_MATLIB",
-    "OUT_KINDS",
+    "OUT_KIND_GRIDAXES", "OUT_KINDS",
     # constructors (one per message)
     "exec", "ready", "out", "cfg", "done",
 ]
@@ -61,9 +61,16 @@ OUT_KIND_MATFIT = "matfit"
 # Material-library name list (emitter = f.material_library; consumer = the
 # GUI's material dialog picker). Data = {materials: [name, ...]}.
 OUT_KIND_MATLIB = "matlib"
+# Kernel grid axes (emitter = f.auto_grid; consumer = the GUI's 3D section
+# grid). Q55: coordinates are the kernel's alone — the report (terminal
+# digest of the plan build) is the single truth, this event is its ride to
+# the GUI. Read-only: data = {job_id, axes: {x: [...], y: [...], z: [...]}}
+# (SI metres, physical domain, PML excluded); the document never stores
+# coordinates.
+OUT_KIND_GRIDAXES = "gridaxes"
 OUT_KINDS = frozenset({OUT_KIND_PLOT, OUT_KIND_ERROR, OUT_KIND_PROGRESS,
                        OUT_KIND_META, OUT_KIND_SERIES, OUT_KIND_MATFIT,
-                       OUT_KIND_MATLIB})
+                       OUT_KIND_MATLIB, OUT_KIND_GRIDAXES})
 
 
 # ── op (host → worker; built by session)──────────────────────────────

@@ -83,15 +83,17 @@ def _resolve(cfgs):
     return [resolve_parameters(cfg) for cfg in cfgs]
 
 
-def _payload(cfgs, n_gpu, build=False):
+def _payload(cfgs, n_gpu, build=False, plan=False):
     """Action parameters go only into the submit payload, never written back
     to the model (the parameter set maps one-to-one onto RunSpec fields:
-    n_gpu via run_fdtd, build via build_fdtd — Q35)."""
+    n_gpu via run_fdtd, build via build_fdtd, plan via auto_grid — Q35/Q55)."""
     run = {}
     if n_gpu is not None:
         run["n_gpu"] = n_gpu
     if build:
         run["build"] = True
+    if plan:
+        run["plan"] = True
     if not run:
         return cfgs
     return [{**c, "run": {**(c.get("run") or {}), **run}} for c in cfgs]
@@ -130,7 +132,8 @@ def stage(env, model, ids, *, doc=None, cfg=None) -> str:
     return cfg
 
 
-def submit(env, model, cfg_or_cfgs=None, *, n_gpu=None, build=False):
+def submit(env, model, cfg_or_cfgs=None, *, n_gpu=None, build=False,
+           plan=False):
     """Submit and return handles immediately (no staging, no waiting, zero
     terminal text; single = batch of 1, same shape as the public surface).
     Staging is main-document semantics; point documents are the driver's
@@ -138,7 +141,7 @@ def submit(env, model, cfg_or_cfgs=None, *, n_gpu=None, build=False):
     single, cfgs = _normalize(model, cfg_or_cfgs)
     _validate(cfgs)
     cfgs = _resolve(cfgs)                                # expression slots → numbers (Q13)
-    ids = env.client().submit(_payload(cfgs, n_gpu, build))  # always batch form
+    ids = env.client().submit(_payload(cfgs, n_gpu, build, plan))  # always batch form
     if not isinstance(ids, list):
         ids = [ids]
     env.inflight.update(ids)

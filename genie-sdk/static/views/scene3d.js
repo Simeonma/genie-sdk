@@ -3,6 +3,116 @@ import { fdtdConfig } from "../modules/util.js";
 import { SCENE_PALETTE } from "./scene_palette.js";
 "use strict";
 
+/* ══ ViewControl：自由旋转（trackball）相机控制（2026-11-30 站长拍）══════
+ * 为什么不用 OrbitControls：它把球坐标的 phi 夹在 [0, π]，绕到俯/仰视就
+ * 停住、再拖也不动（"转到极点就碰壁"）。这里要的是"鼠标转圈，视图跟着一
+ * 直转"——不约束 up、不自动回正，允许滚转累积（所以没有"z 永远朝上"的
+ * 心智负担；要正视图就用顶/前/侧的角度自己转到）。
+ * 只做三件事：左键拖动 = 自由旋转；滚轮 = 缩放；中/右键（或 Shift+左键）
+ * = 平移。接口与 OrbitControls 用到的子集一致（target / object / update /
+ * addEventListener("change")），调用点不用改。 */
+class ViewControl {
+  constructor(object, dom) {
+    this.object = object;
+    this.dom = dom;
+    this.target = new THREE.Vector3();
+    this.quat = object.quaternion.clone();
+    this.dist = Math.max(object.position.distanceTo(this.target), 1e-9);
+    this.rotateSpeed = 0.6;
+    this.zoomSpeed = 1.2;
+    this._listeners = [];
+    this._drag = null;
+    const el = dom;
+    el.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+      this._drag = { x: e.clientX, y: e.clientY,
+                     mode: (e.button === 0 && !e.shiftKey) ? "rotate" : "pan" };
+      if (el.setPointerCapture) el.setPointerCapture(e.pointerId);
+    });
+    el.addEventListener("pointermove", (e) => {
+      const d = this._drag;
+      if (!d) return;
+      const dx = e.clientX - d.x, dy = e.clientY - d.y;
+      d.x = e.clientX; d.y = e.clientY;
+      if (d.mode === "rotate") this._rotate(dx, dy);
+      else this._pan(dx, dy, el);
+      this.update();
+      this._emit();
+    });
+    const end = (e) => {
+      this._drag = null;
+      if (el.releasePointerCapture && el.hasPointerCapture
+          && el.hasPointerCapture(e.pointerId)) {
+        el.releasePointerCapture(e.pointerId);
+      }
+    };
+    el.addEventListener("pointerup", end);
+    el.addEventListener("pointercancel", end);
+    el.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      this._zoom(e.deltaY);
+      this.update();
+      this._emit();
+    }, { passive: false });
+    el.addEventListener("contextmenu", (e) => e.preventDefault());
+  }
+
+  addEventListener(name, fn) {
+    if (name === "change") this._listeners.push(fn);
+  }
+  _emit() { for (const fn of this._listeners) fn(); }
+
+  _rotate(dx, dy) {
+    /* 屏幕空间增量 → 绕"当前视图的 right / up"各转一点；premultiply 在
+     * 世界系里累乘，所以上下翻越极点、左右连转都不会被夹住。 */
+    const k = this.rotateSpeed * 0.0045;
+    const m = this.object.matrixWorld;
+    const right = new THREE.Vector3().setFromMatrixColumn(m, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(m, 1);
+    const q = new THREE.Quaternion()
+      .setFromAxisAngle(up, -dx * k)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(right, -dy * k));
+    this.quat.premultiply(q).normalize();
+  }
+
+  _pan(dx, dy, el) {
+    const h = el.clientHeight || 300;
+    const m = this.object.matrixWorld;
+    const right = new THREE.Vector3().setFromMatrixColumn(m, 0);
+    const up = new THREE.Vector3().setFromMatrixColumn(m, 1);
+    const perPx = this.object.isPerspectiveCamera
+      ? (2 * this.dist
+         * Math.tan(THREE.MathUtils.degToRad(this.object.fov) / 2)) / h
+      : (this.object.top - this.object.bottom) / this.object.zoom / h;
+    this.target.addScaledVector(right, -dx * perPx)
+               .addScaledVector(up, dy * perPx);
+  }
+
+  _zoom(deltaY) {
+    const s = Math.pow(1.0015, deltaY * this.zoomSpeed);
+    if (this.object.isPerspectiveCamera) {
+      this.dist = Math.max(this.dist * s, 1e-9);
+    } else {
+      this.object.zoom = THREE.MathUtils.clamp(this.object.zoom / s, 0.05, 60);
+    }
+    this.object.updateProjectionMatrix();
+  }
+
+  /* 取景 / 换投影之后：从相机当前位姿重建控制状态（旋转从此处的朝向起算） */
+  syncFromCamera() {
+    this.quat.copy(this.object.quaternion).normalize();
+    this.dist = Math.max(this.object.position.distanceTo(this.target), 1e-9);
+  }
+
+  update() {
+    const dir = new THREE.Vector3(0, 0, 1)
+      .applyQuaternion(this.quat).normalize();
+    this.object.position.copy(this.target).addScaledVector(dir, this.dist);
+    this.object.quaternion.copy(this.quat);
+    this.object.updateMatrixWorld();
+  }
+}
+
 /* 材料调色：优先取材料节点自带的 color（2026-10-21 用户定案：对象按材料
  * 上色；脚本/表单可定义，材料库材料自带预设色——G46），否则按材料名稳定
  * 散列取调色板一色（同名同色）。
@@ -27,6 +137,8 @@ export class Scene3D {
     this.scene = null; this.camera = null; this.renderer = null; this.controls = null;
     this.domainGroup = null; this.structureGroup = null; this.markerGroup = null;
     this.meshGroup = null;
+    this.gridGroup = null;         /* Q55 网格坐标层（axes 驱动） */
+    this._gridAxes = null; this._gridAxesJob = null; this._sectionGrid = null;
     this.showPml = true; this.showGrid = false; this.showWireframe = true;
     this.wireMode = "edges";     /* solid | edges | wire —— 结构着色三态 */
     this.showRulers = true;      /* 边框坐标尺（刻度 + µm 读数） */
@@ -118,15 +230,21 @@ export class Scene3D {
     const size0 = 8e-7;
     this.camera = new THREE.OrthographicCamera(
       -size0 * aspect, size0 * aspect, size0, -size0, 1e-9, 1e-2);
+    /* z 朝上（2026-11-30 站长拍）：three.js 是 Y-up，而 FDTD 的 z 是叠层/
+     * 传播轴，视图按物理习惯让 z 竖直。up 必须在 OrbitControls 构造**之前**
+     * 设——r128 的控制器在构造时就把 object.up 折算成极轴，之后再改无效。 */
+    this.camera.up.set(0, 0, 1);
     this.camera.position.set(8e-7, 6e-7, 1.2e-6);
     this.camera.lookAt(0, 0, 0);
 
-    this.controls = new THREE.OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.08;
+    /* 自由旋转控制（2026-11-30，替换 OrbitControls——它的极轴夹持会把视图
+     * 挡在俯/仰视、再拖也不动；详见文件头 ViewControl 注释）。up 仍按 z 约定
+     * 用于取景/角标，但旋转不再被它约束。 */
+    this.controls = new ViewControl(this.camera, this.renderer.domElement);
     this.controls.rotateSpeed = 0.6;
     this.controls.zoomSpeed = 1.2;
     this.controls.target.set(0, 0, 0);
+    this.controls.syncFromCamera();
     this.controls.update();
     /* 相机一动（含阻尼收敛期）→ 标脏 → 下一帧重画；静止即停画。
      * 坐标尺依附相机：换面后要换到最靠相机的棱上（12 次点积，极廉） */
@@ -166,9 +284,13 @@ export class Scene3D {
     this.structureGroup = new THREE.Group();
     this.markerGroup = new THREE.Group();
     this.meshGroup = new THREE.Group();
+    // 网格坐标层（Q55）：唯一内容源 = 内核回传 axes（setGridAxes）。
+    // 不进 meshGroup（那被 updateScene 清空）——本层自管生命周期。
+    this.gridGroup = new THREE.Group();
     // 直接 Three.js 坐标：用户 X→X、Y→Y、Z→Z（Y-up）
     this.scene.add(this.domainGroup);
     this.scene.add(this.meshGroup);
+    this.scene.add(this.gridGroup);
     this.scene.add(this.structureGroup);
     this.scene.add(this.markerGroup);
 
@@ -188,7 +310,9 @@ export class Scene3D {
     this.axesScene = new THREE.Scene();
     const axLen = 24, axFov = 58;
     this.axesCamera = new THREE.OrthographicCamera(-axFov, axFov, axFov, -axFov, 0.1, 300);
-    this.axesCamera.position.set(70, 90, -55);
+    /* 角标跟着主视图的 z-up 约定（2026-11-30）：up = z，初位从 +x/+y/+z 八分体看 */
+    this.axesCamera.up.set(0, 0, 1);
+    this.axesCamera.position.set(70, 85, 95);
     this.axesCamera.lookAt(0, 0, 0);
     const axColor = SCENE_PALETTE.MARKERS.AXIS;
     /* 轴向三箭头（2026-10-21 重刻）：ArrowHelper 的杆是 1px 硬线，浅底上会被
@@ -563,8 +687,11 @@ export class Scene3D {
 
     // ── 结构（geometry，按 priority 排序绘制）──
     // 记录原索引 → mesh 映射（3D 组感：structure 选中高亮其子项）
+    // enabled=false 的对象不渲染（2026-11-30：禁用 = 不渲染、不进载荷）；
+    // 下标仍用原 cfg 序号，选中高亮/拾取的映射因此不变。
     this._geoIdxMeshes = {};
     const geoms = (cfg.geometry || []).map((g, idx) => ({ g, idx }))
+      .filter(({ g }) => g.enabled !== false)
       .sort((a, b) => (a.g.priority || 0) - (b.g.priority || 0));
     /* 简化渲染（裁决 B/D）：超阈值 → InstancedMesh 合批（同类几何一次
      * 绘制）；线框/标签/选中高亮让位性能，徽标示警。非 box/sphere 的
@@ -594,17 +721,22 @@ export class Scene3D {
     this.fitCamera();
     this._applyWireMode();   /* 重建后按当前三态上色/显隐（新对象默认全可见） */
 
-    // ── 网格线（本地按名义格距画，大幅抽稀）──
-    if (hasDomain && this.showGrid) this._updateGridLines(cfg, d);
-    if (hasDomain && this.showGrid) this._updateRefineLines(cfg, d);
+    // ── 网格线（Q55：只吃内核回传 axes；本地零份实现——无快照即无网格，
+    //     绝不退回 dx 伪造。抽稀 ~200 条/轴保帧率）──
+    this._rebuildGridOverlays();
 
     // ── 源与监视器标记 ──
     const domainSz = Math.max(sx, sy, sz);
     const markerR = domainSz * 0.02;
     this._srcGroups = {};
     this._monGroups = {};
-    (conf.source || []).forEach((s, i) => this._buildSourceMarker(s, i, markerR, d));
-    (conf.monitor || []).forEach((m, i) => this._buildMonitorMarker(m, i, markerR, d));
+    /* enabled=false 不画（2026-11-30）；下标仍取原 cfg 序号 */
+    (conf.source || []).forEach((s, i) => {
+      if (s.enabled !== false) this._buildSourceMarker(s, i, markerR, d);
+    });
+    (conf.monitor || []).forEach((m, i) => {
+      if (m.enabled !== false) this._buildMonitorMarker(m, i, markerR, d);
+    });
 
     // ── 简化模式收尾：徽标 + 包围盒（r128 Box3.setFromObject 不展开
     // InstancedMesh 实例，_simBox 由合批器手算）──
@@ -860,6 +992,21 @@ export class Scene3D {
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(pos.x, pos.y, pos.z);
+    /* rotation（α/β/γ，度）：wire 契约 = 绕全局固定轴 x→y→z 依次外旋，
+     * R = Rz(γ)·Ry(β)·Rx(α)；three 里等价顺序 = 'ZYX'。参考中心 = 该体
+     * 自身的参考点（box 的 center / 多边形的顶点包围盒中心 + z 中点），
+     * 正好是 mesh.position，所以直接转网格即可（2026-11-30 补：此前
+     * 三维根本没读 rotation，画的是没转的体）。 */
+    const rot = Array.isArray(g.rotation) ? g.rotation : null;
+    if (rot) {
+      const deg = (v) => (Number.isFinite(+v) ? +v : 0);
+      if (rot.some((v) => Number.isFinite(+v) && +v !== 0)) {
+        mesh.rotation.order = "ZYX";
+        mesh.rotation.set(THREE.MathUtils.degToRad(deg(rot[0])),
+                          THREE.MathUtils.degToRad(deg(rot[1])),
+                          THREE.MathUtils.degToRad(deg(rot[2])));
+      }
+    }
     const edges = this._edgesOf(geo);
     const wireOp = this.wireMode === "wire"
       ? SCENE_PALETTE.STRUCTURE.EDGE_OPACITY_WIRE
@@ -868,6 +1015,7 @@ export class Scene3D {
       { color: new THREE.Color(SCENE_PALETTE.STRUCTURE.EDGE).convertSRGBToLinear(),
         transparent: wireOp < 1, opacity: wireOp }));
     wire.visible = this.showWireframe;
+    wire.userData.edgeLines = true;
     mesh.add(wire);
     /* 曲面体的轮廓线（2026-11-23 站长）：EdgesGeometry 只给"角度突变"的棱，
      * 圆柱/椭球/圆环的侧面是曲面（竖线不生成）、球体完全没有棱——纯线框下
@@ -1089,72 +1237,127 @@ export class Scene3D {
 
   /* 网格线：三个远侧面按名义格距画（每轴 ≤200 条，超出抽稀；
    * Q30 起基础格距住 domain） */
-  _updateGridLines(cfg, d) {
-    const dom = fdtdConfig(cfg).domain || {};
-    const dx = dom.dx || 20e-9;
-    const steps = { x: dom.dx || dx, y: dom.dy || dx, z: dom.dz || dx };
-    const sp = {};
-    for (const ax of ["x", "y", "z"]) {
-      const lo = d[ax + "min"], hi = d[ax + "max"];
-      const n = Math.floor((hi - lo) / steps[ax]);
-      if (n < 1) { sp[ax] = [lo, hi]; continue; }
-      let stride = Math.ceil(n / 200);
-      const pts = [];
-      for (let i = 0; i <= n; i += stride) pts.push(lo + i * steps[ax]);
-      if (pts[pts.length - 1] < hi) pts.push(hi);
-      sp[ax] = pts;
-    }
-    const mat = new THREE.LineBasicMaterial(
-      { color: SCENE_PALETTE.GRID.MESH, transparent: true, opacity: 0.65, depthTest: true }  /* COMSOL 浅底网格 */);
-    this._addGridPlane(sp.x, sp.y, d.zmin, null, mat);
-    this._addGridPlane(sp.x, sp.z, d.ymin, { axis: 1 }, mat);
-    this._addGridPlane(sp.y, sp.z, d.xmin, { axis: 0 }, mat);
+  /* ── 网格坐标层（Q55，2026-11-30）──────────────────────────────
+   * 坐标唯一真源 = 内核 build 报告（gridaxes 事件送来的 axes，
+   * SI、物理域去 PML）。DECISIONS Q55④：文档/JS 本地零份展开——
+   * 没有内核快照就没有网格线（旧 `_updateGridLines` 的 dx 本地
+   * 伪造路已退役，段表时它回退 20e-9 画假线）。
+   * 形态（站长拍 Q55）：
+   * - 基础格距线 = axes 真实坐标，三面墙贴域 min 面（关截面时）；
+   * - 开截面：三面墙隐去，切面上画网格（两根横轴的 axes 线）+
+   *   mesh 加密区投影框（只标注 zone 边界——细化本身已含在 axes 里，
+   *   不在本地重算密度）；
+   * - 拖滑杆 = 只平移切面网格组（预建几何 + position），毫秒级零提交。*/
+  setGridAxes(data) {
+    this._gridAxes = (data && data.axes) || null;
+    this._gridAxesJob = (data && data.job_id) || null;
+    this._rebuildGridOverlays();
+    this.markDirty();
   }
 
-  /* mesh 加密区叠加（E-5/D-3 移植的本地近似；Q30 对象化重排）：基础
-   * 格距住 domain；每个 mesh 对象按「绝对间距或 factor 相对基础」得
-   * 名义格距，在加密盒三面画加密线（示意——growth_rate 渐变与服务器
-   * 真实非均匀分布不可知，真值以 mesh_preview / 提交后为准）。下一轮
-   * clearGroup 自然清除。 */
-  _updateRefineLines(cfg, d) {
-    const conf = fdtdConfig(cfg);
-    const dom = conf.domain || {};
-    const base = { x: dom.dx || 20e-9, y: dom.dy || dom.dx || 20e-9,
-                   z: dom.dz || dom.dx || 20e-9 };
-    const mat = new THREE.LineBasicMaterial(
-      { color: SCENE_PALETTE.GRID.REFINE, transparent: true,
-        opacity: 0.75, depthTest: true });
-    for (const m of (conf.mesh || [])) {
-      if (!m || typeof m !== "object") continue;
-      /* 放置词汇 v2（2.0.6a1）：mesh = center + size → 三轴区间 */
-      const mc = Array.isArray(m.center) ? m.center : null;
-      const ms = Array.isArray(m.size) ? m.size : null;
-      if (!mc || !ms) continue;
-      const xr = [mc[0] - ms[0] / 2, mc[0] + ms[0] / 2];
-      const yr = [mc[1] - ms[1] / 2, mc[1] + ms[1] / 2];
-      const zr = [mc[2] - ms[2] / 2, mc[2] + ms[2] / 2];
-      const step = {
-        x: m.dx || base.x / Math.max(1, m.factor_x || 1),
-        y: m.dy || base.y / Math.max(1, m.factor_y || 1),
-        z: m.dz || base.z / Math.max(1, m.factor_z || 1),
-      };
-      const lines = (lo, hi, st) => {
-        if (!(st > 0)) return [lo, hi];
-        const n = Math.floor((hi - lo) / st);
-        if (n < 1) return [lo, hi];
-        const stride = Math.ceil(n / 200);
-        const out = [];
-        for (let i = 0; i <= n; i += stride) out.push(lo + i * st);
-        if (out[out.length - 1] < hi) out.push(hi);
-        return out;
-      };
-      const px = lines(xr[0], xr[1], step.x);
-      const py = lines(yr[0], yr[1], step.y);
-      const pz = lines(zr[0], zr[1], step.z);
-      this._addGridPlane(px, py, zr[0], null, mat);
-      this._addGridPlane(px, pz, yr[0], { axis: 1 }, mat);
-      this._addGridPlane(py, pz, xr[0], { axis: 0 }, mat);
+  _gridLinesOf(axis) {
+    /* axes 真实坐标 → 当前域内的抽稀线位（视图裁剪，非第二份计算：
+     * 只取/抽稀，永不算坐标）。 */
+    const src = this._gridAxes && this._gridAxes[axis];
+    if (!src || !src.length) return null;
+    const d = this._domRanges;
+    if (!d) return null;
+    const lo = d[axis + "min"], hi = d[axis + "max"];
+    const stride = Math.max(1, Math.ceil(src.length / 200));
+    const pts = [];
+    for (let i = 0; i < src.length; i += stride) {
+      const v = src[i];
+      if (v >= lo && v <= hi) pts.push(v);
     }
+    return pts.length >= 2 ? pts : null;
+  }
+
+  _rebuildGridOverlays() {
+    if (!this.gridGroup) return;
+    this.clearGroup(this.gridGroup);
+    this._sectionGrid = null;          /* 平移句柄（setClipPos 用） */
+    const d = this._domRanges;
+    if (!d || !this._gridAxes || !this.showGrid) return;
+    const ax = { x: this._gridLinesOf("x"), y: this._gridLinesOf("y"),
+                 z: this._gridLinesOf("z") };
+    if (!ax.x || !ax.y || !ax.z) return;
+    if (this.showClip) { this._buildSectionGrid(d, ax); return; }
+    const mat = new THREE.LineBasicMaterial(
+      { color: SCENE_PALETTE.GRID.MESH, transparent: true, opacity: 0.65, depthTest: true });
+    this._addGridPlane(ax.x, ax.y, d.zmin, null, mat);
+    this._addGridPlane(ax.x, ax.z, d.ymin, { axis: 1 }, mat);
+    this._addGridPlane(ax.y, ax.z, d.xmin, { axis: 0 }, mat);
+  }
+
+  _buildSectionGrid(d, ax) {
+    /* 切面网格：法轴 = clipAxis；两根横轴各画 axes 线；mesh zone 画
+     * 投影框（MESH_PREVIEW 色）。全部以"法轴坐标 = 0"构建，组沿法轴
+     * 平移贴当前切面位置（滑杆拖动 = 只改组位置）。 */
+    const a = "xyz".indexOf(this.clipAxis);
+    if (a < 0) return;
+    const [t1, t2] = ["x", "y", "z"].filter((_, i) => i !== a);
+    const at = this._clipAt(d);
+    const grp = new THREE.Group();
+    const mat = new THREE.LineBasicMaterial(
+      { color: SCENE_PALETTE.GRID.MESH, transparent: true, opacity: 0.7, depthTest: true });
+    const lo1 = d[t1 + "min"], hi1 = d[t1 + "max"];
+    const lo2 = d[t2 + "min"], hi2 = d[t2 + "max"];
+    const pts = [];
+    const put = (p1, p2) => {        /* 两个横轴坐标 → 世界 3 元组（法轴 0） */
+      const w = [0, 0, 0];
+      w["xyz".indexOf(t1)] = p1;
+      w["xyz".indexOf(t2)] = p2;
+      pts.push(w[0], w[1], w[2]);
+    };
+    for (const v of ax[t1]) { put(v, lo2); put(v, hi2); }
+    for (const v of ax[t2]) { put(lo1, v); put(hi1, v); }
+    if (pts.length) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+      grp.add(new THREE.LineSegments(geo, mat));
+    }
+    /* mesh 加密区投影框：zone 在切面上的边界（标注层，非密度计算） */
+    const conf = this._cfg && fdtdConfig(this._cfg);
+    const zones = (conf && conf.mesh) || [];
+    if (zones.length) {
+      const zmat = new THREE.LineBasicMaterial(
+        { color: SCENE_PALETTE.GRID.MESH_PREVIEW, transparent: true,
+          opacity: 0.85, depthTest: true });
+      const zpts = [];
+      const num = (v) => (typeof v === "number" && isFinite(v)) ? v : null;
+      for (const m of zones) {
+        if (!m || m.enabled === false) continue;
+        const c = Array.isArray(m.center) ? m.center.map(num) : null;
+        const s = Array.isArray(m.size) ? m.size.map(num) : null;
+        if (!c || !s) continue;
+        const i1 = "xyz".indexOf(t1), i2 = "xyz".indexOf(t2);
+        const a1 = c[i1] - s[i1] / 2, b1 = c[i1] + s[i1] / 2;
+        const a2 = c[i2] - s[i2] / 2, b2 = c[i2] + s[i2] / 2;
+        const corner = (p1, p2) => {
+          const w = [0, 0, 0];
+          w[i1] = p1; w[i2] = p2;
+          zpts.push(w[0], w[1], w[2]);
+        };
+        corner(a1, a2); corner(b1, a2);
+        corner(b1, a2); corner(b1, b2);
+        corner(b1, b2); corner(a1, b2);
+        corner(a1, b2); corner(a1, a2);
+      }
+      if (zpts.length) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.Float32BufferAttribute(zpts, 3));
+        grp.add(new THREE.LineSegments(geo, zmat));
+      }
+    }
+    grp.position.setComponent(a, at);
+    this.gridGroup.add(grp);
+    this._sectionGrid = grp;
+  }
+
+  _clipAt(d) {
+    const a = "xyz".indexOf(this.clipAxis);
+    const lo = [d.xmin, d.ymin, d.zmin][a], hi = [d.xmax, d.ymax, d.zmax][a];
+    return lo + (hi - lo) * this.clipT;
   }
 
   _addGridPlane(positionsA, positionsB, fixedVal, axisInfo, mat) {
@@ -1174,7 +1377,7 @@ export class Scene3D {
     if (!pts.length) return;
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-    this.meshGroup.add(new THREE.LineSegments(geo, mat));
+    this.gridGroup.add(new THREE.LineSegments(geo, mat));
   }
 
 
@@ -1321,7 +1524,10 @@ export class Scene3D {
     if (!box.isEmpty()) this._simBox = box;
   }
 
-  fitCamera() {
+  /* 取景。``force=true`` = 用户主动复位/换投影；否则**只在场景尺寸真的变了**
+   * 时重新取景（2026-11-30：此前每次模型更新都无条件取景，用户转好角度看
+   * 一眼、改个参数视角就跳回默认——这也是"转圈就回去"的一半原因）。 */
+  fitCamera(force = false) {
     let box = new THREE.Box3();
     box.makeEmpty();
     /* 结构组逐个 child 取盒（2026-11-23）：Box3.setFromObject 对
@@ -1338,6 +1544,19 @@ export class Scene3D {
     if (box.isEmpty()) box = new THREE.Box3().setFromObject(this.structureGroup);
     if (box.isEmpty()) box = new THREE.Box3().setFromObject(this.domainGroup);
     const aspect = (this.container.clientWidth || 400) / (this.container.clientHeight || 300);
+    /* 尺寸未变且不是强制 → 保留用户当前视角（不 reset zoom、不重新摆相机） */
+    const key = box.isEmpty() ? null : (() => {
+      const c = new THREE.Vector3(), s = new THREE.Vector3();
+      box.getCenter(c); box.getSize(s);
+      return [c.x, c.y, c.z, s.x, s.y, s.z];
+    })();
+    const near = (a, b) => Math.abs(a - b) <= 0.05 * Math.max(
+      Math.abs(a), Math.abs(b), 1e-12);
+    if (!force && this._fitKey && key
+        && key.every((v, i) => near(v, this._fitKey[i]))) {
+      return;
+    }
+    this._fitKey = key;
     if (box.isEmpty()) {
       const size = 8e-7;
       this.camera.zoom = 1;                    /* 见下：复位必须清掉滚轮缩放 */
@@ -1347,6 +1566,11 @@ export class Scene3D {
       this.camera.position.set(8e-7, 6e-7, 1.2e-6);
       this.camera.lookAt(0, 0, 0);
       this.camera.updateProjectionMatrix();
+      if (this.controls) {
+        this.controls.target.set(0, 0, 0);
+        this.controls.syncFromCamera();
+        this.controls.update();
+      }
       return;
     }
     const center = new THREE.Vector3();
@@ -1356,10 +1580,11 @@ export class Scene3D {
     /* 取景（2026-10-21 重写）：按**投影后**的包围盒取景，而不是"最大边 ×2"。
      * 旧算法对一个 3.8×0.9×1.0 µm 的长条域会把可见高度定在 2×3.8µm，实体只
      * 占窗内一小块（"没对准"）；现在把 8 个角投到相机的 right/up 基上取极值，
-     * 再按 aspect 归一，任何长宽比都刚好撑满窗口的 ~88%。 */
-    const viewDir = new THREE.Vector3(1.15, 1.35, 1.05).normalize();  // 相机方位
-    const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0),
-      viewDir).normalize();
+     * 再按 aspect 归一，任何长宽比都刚好撑满窗口的 ~88%。
+     * 基底用 **z 朝上**（2026-11-30）：UP = z，视线偏 +z 一侧。 */
+    const UP = new THREE.Vector3(0, 0, 1);
+    const viewDir = new THREE.Vector3(1.15, 1.05, 1.35).normalize();  // 相机方位
+    const right = new THREE.Vector3().crossVectors(UP, viewDir).normalize();
     const up = new THREE.Vector3().crossVectors(viewDir, right).normalize();
     let halfW = 0, halfH = 0;
     for (const ix of [-1, 1]) for (const iy of [-1, 1]) for (const iz of [-1, 1]) {
@@ -1410,6 +1635,7 @@ export class Scene3D {
     this.camera.updateProjectionMatrix();
     if (this.controls) {
       this.controls.target.copy(center);
+      this.controls.syncFromCamera();   /* 旋转状态从这次取景的朝向起算 */
       this.controls.update();
     }
     /* 取景变了 → 坐标尺的屏幕等大换算与"最近棱"选择都要重算 */
@@ -1444,7 +1670,7 @@ export class Scene3D {
       this.controls.object = cam;
       this.controls.target.copy(target);
     }
-    this.fitCamera();
+    this.fitCamera(true);   /* 换投影要按新视锥重算取景（强制） */
     this.markDirty();
   }
 
@@ -1456,6 +1682,8 @@ export class Scene3D {
     if (!this.showClip) this._clipPlane = null;
     this._applyClipPlane();
     this._applyClipping();
+    /* Q55：开截面 = 三面网格墙隐去、切面网格上（同一次重建切换形态） */
+    this._rebuildGridOverlays();
     this.markDirty();
   }
   setClipAxis(axis) {
@@ -1463,11 +1691,17 @@ export class Scene3D {
     this.clipAxis = axis;
     this._applyClipPlane();
     this._applyClipping();
+    this._rebuildGridOverlays();     /* 切面换了：法轴/横轴全变 */
     this.markDirty();
   }
   setClipPos(t) {
     this.clipT = Math.max(0, Math.min(1, Number(t)));
     this._applyClipPlane();
+    /* Q55：切面网格 = 预建几何只平移（毫秒级；盖板同法 1605-1611） */
+    if (this._sectionGrid && this._domRanges) {
+      const a = "xyz".indexOf(this.clipAxis);
+      this._sectionGrid.position.setComponent(a, this._clipAt(this._domRanges));
+    }
     this.markDirty();
   }
   _applyClipPlane() {
@@ -1668,9 +1902,13 @@ export class Scene3D {
   }
 
   /* ── 选中高亮（2026-10-21 用户需求："鼠标选在 box 上，3D 里要有点高亮"）──
-   * 只做"强调"，不做"其余变暗"：选中对象叠一圈强调色描边（depthTest 关，
-   * 永远压在实体前面），材质加一点自发光；其他对象保持原样。
-   * 支持 geometry / source / monitor / materials（选材料 = 高亮所有用它的体）。 */
+   * 只做"强调"，不做"其余变暗"。
+   * 2026-11-30 站长拍（旧法"BackSide 外壳放大 1.07×"太难看的重做）：
+   *   - 选中体的**棱线**（EdgesGeometry，只在二面角突变处出线）亮成强调色，
+   *     并强制可见（不必先离线框模式）——线贴着实体的边，读作"描边选中"，
+   *     不改变体形、不产生色团；
+   *   - 实体材质只加一点点自发光（0.12），把本色提亮一档，不染色。
+   * 纯线框模式下同一套逻辑就够（棱线本来就在画），不再分叉。 */
   highlightSelection(kind, index) {
     this._sel = (index == null || index < 0) ? null : { kind, index: +index };
     this._applyHighlight();
@@ -1680,6 +1918,7 @@ export class Scene3D {
     this._applyHighlight();
   }
   _applyHighlight() {
+    /* 复位上一轮：外壳组（旧法遗留）、棱线颜色/可见性、自发光 */
     if (this._hlGroup) {
       this.scene.remove(this._hlGroup);
       this._hlGroup.traverse((o) => {
@@ -1687,24 +1926,25 @@ export class Scene3D {
       });
       this._hlGroup = null;
     }
-    /* 先复位材质自发光（上一轮可能被点亮过） */
+    if (this._hlWires) {
+      for (const w of this._hlWires) {
+        if (!w.material) continue;
+        w.material.color.copy(
+          new THREE.Color(SCENE_PALETTE.STRUCTURE.EDGE).convertSRGBToLinear());
+        w.visible = w.userData.baseVisible === true;
+      }
+      this._hlWires = null;
+    }
     for (const m of this.structureMeshes) {
       if (m && m.material && m.material.emissive) {
         m.material.emissive.setHex(0x000000);
         m.material.emissiveIntensity = 0;
+        m.material.polygonOffset = false;      /* 复位推面（见下） */
+        m.material.needsUpdate = true;
       }
     }
     const sel = this._sel;
     if (!sel) { this.markDirty(); return; }
-    /* 纯线框模式：面不画，光晕外壳也就没意义 → 改为把该对象的棱线染成高亮色
-     * （先复位上一轮染过的线） */
-    if (this._hlWires) {
-      for (const w of this._hlWires) {
-        if (w.material) w.material.color.copy(
-          new THREE.Color(SCENE_PALETTE.STRUCTURE.EDGE).convertSRGBToLinear());
-      }
-      this._hlWires = null;
-    }
     const targets = [];
     if (sel.kind === "geometry") {
       const mesh = this._geoIdxMeshes && this._geoIdxMeshes[sel.index];
@@ -1723,42 +1963,31 @@ export class Scene3D {
     }
     if (!targets.length) { this.markDirty(); return; }
     const col = SCENE_PALETTE.HIGHLIGHT.SELECT;
-    const hl = new THREE.Group();
-    /* 外壳描边（BackSide 微放大）：1px 线在实心体上太细，外面套一层极淡的
-     * 同色壳，读作"选中光晕"——不污染实体本色（emissive 会把蓝体染成紫）。 */
-    const shellMat = new THREE.MeshBasicMaterial({
-      color: col, transparent: true, opacity: 0.5, depthWrite: false,
-      side: THREE.BackSide });
-    if (this.wireMode === "wire") {
-      /* 纯线框：把选中对象的棱线染成高亮色（面本来就不画，外壳看不见） */
-      this._hlWires = [];
-      for (const t of targets) {
-        t.traverse((o) => {
-          if (o.isLineSegments && o.material) {
-            o.material.color.setHex(col);
-            this._hlWires.push(o);
-          }
-        });
-      }
-      this.markDirty();
-      return;
-    }
+    /* 选中体：棱线亮成强调色 + 强制可见，材质加一档自发光提亮本色。
+     * 棱线就贴在实体表面上（同 geometry、同深度），不推面会被面挡住——
+     * polygonOffset 把选中体的面往后推一点，棱线才浮得出来（标准做法，
+     * 不改几何、不做放大外壳）。 */
+    this._hlWires = [];
     for (const t of targets) {
       t.traverse((o) => {
-        if (!o.isMesh || !o.geometry) return;
-        o.updateWorldMatrix(true, false);
-        /* 只画"外壳光晕"，不画 1px 描边线：线要么被实体挡住（看不出选中），
-         * 要么开 depthTest:false 把背面棱线也画出来（读作一堆内部线框）。
-         * 外壳读作一圈柔光，干净且和材质的颜色不打架。 */
-        const shell = new THREE.Mesh(o.geometry, shellMat);
-        shell.scale.multiplyScalar(1.07);
-        shell.applyMatrix4(o.matrixWorld);
-        shell.renderOrder = 998;
-        hl.add(shell);
+        if (o.isLineSegments && o.material && !o.userData.outline) {
+          o.userData.baseVisible = o.visible;
+          o.material.color.setHex(col);
+          o.visible = true;
+          this._hlWires.push(o);
+        }
+        if (o.isMesh && o.material && o.material.emissive) {
+          o.material.emissive.setHex(col);
+          o.material.emissiveIntensity = 0.12;
+        }
+        if (o.isMesh && o.material) {
+          o.material.polygonOffset = true;
+          o.material.polygonOffsetFactor = 1;
+          o.material.polygonOffsetUnits = 1;
+          o.material.needsUpdate = true;
+        }
       });
     }
-    this.scene.add(hl);
-    this._hlGroup = hl;
     this.markDirty();
   }
 
@@ -1836,7 +2065,7 @@ export class Scene3D {
       }
     });
   }
-  resetCamera() { this.fitCamera(); }
+  resetCamera() { this.fitCamera(true); }
   takeScreenshot() {
     this._dirty = true;
     this.render();
@@ -2029,7 +2258,6 @@ export class Scene3D {
     }
     this.markerGroup.add(g);
     this._srcGroups[index] = g;
-    this._srcLabel(src, index, c, radius, col, size);
   }
 
   /* 注入面几何（plane_wave / gaussian_beam 共用; 语义对齐手册 05-src 页）：
@@ -2128,8 +2356,11 @@ export class Scene3D {
     // HUD 轴：反向跟随主视角方向，正交视锥固定（标签不随缩放变大小）
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);
+    /* 角标跟主相机**完整朝向**（含滚转，2026-11-30）：此前只拷了位置再
+     * lookAt，lookAt 会把滚转重置成 up=z——自由旋转后主视图已经转歪，
+     * 角标却永远"z 朝上"，指的轴是错的。直接拷四元数即可。 */
     this.axesCamera.position.copy(dir.clone().multiplyScalar(-140));
-    this.axesCamera.lookAt(0, 0, 0);
+    this.axesCamera.quaternion.copy(this.camera.quaternion);
     this.axesRenderer.render(this.axesScene, this.axesCamera);
     this._dirty = false;
   }

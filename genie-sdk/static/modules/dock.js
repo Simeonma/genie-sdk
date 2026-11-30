@@ -399,7 +399,7 @@ export const Dock = (function () {
   function makeSplitter(node, idx) {
     const sp = el("div", `dock-split dock-split-${node.dir}`);
     sp.setAttribute("role", "separator");
-    sp.setAttribute("aria-label", "拖拽调整面板大小");
+    sp.setAttribute("aria-label", "Drag to resize the panel");
     sp.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       sp.setPointerCapture(e.pointerId);

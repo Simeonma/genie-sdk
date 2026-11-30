@@ -44,7 +44,7 @@ Dock.init();   /* dock 工作台（2026-10-15）：面板收养 + splitter + 布
   const nameOf = (v) => v.startsWith("user:") ? v.slice(5) : (BUILTIN[v] || v);
   const setLabel = () => {
     label.textContent = nameOf(current);
-    btn.title = "布局：" + nameOf(current) + "（切换 / 保存 / 删除）";
+    btn.title = "Layout: " + nameOf(current) + " (switch / save / delete)";
   };
   const setOpen = (v) => {
     open = v;
@@ -646,7 +646,7 @@ function feedJobProgress(data) {
     sp.className = "jobprog-txt";
     sp.textContent = (failed > 0 ? "✗ " + failed + " failed · " : "✓ ")
       + "job " + (ids[0] || "?") + " · results/" + (ids[0] || "?") + ".h5";
-    sp.title = "结果成员在 .gensim 里";
+    sp.title = "Result members live in the .gensim";
     chip.appendChild(sp);
   }
 }

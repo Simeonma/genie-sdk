@@ -491,8 +491,8 @@ export const KIT = {
         b.className = "mini";
         b.type = "button";
         b.textContent = "✕";
-        b.title = (t.deleteRow.title || "删除这一行") + "（第 " + (i + 1) + " 行）";
-        b.setAttribute("aria-label", "删除第 " + (i + 1) + " 行");
+        b.title = (t.deleteRow.title || "Delete this row") + " (row " + (i + 1) + ")";
+        b.setAttribute("aria-label", "Delete row " + (i + 1));
         b.addEventListener("click", (e) => {
           e.stopPropagation();
           t.deleteRow.onClick(i);

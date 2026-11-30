@@ -181,7 +181,7 @@ export function PARAM_SCHEMA(names, params, setValue, removeParam,
       { type: "table", caption: "",
         cols: [{ label: "name" }, { label: "value" }],
         rows,
-        deleteRow: { title: "删除参数（引用它的表达式需要另行处理）",
+        deleteRow: { title: "Delete parameter (expressions using it need separate handling)",
           max: names.length,
           onClick: (i) => { if (names[i]) removeParam(names[i]); } },
       },
@@ -221,8 +221,8 @@ export function renderAnalysisPane(i) {
   code.value = rec.script || "";
   code.rows = 14;
   code.spellcheck = false;
-  code.title = "配方代码（def 函数集；用 d / results() / get_freq 等读结果）——"
-    + "失焦或回车保存";
+  code.title = "Recipe code (def functions; read results via d / results() / get_freq) — "
+    + "saved on blur or Enter";
   code.addEventListener("change", () => {
     if (code.value.trim()) save("script", code.value);   /* 空 = 不写（配方残缺态） */
     syncRun();
@@ -237,7 +237,7 @@ export function renderAnalysisPane(i) {
   const call = document.createElement("input");
   call.className = "param-value";
   call.value = rec.call || "";
-  call.placeholder = "如 calc_q(a=1e-6)；省略则运行时再给";
+  call.placeholder = "e.g. calc_q(a=1e-6); omit to supply at run time";
   call.addEventListener("change", () => {
     if (call.value.trim()) save("call", call.value);
     syncRun();
@@ -256,7 +256,7 @@ export function renderAnalysisPane(i) {
   run.type = "button";
   run.className = "mini tb-add";
   run.textContent = "Run analysis";
-  run.title = "对最新结果跑这条配方（genie.run_analysis）；输出进终端";
+  run.title = "Run this recipe on the latest results (genie.run_analysis); output goes to the terminal";
   run.addEventListener("click", () => {
     exec("_analysis_out = genie.run_analysis(" + JSON.stringify(name)
       + ")\nprint(_analysis_out)", { echo: true }).catch(() => {});
@@ -267,7 +267,7 @@ export function renderAnalysisPane(i) {
     run.disabled = !(hasCode && hasCall);
     run.title = run.disabled
       ? (hasCode ? "缺调用行：先填 call 再保存" : "缺代码：先填配方代码再保存")
-      : "对最新结果跑这条配方（genie.run_analysis）；输出进终端";
+      : "Run this recipe on the latest results (genie.run_analysis); output goes to the terminal";
   };
   runRow.appendChild(runLabel);
   runRow.appendChild(run);

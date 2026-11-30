@@ -22,7 +22,7 @@ export function buildToolbar() {
       const b = document.createElement("button");
       b.className = "tb-btn tb-add";
       b.type = "button";
-      b.title = "声明一个 " + t + " 求解器（genie.add_solver(type='" + t + "')）";
+      b.title = "Declare a " + t + " solver (genie.add_solver(type='" + t + "'))";
       b.appendChild(previewEl("solver_" + t));
       b.appendChild(document.createTextNode(t));
       b.addEventListener("click", () => {
@@ -42,7 +42,7 @@ export function buildToolbar() {
     const b = document.createElement("button");
     b.className = "tb-btn tb-add";
     b.type = "button";
-    b.title = "加一个带名加密区（genie.<fdtd>.add_mesh(name)）：box 区间 + 每轴 factor 或绝对步长";
+    b.title = "Add a named refinement mesh (genie.<fdtd>.add_mesh(name)): box window + per-axis factor or absolute step";
     b.appendChild(previewEl("mesh"));
     b.appendChild(document.createTextNode("Refinement"));
     b.addEventListener("click", () => {
@@ -66,7 +66,7 @@ export function buildToolbar() {
       const b = document.createElement("button");
       b.className = "tb-btn tb-add";
       b.type = "button";
-      b.title = `加一个${label}（genie.<fdtd>.add_source(name, '${type}')）`;
+      b.title = `Add ${label} (genie.<fdtd>.add_source(name, '${type}'))`;
       b.appendChild(previewEl(type));
       b.appendChild(document.createTextNode(label));
       b.addEventListener("click", () => {
@@ -97,7 +97,7 @@ export function buildToolbar() {
       const b = document.createElement("button");
       b.className = "tb-btn tb-add";
       b.type = "button";
-      b.title = `加一个${label}（genie.<fdtd>.add_monitor(name, '${type}')）`;
+      b.title = `Add ${label} (genie.<fdtd>.add_monitor(name, '${type}'))`;
       b.appendChild(previewEl("mon_" + type));
       b.appendChild(document.createTextNode(label));
       b.addEventListener("click", () => {
@@ -131,7 +131,7 @@ export function buildToolbar() {
       const b = document.createElement("button");
       b.className = "tb-btn tb-add";
       b.type = "button";
-      b.title = `加一个${label}（genie.add_material(name, '${type}')）`;
+      b.title = `Add ${label} (genie.add_material(name, '${type}'))`;
       b.setAttribute("aria-label", label);
       b.appendChild(previewEl("mat_" + type));
       b.appendChild(document.createTextNode(label));
@@ -158,7 +158,7 @@ export function buildToolbar() {
       const b = document.createElement("button");
       b.className = "tb-btn tb-add";
       b.type = "button";
-      b.title = `加一个${label}（genie.<fdtd>.add_${type}(name)）`;
+      b.title = `Add ${label} (genie.<fdtd>.add_${type}(name))`;
       b.setAttribute("aria-label", label);
       /* 七型同组：图标式（不带文字）——带字会撑爆按钮条，Sphere 盖住
        * Box（2026-11-28 实测）；title/aria 给全名。 */
@@ -201,7 +201,7 @@ export function buildToolbar() {
     const build = document.createElement("button");
     build.className = "tb-btn tb-add";
     build.type = "button";
-    build.title = "本地预演（genie.build_fdtd()）：网格/步数检查，不提交云端";
+    build.title = "Dry build (genie.build_fdtd()): grid/steps report, no submission";
     build.appendChild(previewEl("build"));
     build.appendChild(document.createTextNode("Build"));
     build.addEventListener("click", () => runBuild());
@@ -215,7 +215,7 @@ export function buildToolbar() {
     const b = document.createElement("button");
     b.className = "run-btn";
     b.type = "button";
-    b.title = "运行 mode 求解（genie.run_mode()；多实例走脚本给名）";
+    b.title = "Run the mode solver (genie.run_mode(); multiple instances: name them in the script)";
     b.appendChild(previewEl("play"));
     b.appendChild(document.createTextNode("Run"));
     b.addEventListener("click", () => runMode());
@@ -229,7 +229,7 @@ export function buildToolbar() {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "tb-btn tb-add";
-    b.title = "新建后处理配方（genie.add_analysis(name)）：只读消费监视器结果";
+    b.title = "New post-processing recipe (genie.add_analysis(name)): read-only consumer of monitor results";
     b.appendChild(previewEl("structure"));
     b.appendChild(document.createTextNode("Analysis"));
     b.addEventListener("click", () => {

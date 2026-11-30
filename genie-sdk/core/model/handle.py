@@ -39,7 +39,7 @@ from genie_protocol import _wire
 from genie_protocol._wire import _SOLVER_NAME
 
 from .draft import DRAFT_OF, to_wire
-from .defaults import effective_config, effective_model
+from .defaults import drop_disabled, effective_config, effective_model
 
 DomainDraft = DRAFT_OF[_wire.DomainSpec]
 MeshDraft = DRAFT_OF[_wire.MeshSpec]
@@ -612,7 +612,7 @@ class Model:
         if solver is not None:
             s = self.envelope(solver)
         elif not self._solvers:
-            return {"model": self._document_model()}
+            return drop_disabled({"model": self._document_model()})
         else:
             s = self._solvers[next(iter(self._solvers))]
         kind = getattr(s, "kind", DEFAULT_SOLVER)
@@ -632,7 +632,7 @@ class Model:
         cfg["model"].pop("global_monitor", None)
         if kind != DEFAULT_SOLVER:
             cfg["solver"] = kind
-        return cfg
+        return drop_disabled(cfg)
 
     def to_view(self, resolved: bool = False) -> dict:
         """The GUI projection: the **document shape** with effective values.

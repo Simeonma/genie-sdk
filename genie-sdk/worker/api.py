@@ -406,24 +406,13 @@ class Surface:
         self._model.parameters[t.name] = val
 
     def _set_global_source(self, t, fields):
-        """The document-level global source singleton (values + member ids)."""
-        self._only(t, fields, {"freq", "bandwidth", "delay", "phase",
-                               "amplitude", "sources"})
+        """The document-level global source values: the genuinely shared trio
+        (freq / bandwidth / delay). Which sources follow it is each source's
+        own ``use_global`` slot; ``phase`` / ``amplitude`` are per-source
+        properties and stay on the source (2026-11-30 站长两拍)."""
+        self._only(t, fields, {"freq", "bandwidth", "delay"})
         gs = self._model._global_source
         for k, v in fields.items():
-            if k == "sources":
-                if not isinstance(v, (list, tuple)):
-                    raise ValueError(
-                        f"{t.addr()}.sources: expected a list of source ids")
-                known = {it.id for s in self._model._solvers.values()
-                         for it in getattr(s, "_source", [])}
-                ids = [int(x) for x in v]
-                bad = [x for x in ids if x not in known]
-                if bad:
-                    raise ValueError(
-                        f"{t.addr()}.sources: unknown source id(s) {bad}")
-                gs["sources"] = ids
-                continue
             if not isinstance(v, (int, float, str)):
                 raise ValueError(
                     f"{t.addr()}.{k}: expected a number or an expression "
@@ -431,27 +420,15 @@ class Surface:
             gs[k] = v
 
     def _set_global_monitor(self, t, fields):
-        """The document-level global monitor singleton (B 案, 2026-11-28):
-        measurement spectrum + point count + apodize + member monitor ids.
+        """The document-level global monitor values (B 案, 2026-11-28):
+        measurement spectrum + point count + apodize. Followership is each
+        freq monitor's own ``use_global`` slot (2026-11-30 站长拍).
         ``spectrum_from_source``（拍 A，同日）：布尔——成员频段跟
-        global_source 走（默认 False = 测量独立）。"""
+        global_source 走（默认 on = 借源侧频段）。"""
         self._only(t, fields, {"freq", "bandwidth", "n", "apodize",
-                               "monitors", "spectrum_from_source"})
+                               "spectrum_from_source"})
         gm = self._model._global_monitor
         for k, v in fields.items():
-            if k == "monitors":
-                if not isinstance(v, (list, tuple)):
-                    raise ValueError(
-                        f"{t.addr()}.monitors: expected a list of monitor ids")
-                known = {it.id for s in self._model._solvers.values()
-                         for it in getattr(s, "_monitor", [])}
-                ids = [int(x) for x in v]
-                bad = [x for x in ids if x not in known]
-                if bad:
-                    raise ValueError(
-                        f"{t.addr()}.monitors: unknown monitor id(s) {bad}")
-                gm["monitors"] = ids
-                continue
             if k == "spectrum_from_source":
                 if not isinstance(v, bool):
                     raise ValueError(
@@ -575,11 +552,6 @@ class Surface:
                 setattr(draft, mapping[k], v)
             else:
                 setattr(draft, k, v)
-        if set(fields) & self._TEMPORAL_FIELDS:
-            gs = self._model._global_source
-            ids = gs.get("sources") or []
-            if draft.id in ids:
-                gs["sources"] = [x for x in ids if x != draft.id]
 
     def _set_monitor(self, t, fields):
         draft = t.obj
@@ -715,6 +687,11 @@ class Surface:
             if isinstance(t.obj, ModeEnvelope) and field == "modes":
                 return self._read_current(lambda d: d.get_modes())
             raise ValueError(self._miss_msg(t, field))
+        # 未写的 enabled 快照里不出现（None = 照常参与）——读它给 True，
+        # 否则"查这个对象开没开"会在未写时报 unknown field（2026-11-30）。
+        _TOGGLEABLE = ("geometry", "materials", "source", "monitor", "mesh")
+        if field == "enabled" and t.kind in _TOGGLEABLE:
+            return snap.get("enabled") is not False
         if t.kind == "analysis" and field == "output":
             return self._analysis_output(t)
         raise ValueError(self._miss_msg(t, field))
@@ -777,6 +754,9 @@ class Surface:
 
     def _get_global_source(self, t):
         return copy.deepcopy(self._model._global_source)
+
+    def _get_global_monitor(self, t):
+        return copy.deepcopy(self._model._global_monitor)
 
     def _get_material(self, t):
         snap = {k: getattr(t.obj, k) for k in type(t.obj).model_fields
@@ -959,79 +939,57 @@ class Surface:
     # auto grid (Q31)
     # ══════════════════════════════════════════════════════════════
 
-    def auto_grid(self, n=None, growth=1.2, solver=None):
-        """Q31：逐轴 1D 折影（几何 + 材料 n(ω) + 工作频段）→ domain
-        段表。fit_material 同族：一次性生成动作，产物是普通数据（三
-        张/两张段表写在该求解器的 domain 上），之后可改可删——不搞
-        提交期隐藏重算。fdtd 频段 = 源频谱并集；mode = wavelength
-        （取最短 λ）；背景恒为真空。``n`` = 每波长格数（缺省
-        core.grid.DEFAULT_PPW=14）。库材先懒拟合（与 validate/run 同
-        一入口）。返回 {axis: 段数} 便于终端回显。"""
-        from ..core import grid as core_grid
+    def auto_grid(self, solver=None):
+        """Q55（DECISIONS，2026-11-30）：规划已迁内核——本动词退化为
+        "提交 plan 型 build 预演 → 回填"：run.plan+build 作业让内核
+        规划器（几何折影 + λ/(ppw·n)，常量 ppw=14/growth=1.2）生成三
+        轴段表，终态 digest 回传 grid.tables/grid.axes；本侧把 tables
+        写进该求解器 domain（清 dx——wire 互斥），axes 经 gridaxes 事
+        件发 GUI 画切面网格（坐标唯一真源 = 内核报告，文档永不存）。
+        fdtd 专属（mode 副本挂账 LEDGER L-62）；离线手填 dx/段表老路
+        不变。返回 {axis: 段数} 便于终端回显。"""
         from ..core.model.handle import ModeEnvelope
         self._fit_pending()
         name = solver or self._default_solver_name()
-        env = self._model.envelope(name)
-        materials = {m.name: m for m in self._model._materials}
-        geometries = list(self._model._geometry)
-        if isinstance(env, ModeEnvelope):
-            from genie_protocol._wire import _TRANSVERSE
-            t1, t2 = _TRANSVERSE[env.domain.axis]
-            lam = env.wavelength
-            lam_min = min(lam) if isinstance(lam, list) else float(lam)
-            f_hi = core_grid._C0 / lam_min
-            f_lo = f_hi / 2.0          # 单 λ：以 λ 为中心的一个倍频程
-            ranges = {}
-            for a in (t1, t2):
-                i = "xyz".index(a)
-                c = getattr(env.domain, "center", None)
-                s = getattr(env.domain, "size", None)
-                ci = c[i] if c is not None else None
-                si = s[i] if s is not None else None
-                if ci is None or si is None:
-                    raise ValueError(
-                        f"auto_grid: the mode domain window on axis {a!r} "
-                        f"(center + size) is required (spacing tables "
-                        f"carry no window)")
-                ranges[a] = (ci - si / 2, ci + si / 2)
-            out = {}
-            for a, rng in ranges.items():
-                segs = core_grid.project_axis(a, geometries, materials,
-                                              f_lo, f_hi)
-                table = core_grid.suggest_table(rng, segs, lam_min,
-                                                core_grid.DEFAULT_PPW if n is None else n,
-                                                growth)
-                setattr(env.domain, f"{a}_spacing", table)
-                setattr(env.domain, f"d{a}", None)   # 同轴互斥（wire 422）
-                out[a] = len(table)
-            return out
-        # fdtd：三轴，频段 = 源频谱并集（材料拟合同款取法）
-        band = self._source_band()
-        if band is None:
+        if isinstance(self._model.envelope(name), ModeEnvelope):
             raise ValueError(
-                "auto_grid: no source band — add a simulation source "
-                "first (the grid criterion needs the working wavelength)")
-        wl_lo, wl_hi = band
-        f_lo, f_hi = core_grid._C0 / wl_hi, core_grid._C0 / wl_lo
-        lam_min = wl_lo
-        d = env.domain
-        c, s = getattr(d, "center", None), getattr(d, "size", None)
-        if c is None or s is None:
-            raise ValueError(
-                "auto_grid: the domain placement (center + size) is "
-                "required — spacing tables must cover an explicit window")
-        ranges = {a: (c[i] - s[i] / 2, c[i] + s[i] / 2)
-                  for i, a in enumerate("xyz")}
-        tables = core_grid.auto_grid_tables(
-            ranges, geometries, materials, (f_lo, f_hi),
-            ppw=core_grid.DEFAULT_PPW if n is None else n, growth=growth)
-        for a, table in tables.items():
-            setattr(d, f"{a}_spacing", table)
+                "auto_grid(solver='mode'): the mode-side planner copy is "
+                "not migrated yet (LEDGER L-62) — hand-fill the spacing "
+                "tables, or use the fdtd solver")
+        jid = self._run_solver(name, build=True, plan=True, expect="fdtd")
+        grid = self._job_digest_grid(jid)
+        tables = grid.get("tables")
+        axes = grid.get("axes")
+        if not tables or not axes:
+            raise RuntimeError(
+                f"auto_grid: the build report for job {jid} carries no "
+                f"grid.tables/grid.axes — the server stack predates "
+                f"protocol 2.0.10 (upgrade the relay/cluster wheels and "
+                f"retry)")
+        envlp = self._model.envelope(name)
+        d = envlp.domain
+        for a in "xyz":
+            setattr(d, f"{a}_spacing", [dict(t) for t in tables[a]])
         # 段表与 dx 全局互斥（wire 422）：auto 产物三轴全表 → 清均匀键
         d.dx = None
         d.dy = None
         d.dz = None
-        return {a: len(t) for a, t in tables.items()}
+        self._env.emit(ipc.out(
+            "auto-grid: " + ", ".join(f"{a}={len(tables[a])} segments"
+                                      for a in "xyz"),
+            kind=ipc.OUT_KIND_GRIDAXES,
+            data={"job_id": jid, "axes": axes}))
+        return {a: len(tables[a]) for a in "xyz"}
+
+    def _job_digest_grid(self, jid):
+        """终态 digest 的 compute.grid（statuses 透传，P1-21——SDK 不解
+        释 digest 其余部分，只取本动词的回执）。"""
+        for st in self._env.client().job_statuses([jid]):
+            dg = st.get("digest") or {}
+            grid = (dg.get("compute") or {}).get("grid")
+            if grid is not None:
+                return grid
+        return {}
 
     def _default_solver_name(self):
         from ..core.model.handle import DEFAULT_SOLVER
@@ -1053,7 +1011,7 @@ class Surface:
         return self._run_solver("fdtd", n_gpu=n_gpu, build=True,
                                 expect="fdtd")
 
-    def _run_solver(self, solver, *, n_gpu=None, build=False,
+    def _run_solver(self, solver, *, n_gpu=None, build=False, plan=False,
                     expect="fdtd"):
         # verb↔kind guard (2026-11-24): solver names are document labels;
         # the wire carries the kind — a name declared under another kind
@@ -1068,7 +1026,8 @@ class Surface:
         env = self._env
         cfg = self._model.to_config(solver)
         chain._validate([cfg])
-        jid = chain.submit(env, self._model, cfg, n_gpu=n_gpu, build=build)
+        jid = chain.submit(env, self._model, cfg, n_gpu=n_gpu, build=build,
+                           plan=plan)
         env.emit(ipc.out(ROW_SUBMIT_ONE.format(id=jid)))
         staged = chain.stage(env, self._model, [jid])
         staged_digest = digest(staged)
@@ -1183,13 +1142,8 @@ class _SolverChildren:
                              f"{', '.join(sorted(_SRC_TYPES))})")
         env = self._env()
         env.sources._add(type, name)
-        # 新 source 默认继承全局（2026-11-28 站长拍）：Use global 初始 on，
-        # GUI/脚本同路（快照回来 use_global=True）。想独立就显式关：
-        # GUI 开关或 set('global_source', sources=[...]) 去掉 id。
-        sid = env._source[-1].id
-        gs = self._s._model._global_source
-        if sid not in gs.setdefault("sources", []):
-            gs["sources"].append(sid)
+        # 跟随全局 = source 自己的 use_global 槽（None = 自动：没写时域字段
+        # 就跟随）。不再有文档级名单（2026-11-30 站长拍）。
         return f"{self._name}.{name}"
 
     def add_monitor(self, name, type):  # noqa: A002
@@ -1199,13 +1153,6 @@ class _SolverChildren:
                              f"{', '.join(sorted(_MON_TYPES))})")
         env = self._env()
         env.monitors._add(type, name)
-        # 新 freq monitor 默认继承全局 monitor（同 source 先例）：
-        # freq 型才有频谱；time/index 不入名单
-        if type == "freq":
-            mid = env._monitor[-1].id
-            gm = self._s._model._global_monitor
-            if mid not in gm.setdefault("monitors", []):
-                gm["monitors"].append(mid)
         return f"{self._name}.{name}"
 
     def add_mesh(self, name):
