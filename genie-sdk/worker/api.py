@@ -3,13 +3,14 @@
 One address grammar, one write verb, one read verb:
 
     genie.add_parameter / add_material / add_geometry / add_attribute /
-    add_analysis / add_sweep / add_solver / <solver>.add_source /
-    add_monitor / add_mesh
+    add_analysis / add_sweep / add_structure / add_solver /
+    <solver>.add_source / add_monitor / add_mesh
     genie.set(addr, **fields)           # the ONLY write channel
     genie.get(addr[, field])            # the ONLY read verb — two tables
     genie.remove(addr)
     genie.fit_material(name)            # explicit library fit
-    genie.run_fdtd() / run_mode(name) / build_fdtd() / run_sweep(name) / run_analysis(name)
+    genie.run_fdtd() / run_mode(name) / build_fdtd() / build_structure(name) /
+    run_sweep(name) / run_analysis(name)
     genie.save(path=None) / open(path)
 
 ``get`` is **ambidextrous**: the field is looked up in the object's config
@@ -47,11 +48,12 @@ from genie import ipc
 from genie.core import archive
 from genie.core import material as core_material
 from genie.core import results as core_results
+from genie.core import structurelib as core_structurelib
 from genie.core.model import Model
 from genie.core.model.draft import digest
 from genie.net import GenieJobError
 
-from . import chain, post, sweep as sweep_mod
+from . import chain, post, structure as structure_mod, sweep as sweep_mod
 from .chain import (ROW_CANCELED, ROW_DONE, ROW_FAILED,
                     ROW_SUBMIT_ONE)
 from genie.net import TERMINAL_OK
@@ -61,7 +63,7 @@ _SEG = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
 #: top-level families of the user surface
 _FAMILIES = ("parameter", "material", "geometry", "attribute", "analysis",
-             "sweep")
+             "sweep", "structure")
 
 #: material types accepted by ``add_material`` (wire type in parentheses)
 _MAT_TYPES = {"const": "const", "lorentz": "lorentz", "library": "lorentz"}
@@ -176,6 +178,9 @@ class Surface:
                     for k, v in self._env.post_recipes.items()}
         if family == "sweep":
             return {k: v for k, v in self._env.sweeps.items()}
+        if family == "structure":
+            return {k: v for k, v in
+                    getattr(self._env, "structures", {}).items()}
         return {}
 
     def _solver_children(self, solver):
@@ -287,6 +292,7 @@ class Surface:
                     f"library {library!r} is not in the local n-k library "
                     f"(use genie.list_library_materials())")
         self._model.materials._add(_MAT_TYPES[type], name)
+        self._tag_owner("material", name)
         if type == "library":
             self._mat_meta[name] = {"library": library, "band": None,
                                     "tolerance": 0.1, "max_poles": 10,
@@ -301,6 +307,7 @@ class Surface:
                 f"geometry type {type!r} is invalid (expected: "
                 f"{', '.join(sorted(_GEO_TYPES))})")
         self._model.geometry._add(type, name)
+        self._tag_owner("geometry", name)
         return f"geometry.{name}"
 
     def add_attribute(self, name, type="matrix_frame"):  # noqa: A002
@@ -331,6 +338,49 @@ class Surface:
                                   "n_gpu": None, "on_failure": "continue"}
         sweep_mod.sync_sweeps(self._env)
         return f"sweep.{name}"
+
+    def _tag_owner(self, family, name):
+        """Q12 owner accounting: while a structure build runs
+        (``env._structure_ctx``), every geometry / material the add verbs
+        create is stamped with the active structure's name — the foreign
+        key on the child (rebuild = delete same-owner + regenerate)."""
+        owner = getattr(self._env, structure_mod.CTX_ATTR, None)
+        if owner is None:
+            return
+        item = self._family_members(family).get(name)
+        if item is not None:
+            item.owner = owner
+
+    def add_structure(self, name=None, *, library=None):
+        """Q12：建结构组条目。``library`` 给定时从随包库导入（清单 =
+        默认 inputs；脚本是**纯脚本正文**——直接跑，无 def 包裹；装齐即
+        build）。省 name = 自动名（structure / structure_2 …）。先解析
+        库条目、后动注册表——未知库名不留半条目。"""
+        entry = None
+        if library is not None:
+            if name is not None and name != library:
+                raise ValueError(
+                    f"add_structure(name={name!r}, library={library!r}): "
+                    f"the name must equal the library entry")
+            name = library
+            entry = core_structurelib.load_structure_entry(library)
+        if name is None:                     # GUI 便利：structure/structure_2 …
+            taken = getattr(self._env, "structures", {})
+            name = "structure"
+            i = 1
+            while name in taken:
+                i += 1
+                name = f"structure_{i}"
+        self._ensure_free(name, "structure")
+        structure_mod.add_verb(self._env, name)
+        if entry is not None:
+            parsed = structure_mod.parse_entry(entry["script"], name)
+            self._env.structures[name]["script"] = entry["script"]
+            self._env.structures[name]["inputs"] = {
+                p: entry["inputs"].get(p) for p in parsed["params"]}
+            structure_mod.sync_structures(self._env)
+            structure_mod.build(self._env, name)
+        return f"structure.{name}"
 
     def add_solver(self, name=None, type=None):  # noqa: A002
         type = type or name
@@ -645,6 +695,90 @@ class Surface:
         self._env.sweeps[t.name] = rec
         sweep_mod.sync_sweeps(self._env)
 
+    def _set_structure(self, t, fields):
+        """Q12 写通道（A 案：档内是**完整函数文本**）：
+
+        - ``script=<文本或 .py 路径>``：整份函数导入（头部的参数表回填
+          输入表；已有同名输入值保留，新参数置 None=未填）；
+        - ``body=<函数体文本>``：GUI 脚本格的写腿——按**当前输入表**的
+          参数重写函数头，只换体；
+        - ``<param>=<值>``：写参数值（参数名 = 函数头形参，不一致即
+          重写头部）；``None`` = 删除该参数（头部随之收缩）。
+
+        写即重建：script 非空即 build（缺值=None 的参数 quiet 拒绝——
+        见 structure.build）。"""
+        entry = self._env.structures[t.name]
+        fields = dict(fields)
+        pos = fields.pop("position", None)
+        if pos is not None:
+            ok = (isinstance(pos, (list, tuple)) and len(pos) == 3
+                  and all(isinstance(v, (int, float))
+                          and not isinstance(v, bool) for v in pos))
+            if not ok:
+                raise ValueError(
+                    f"{t.addr()}.position: expected [x, y, z] numbers in "
+                    f"metres, got {pos!r}")
+            entry["position"] = [float(v) for v in pos]
+        if "enabled" in fields:
+            en = fields.pop("enabled")
+            if en is not None and not isinstance(en, bool):
+                raise ValueError(
+                    f"{t.addr()}.enabled: expected True / False / None, "
+                    f"got {en!r}")
+            entry["enabled"] = en
+        if "script" in fields:
+            val = fields.pop("script")
+            if not isinstance(val, str) or not val.strip():
+                raise ValueError(
+                    f"{t.addr()}.script: expected function text or a .py "
+                    f"file path")
+            code = val
+            if "\n" not in val and val.endswith(".py"):
+                if not Path(val).is_file():
+                    raise ValueError(
+                        f"{t.addr()}.script: cannot read structure script "
+                        f"file {val!r}")
+                code = Path(val).read_text(encoding="utf-8")
+            parsed = structure_mod.parse_entry(code, t.name)
+            old = entry.get("inputs") or {}
+            entry["script"] = code
+            entry["inputs"] = {p: old.get(p) for p in parsed["params"]}
+        if "body" in fields:
+            body = fields.pop("body")
+            if not isinstance(body, str):
+                raise ValueError(f"{t.addr()}.body: expected text")
+            params = list(entry.get("inputs") or {})
+            entry["script"] = structure_mod.compose_script(
+                t.name, params, body)
+        if fields:
+            for k in fields:
+                if not re.fullmatch(r"[A-Za-z_]\w*", k):
+                    raise ValueError(
+                        f"{t.addr()}.{k}: input names must be Python "
+                        f"identifiers (they become the function's "
+                        f"parameters)")
+            for k, v in fields.items():
+                if v is None:                 # None = 删除参数
+                    entry.setdefault("inputs", {}).pop(k, None)
+                    continue
+                if not isinstance(v, (str, bool, int, float, list, dict)):
+                    raise ValueError(
+                        f"{t.addr()}.{k}: input values must be scalar / "
+                        f"str / list / dict, got {type(v).__name__}")
+                entry.setdefault("inputs", {})[k] = v
+            if entry.get("script"):
+                parsed = structure_mod.parse_entry(entry["script"], t.name)
+                entry["script"] = structure_mod.compose_script(
+                    t.name, list(entry.get("inputs") or {}), parsed["body"])
+        structure_mod.sync_structures(self._env)
+        if entry.get("script"):
+            try:
+                structure_mod.build(self._env, t.name)
+            except RuntimeError as e:
+                if "needs input(s)" not in str(e):
+                    raise
+                # 缺值参数：只记账（表格逐行填值时不该每一步都报错）
+
     @staticmethod
     def _only(t, fields, allowed):
         bad = [k for k in fields if k not in allowed]
@@ -821,6 +955,32 @@ class Surface:
     def _get_sweep(self, t):
         return dict(self._env.sweeps[t.name])
 
+    def _get_structure(self, t):
+        """Q12 读面：函数文本 + 函数体 + 参数表 + 值 + 当前产物清单。
+        ``complete`` = 每个形参都有值（缺值 → build 拒绝）。"""
+        entry = getattr(self._env, "structures", {}).get(t.name) or {}
+        code = entry.get("script") or ""
+        try:
+            parsed = structure_mod.parse_entry(code, t.name) if code \
+                else {"params": [], "body": ""}
+        except Exception:                     # noqa: BLE001 — read is total
+            parsed = {"params": [], "body": ""}
+        inputs = dict(entry.get("inputs") or {})
+        pos = entry.get("position") or [0.0, 0.0, 0.0]
+        products = [f"geometry.{it.name}" for it in self._model._geometry
+                    if getattr(it, "owner", None) == t.name] \
+            + [f"material.{it.name}" for it in self._model._materials
+               if getattr(it, "owner", None) == t.name]
+        return {"script": code,
+                "body": parsed["body"],
+                "params": parsed["params"],
+                "inputs": inputs,
+                "position": list(pos),
+                "enabled": entry.get("enabled"),
+                "complete": all(inputs.get(p) is not None
+                                for p in parsed["params"]),
+                "products": products}
+
     def remove(self, addr):
         try:
             t = self._resolve(addr)
@@ -846,6 +1006,8 @@ class Surface:
         elif t.kind == "sweep":
             self._env.sweeps.pop(t.name, None)
             sweep_mod.sync_sweeps(self._env)
+        elif t.kind == "structure":
+            structure_mod.delete_verb(self._env, t.name)
         elif t.kind == "solver":
             # 声明制对称（2026-11-24 站长拍）：删求解器 = 其包络整体
             # 消失（domain/source/monitor/mesh 级联——它们住在包络里）；
@@ -1070,29 +1232,48 @@ class Surface:
     def run_analysis(self, name=None, call=post.UNSET):
         return post.run_verb(self._env, name, call)
 
+    def build_structure(self, name):
+        """Q12：显式重建（= set 触发的同一台机器；重开档后、手改产物
+        漂移后收敛）。返回产物地址清单。"""
+        entry = getattr(self._env, "structures", {}).get(name)
+        if entry is None:
+            raise ValueError(
+                f"build_structure({name!r}): no such structure (existing: "
+                f"{self._names_hint(getattr(self._env, 'structures', {}))})")
+        return structure_mod.build(self._env, name)
+
     # ══════════════════════════════════════════════════════════════
     # document commands
     # ══════════════════════════════════════════════════════════════
 
     def _new(self):
-        """Blank document (File → New): empty model, no doc path, recipes and
-        sweep accounts cleared. Internal bridge (no user-facing verb change);
-        the GUI refreshes from the cfg snapshot exec always emits."""
+        """Blank document (File → New): empty model, no doc path, recipes,
+        sweeps and structure accounts cleared. Internal bridge (no
+        user-facing verb change); the GUI refreshes from the cfg
+        snapshot exec always emits."""
         env = self._env
         env.model = Model()
         env.doc_path = None
         env.post_recipes = {}
         env.sweeps = {}
+        env.structures = {}
+        env.structure_status = {}
+        env.structure_log = {}
         return True
 
     def save(self, path=None):
         env = self._env
         target = path or env.doc_path
+        if not target:
+            raise ValueError(
+                "save: no document path — pass one "
+                "(genie.save('<name>.gensim>'))")
         cfg = self._model.to_document()
         archive.save(target, simconfig=cfg,
                      state=chain.state_for(cfg, self._model.last_id, []),
                      carry_result_from=env.doc_path,
-                     post_recipes=env.post_recipes, sweeps=env.sweeps)
+                     post_recipes=env.post_recipes, sweeps=env.sweeps,
+                     structures=env.structures)
         env.doc_path = target
         return target
 
@@ -1114,6 +1295,23 @@ class Surface:
             env.sweeps = archive.read_sweeps(path)
         except Exception:                       # noqa: BLE001 — lenient restore
             env.sweeps = {}
+        try:
+            env.structures = archive.read_structures(path)
+        except Exception:                       # noqa: BLE001 — lenient restore
+            env.structures = {}
+        # 归一旧形态条目（残缺 = 空槽，不炸恢复）
+        for _n, _v in list(env.structures.items()):
+            if not isinstance(_v, dict):
+                _v = {}
+            env.structures[_n] = {
+                "script": _v.get("script") or "",
+                "inputs": _v.get("inputs") or {},
+                "position": list(_v.get("position") or [0.0, 0.0, 0.0]),
+                "enabled": _v.get("enabled")}
+        # 惰性恢复（Q12 待拍③）：产物已随 simconfig 在位，不自动重跑；
+        # 要重建走 genie.build_structure(name)。
+        env.structure_status = {}
+        env.structure_log = {}
         object.__setattr__(self, "_model", model)
         env.api_state = {"mat_meta": {}}
         object.__setattr__(self, "_state", env.api_state)

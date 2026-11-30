@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "genie-sdk"
-version = "2.0.9a1"
+version = "2.0.10a1"
 description = "GENIE SDK v2 — build photonic FDTD simulations in Python, submit them to cloud GPUs, and keep results plus custom post_analyze in one portable .gensim document; local Studio included"
 # PEP 639 SPDX form requires setuptools>=77; LICENSE ships with the repo and the wheel.
 license = "Apache-2.0"
@@ -59,7 +59,7 @@ package-dir = { genie = "genie-sdk", genie_protocol = "protocol/genie_protocol" 
 # `genie studio` answers 404 on `/` — the release gate in tools/publish.py
 # now blocks that. static/MODMAP.md is internal and stays out.
 [tool.setuptools.package-data]
-genie = ["resources/materials/*.yml",
+genie = ["resources/materials/*.yml", "resources/structures/*.py",
          "static/*.js", "static/*.html", "static/*.css",
          "static/modules/*.js", "static/core/*.js", "static/views/*.js",
          "static/vendor/*.js", "static/vendor/*.md",

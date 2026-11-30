@@ -13,7 +13,7 @@ import { iconEl } from "../icons.js";
 import { renderInspector } from "./inspector.js";
 import { previewEl } from "../views/previews.js";
 import { animate, initScene } from "./scene.js";
-import { renderPythonHighlight } from "./script.js";
+import { attachCodeEditor } from "../views/codeedit.js";
 import { cfg, scene, toast } from "./state.js";
 
 import { buildToolbar, syncViewMirror } from "./toolbar.js";
@@ -202,55 +202,10 @@ document.querySelectorAll("[data-preview]").forEach((b) => {
 /* 文件 I/O 直上工具栏的转发块已删（L-35）：$("import-cfg") 在
  * index.html 里本就不存在——原块点击即抛。文件腿随 M6 重接。 */
 
-/* 行号 gutter（站长反馈找回）：white-space:pre 保证逻辑行=视觉行，
- * scrollTop 同步零漂移。行数变化才重建数字，滚动只做 transform。
- * 2026-10-21：同一钩子兼管「语法高亮镜像层」——<pre id="code-hl"> 与
- * textarea 同字号同 padding 叠在底层，滚动/输入/程序化赋值三条路径统一刷新。 */
-{
-  const ta = $("code-editor");
-  const gutter = document.createElement("div");
-  gutter.id = "code-gutter";
-  gutter.setAttribute("aria-hidden", "true");
-  const inner = document.createElement("div");
-  inner.className = "gutter-inner";
-  gutter.appendChild(inner);
-  ta.parentNode.insertBefore(gutter, ta);
-
-  const hl = document.createElement("pre");
-  hl.id = "code-hl";
-  hl.className = "code-hl";
-  hl.setAttribute("aria-hidden", "true");
-  ta.parentNode.insertBefore(hl, ta);
-
-  let lastLines = -1;
-  const gutterSync = () => {
-    const n = ta.value.split("\n").length;
-    if (n !== lastLines) {
-      const frag = document.createDocumentFragment();
-      for (let i = 1; i <= n; i++) {
-        const d = document.createElement("div");
-        d.textContent = i;
-        frag.appendChild(d);
-      }
-      inner.replaceChildren(frag);
-      lastLines = n;
-    }
-    inner.style.transform = "translateY(" + (-ta.scrollTop) + "px)";
-    try { renderPythonHighlight(hl, ta.value); } catch { /* 着色失败不影响编辑 */ }
-    hl.scrollTop = ta.scrollTop;
-    hl.scrollLeft = ta.scrollLeft;
-  };
-  ta.addEventListener("scroll", gutterSync, { passive: true });
-  ta.addEventListener("input", gutterSync);
-  /* 程序化赋值（示例载入/放弃编辑恢复）不触发 input——拦 value setter */
-  const taVal = Object.getOwnPropertyDescriptor(
-    window.HTMLTextAreaElement.prototype, "value");
-  Object.defineProperty(ta, "value", {
-    get() { return taVal.get.call(this); },
-    set(v) { taVal.set.call(this, v); gutterSync(); },
-  });
-  gutterSync();
-}
+/* 行号 gutter + 语法高亮镜像（唯一实现住 views/codeedit.js；结构卡的
+ * 函数体编辑器用同一套）。2026-10-21：同一钩子兼管两件事——行号与高亮
+ * 镜像层 <pre id="code-hl"> 与 textarea 同字号同 padding 叠在底层。 */
+attachCodeEditor($("code-editor"), { interceptValueSetter: true });
 
 /* 脚本面板：唯一活编辑面（terminal 战役：运行 = 整体 exec，运行即生效）。
  * 快捷键（2026-10-14 精简）：Ctrl/Cmd+Enter = 运行；Ctrl+S 仅拦截浏览器

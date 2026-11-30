@@ -29,7 +29,8 @@ from typing import Iterable
 __all__ = ["STATE_KEYS", "Writer", "save", "inject_result", "read_config",
            "read_state", "result_jobs", "extract_result", "read_recipes",
            "write_recipes", "read_sweeps", "write_sweeps", "inject_post",
-           "remove_post", "post_names", "read_post"]
+           "remove_post", "post_names", "read_post",
+           "read_structures", "write_structures"]
 
 _CONFIG_MEMBER = "simconfig.json"
 _STATE_MEMBER = "state.json"
@@ -44,6 +45,11 @@ _RECIPE_MEMBER = "post_analyze.json"
 #: ``{name: {parameters, mode, n_gpu, on_failure}}``; the authoritative
 #: copy lives in the main document (never sent over the wire).
 _SWEEPS_MEMBER = "sweeps.json"
+#: Named structure definitions (Q12): ``structures.json`` at the document
+#: root — ``{name: {script, inputs}}``; the authoritative copy lives in
+#: the main document (products are ordinary model components, carried by
+#: simconfig; never sent over the wire).
+_STRUCTURES_MEMBER = "structures.json"
 _POST_PREFIX = "post/"
 _POST_SUFFIX = ".npz"
 _COPY_CHUNK = 1 << 20                      # streaming copy chunk size (used when carrying over result members)
@@ -151,6 +157,13 @@ class Writer:
         >= 1 entry (empty = the member is not written)."""
         self._write_small(_SWEEPS_MEMBER, sweeps)
 
+    def write_structures(self, structures: dict) -> None:
+        """``structures.json`` (small member at the document root,
+        DEFLATED) — the named structure definitions ``{name: {script,
+        inputs}}`` (Q12); content is opaque; written only when there is
+        >= 1 entry (empty = the member is not written)."""
+        self._write_small(_STRUCTURES_MEMBER, structures)
+
     def _claim_result(self, name: str) -> None:
         if name in self._result_names:
             raise ValueError(
@@ -199,7 +212,7 @@ class Writer:
 
 def save(path, *, simconfig: dict, state: dict,
          carry_result_from=None, result=None, post_recipes=None,
-         sweeps=None) -> None:
+         sweeps=None, structures=None) -> None:
     """One-step save (a composition shell over Writer; staging = this
     function called without result arguments). ``result =
     (job_id, chunks)`` writes a new result (streamed);
@@ -207,7 +220,9 @@ def save(path, *, simconfig: dict, state: dict,
     included); ``post_recipes = {name: {code, script}}`` writes the recipe
     member (None / empty = not written = clear semantics; the current
     in-memory value is passed in by the caller); ``sweeps = {name: def}``
-    writes the sweep-definitions member the same way; result and carry are
+    writes the sweep-definitions member the same way; ``structures =
+    {name: {script, inputs}}`` writes the structure-definitions member
+    (Q12) the same way; result and carry are
     mutually exclusive (a usage-shape rule, not a member cap — multiple
     members are achieved through repeated ``stream_result`` /
     ``inject_result`` calls on Writer)."""
@@ -222,6 +237,8 @@ def save(path, *, simconfig: dict, state: dict,
             w.write_recipes(post_recipes)
         if sweeps:
             w.write_sweeps(sweeps)
+        if structures:
+            w.write_structures(structures)
         if carry_result_from is not None:
             w.carry_result(carry_result_from)
         if result is not None:
@@ -273,6 +290,15 @@ def read_sweeps(path) -> dict:
         if _SWEEPS_MEMBER not in z.namelist():
             return {}
         return json.loads(z.read(_SWEEPS_MEMBER).decode("utf-8"))
+
+
+def read_structures(path) -> dict:
+    """``structures.json`` → ``{name: {script, inputs}}`` (Q12); member
+    absent → ``{}`` (content is opaque, restoration belongs to worker)."""
+    with zipfile.ZipFile(path) as z:
+        if _STRUCTURES_MEMBER not in z.namelist():
+            return {}
+        return json.loads(z.read(_STRUCTURES_MEMBER).decode("utf-8"))
 
 
 def post_names(path) -> "list[str]":
@@ -457,6 +483,14 @@ def write_sweeps(path, sweeps: dict) -> None:
     write into the document immediately). An empty dict removes the
     member."""
     _rewrite_small(path, _SWEEPS_MEMBER, sweeps)
+
+
+def write_structures(path, structures: dict) -> None:
+    """Atomically write the structure definitions into an existing
+    `.gensim` (**replaces only** the ``structures.json`` member; the
+    structure verbs write into the document immediately, Q12). An empty
+    dict removes the member."""
+    _rewrite_small(path, _STRUCTURES_MEMBER, structures)
 
 
 def remove_post(path, name: str) -> None:

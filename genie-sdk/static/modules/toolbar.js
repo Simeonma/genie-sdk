@@ -4,6 +4,7 @@ import { previewEl } from "../views/previews.js";
 import { cfg } from "./state.js";
 import { exitResult, resultMode } from "./result.js";
 import { runBuild, runMode, runModel } from "./term.js";
+import { selectObj } from "./inspector.js";
 /* modules/toolbar.js — 工具条（M1 重接：按钮 → exec → 公开动词）
  *
  * 本批接回（Q44 白名单：add_solver / run_fdtd / build_fdtd / run_mode）：
@@ -180,6 +181,90 @@ export function buildToolbar() {
     geoBtns.appendChild(mkGeoBtn("ellipse_z", "Ellipse"));
     geoBtns.appendChild(mkGeoBtn("ring_z", "Ring"));
     geoBtns.appendChild(mkGeoBtn("polygon_z", "Polygon"));
+    /* Q12 参数化结构组：新建 = 菜单（Blank + 随包结构库条目，
+     * resources/structures/*.py；库名 = 结构名 = 入口函数名）。选中后
+     * exec add_structure（库条目走 library=，装齐即 build——带默认值
+     * 的参数不算缺输入），再按快照选中进面板。 */
+    const stBtn = document.createElement("button");
+    stBtn.className = "tb-btn tb-add";
+    stBtn.type = "button";
+    stBtn.title = "New parameterized structure group "
+      + "(genie.add_structure): blank, or from the bundled library";
+    stBtn.setAttribute("aria-label", "Structure group");
+    stBtn.appendChild(previewEl("structure"));
+
+    const pickStructure = (name, left) => {
+      const idx = ((cfg && cfg.structures) || [])
+        .findIndex((r) => r.name === name);
+      if (idx >= 0) { selectObj("structure", idx); return; }
+      if (left > 0) setTimeout(() => pickStructure(name, left - 1), 250);
+    };
+    const addStructure = (library) => {
+      let name = library;
+      if (!name) {
+        const taken = new Set(((cfg && cfg.structures) || [])
+          .map((r) => r.name));
+        name = "structure";
+        let i = 1;
+        while (taken.has(name)) { i += 1; name = "structure_" + i; }
+      }
+      const call = library
+        ? "genie.add_structure(library=" + JSON.stringify(library) + ")"
+        : "genie.add_structure(" + JSON.stringify(name) + ")";
+      exec(call, { echo: true })
+        .then(() => pickStructure(name, 8)).catch(() => {});
+    };
+    const closeMenu = () => {
+      const m = document.querySelector(".tb-menu");
+      if (m) m.remove();
+      document.removeEventListener("click", closeMenu);
+      document.removeEventListener("keydown", onKey);
+    };
+    const onKey = (e) => { if (e.key === "Escape") closeMenu(); };
+    const openMenu = () => {
+      closeMenu();
+      const lib = (cfg && cfg.structure_library) || [];
+      const menu = document.createElement("div");
+      menu.className = "tb-menu";
+      menu.setAttribute("role", "menu");
+      const item = (label, sub, onClick) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "tb-menu-item";
+        b.setAttribute("role", "menuitem");
+        b.appendChild(document.createTextNode(label));
+        if (sub) {
+          const s = document.createElement("span");
+          s.className = "tb-menu-sub";
+          s.textContent = sub;
+          b.appendChild(s);
+        }
+        b.addEventListener("click", (e) => {
+          e.stopPropagation();
+          closeMenu();
+          onClick();
+        });
+        menu.appendChild(b);
+      };
+      item("Blank structure", "", () => addStructure(null));
+      for (const rec of lib) {
+        item(rec.name || "?", rec.description || "",
+          () => addStructure(rec.name));
+      }
+      const r = stBtn.getBoundingClientRect();
+      menu.style.left = Math.max(8, r.left) + "px";
+      menu.style.top = (r.bottom + 4) + "px";
+      document.body.appendChild(menu);
+      setTimeout(() => {
+        document.addEventListener("click", closeMenu);
+        document.addEventListener("keydown", onKey);
+      }, 0);
+    };
+    stBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openMenu();
+    });
+    geoBtns.appendChild(stBtn);
   }
 
   const fdtdRun = $("tb-fdtd-run-btns");

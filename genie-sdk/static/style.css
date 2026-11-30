@@ -1380,7 +1380,7 @@ body.auth-locked #v2-conn { background: transparent; }
 /* 行号 gutter（results-tabs 轮找回；2026-10-10 二修：旧覆盖层方案在
  * textarea 横向滚动时文字滑进数字区=重叠——改独立列，构造上无重叠。
  * 行高与 textarea 同字体同步（12.5px/1.75），scrollTop 经 transform 镜像 */
-#code-gutter {
+#code-gutter, .code-gutter {
   flex: 0 0 40px;
   width: 40px;
   overflow: hidden;
@@ -1393,7 +1393,79 @@ body.auth-locked #v2-conn { background: transparent; }
   color: #3A424B;
   border-right: 1px solid var(--border-soft);
 }
-#code-gutter .gutter-inner { will-change: transform; padding-right: 9px; }
+#code-gutter .gutter-inner, .code-gutter .gutter-inner {
+  will-change: transform; padding-right: 9px;
+}
+/* 结构卡里的函数体编辑器（与 Script 面板同一套 .code-editor/.code-hl）：
+ * 固定高度、圆角细框——面板里的一块代码面，不是通栏。 */
+/* 结构卡 Inputs | Script 页签（2026-11-30 站长拍：纵向是稀缺轴，两张
+ * 卡切换而非叠放）。与 dock-tab 同一视觉语言，缩到面板尺度。 */
+.pane-tabs {
+  display: flex; align-items: stretch; gap: 2px;
+  margin: 4px 0 0; border-bottom: 1px solid var(--border-soft);
+}
+.pane-tab {
+  display: inline-flex; align-items: center; padding: 5px 12px;
+  /* 与表格题目同套（2026-11-30 站长拍：12px 次级，不全大写） */
+  font-size: var(--fs-xs); font-weight: 400;
+  letter-spacing: normal; text-transform: none;
+  color: var(--text-secondary); background: none; border: 0;
+  border-bottom: 2px solid transparent; cursor: pointer;
+  font-family: inherit;
+}
+.pane-tab:hover { color: var(--text-primary); background: var(--bg-hover); }
+.pane-tab.active {
+  color: var(--text-primary); border-bottom-color: var(--accent);
+}
+.pane-tab-body { padding-top: 8px; }
+/* 代码面竖直拖高（2026-11-30 站长拍）：默认隐形，hover 才出一条细线 */
+.struct-code-grip {
+  height: 10px; margin: -4px 0 8px;
+  cursor: ns-resize;
+}
+.struct-code-grip::after {
+  content: ""; display: block; height: 2px; margin: 4px 0;
+  border-radius: 1px; background: transparent;
+  transition: background .12s;
+}
+.struct-code-grip:hover::after { background: var(--border); }
+/* Build 日志：终端样式只读输出区（代码框下方；无输入行） */
+.struct-log {
+  height: 132px; overflow-y: auto;
+  margin: 4px 0 0; padding: 6px 12px;
+  font: 12.5px/1.6 var(--font-mono);
+  color: var(--text-primary); background: var(--bg-secondary);
+  border-top: 1px solid var(--border-soft);
+  white-space: pre-wrap; word-break: break-word;
+}
+.struct-log-line.muted { color: var(--text-muted); font-family: var(--font); font-size: var(--fs-xs); }
+.struct-log-line.err { color: var(--danger); }
+.struct-code-card {
+  position: relative;
+  height: 420px;
+  border: 1px solid var(--border-soft);
+  border-radius: 4px;
+  margin: 2px 0 10px;
+  /* 单滚动容器（2026-11-30）：textarea 自增高，卡片滚动带动行号/高亮/
+   * 光标一起走——两层滚动同步会让光标与字形错位。 */
+  overflow-y: auto;
+  display: flex;
+  align-items: flex-start;
+}
+.code-wrap { position: relative; flex: 1 1 auto; min-width: 0; }
+.struct-code-card .code-gutter { align-self: flex-start; }
+.struct-code-card .code-hl { inset: 0; }
+/* 检查器通用 textarea 约束（.card-body textarea：60px/11px/带框）不适用
+ * 于脚本面——结构卡函数体与 Script 面板同字体/同间距/无框通栏。 */
+.struct-code-card textarea.code-editor {
+  width: 100%; min-width: 0; box-sizing: border-box;
+  height: auto; padding: 10px 14px 24px; resize: none;
+  background: transparent; color: transparent;
+  caret-color: var(--text-primary);
+  border: none; border-radius: 0;
+  font: 12.5px/1.75 var(--font-mono);
+  overflow: hidden;
+}
 
 /* Run 节提交面板（2026-08-31au 方案A：执行归 run，第四栏净化为纯代码） */
 
@@ -2681,3 +2753,16 @@ option:checked { background: var(--bg-tertiary); color: var(--text-primary); }
 .card.is-disabled .pane-body { opacity: .55; }
 .tree-item.is-disabled .tree-label { opacity: .55; }
 .tree-item.is-disabled .tree-pv { opacity: .45; }
+/* Q12：工具栏新建菜单（Structure：Blank + 随包库条目） */
+.tb-menu {
+  position: fixed; z-index: 60; min-width: 220px; max-width: 360px;
+  background: #fff; border: 1px solid #D6DCE3; border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(20, 30, 40, .12); padding: 4px;
+}
+.tb-menu-item {
+  display: block; width: 100%; text-align: left; border: 0;
+  background: none; padding: 7px 10px; font: inherit; font-size: 12px;
+  color: #1F2933; cursor: pointer; border-radius: 4px;
+}
+.tb-menu-item:hover { background: #F1F3F6; }
+.tb-menu-sub { color: #5E6A76; font-size: 11px; margin-left: 6px; }

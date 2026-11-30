@@ -125,10 +125,12 @@ def stage(env, model, ids, *, doc=None, cfg=None) -> str:
     allocator = model.last_id if doc is None else 0
     recipes = env.post_recipes if doc is None else None
     sweeps = env.sweeps if doc is None else None
+    structures = getattr(env, "structures", None) if doc is None else None
     archive.save(doc if doc is not None else env.doc_path,
                  simconfig=cfg,
                  state=state_for(cfg, allocator, ids),
-                 post_recipes=recipes, sweeps=sweeps)
+                 post_recipes=recipes, sweeps=sweeps,
+                 structures=structures)
     return cfg
 
 

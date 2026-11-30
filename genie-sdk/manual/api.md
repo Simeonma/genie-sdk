@@ -292,7 +292,54 @@ running (kept even on failure). After a successful `run_fdtd` every
 complete recipe runs automatically — one failing recipe prints one
 `post failed …` line and never blocks the run.
 
-### 4.4 The mode solver, and mode expansion
+### 4.4 Structures: parameterized geometry groups
+
+A structure is a named script + a dict of inputs — the dual of an
+analysis: analysis reads results, a structure **builds the model**.
+The entry function must be named after the structure and take `genie`
+first; the document stores the authoritative copy (later edits to the
+local file do nothing unless re-imported):
+
+```python
+genie.add_structure("pc")                       # empty placeholder
+genie.add_structure(library="ring_row")         # or import a bundled entry
+genie.set("structure.pc", script="recipes/pc.py")   # .py path or text
+genie.set("structure.pc", n=3, pitch=1e-6)      # inputs → auto rebuild
+genie.set("structure.pc", position=[1e-6, 0, 0])    # whole-group shift
+genie.build_structure("pc")                     # explicit rebuild
+genie.get("structure.pc")    # {script, body, params, inputs, position,
+                             #  products, complete}
+```
+
+`position` is the structure's overall shift: the code's own coordinates
+**plus** this position = the real placement (products are translated at
+build time; polygon vertices move, nan separators stay).
+
+The stored artifact is a real function — `def <name>(genie, p1, …):`
+plus its body (the Inputs table is the parameter list: adding or
+deleting a row rewrites the header, and opening an existing structure
+refills the table from the signature). Studio edits only the body
+(`set(addr, body=…)`).
+
+Writing the script or any input **rebuilds immediately** (the same
+write-through intuition as editing a box's `center`): products with
+this structure's `owner` tag are deleted, the script runs with the full
+`genie` handle, and every geometry / material it creates is re-stamped.
+Inputs missing → the entry just records (one line tells you what's
+missing); a mid-run failure leaves partial products — the next
+successful build cleans them. Products are ordinary model components:
+the submitted payload never mentions structures (the `owner` tag is
+stripped at the payload boundary). Input values may be expression
+strings (`pitch="L"`); they resolve at submit time like any numeric
+slot. Reopening a document restores products as-is (no auto rebuild).
+
+The bundled library (`genie-sdk/resources/structures/*.py`) holds
+ready-made entries: the file name is the structure name and the entry
+function name, so `genie.add_structure(library="ring_row")` imports it
+as `structure.ring_row` and builds immediately — parameters with
+defaults are not required, the signature is the input schema.
+
+### 4.5 The mode solver, and mode expansion
 
 The mode solver is an eigenproblem — no sources, no monitors:
 
@@ -324,7 +371,7 @@ e = genie.get("fdtd.tr", "expansion")   # .amplitudes, .powers,
 
 Device-level S-parameters are yours to compose from these.
 
-### 4.5 Global source and global monitor
+### 4.6 Global source and global monitor
 
 Shared excitation / shared measurement spectrum, held once at document
 level:
@@ -356,7 +403,7 @@ genie.set("fdtd.src2", use_global=False)   # this source carries its own band
 the source band; the band then has one owner) and `apodize={…}` (`None` =
 rectangular).
 
-### 4.5b Enabling and disabling objects
+### 4.7 Enabling and disabling objects
 
 Every geometry, material, source, monitor and mesh takes an `enabled`
 field — the on/off switch, not a delete:
@@ -373,7 +420,7 @@ enabled geometry still uses therefore surfaces as the ordinary
 dangling-material error — enable the material or disable that geometry
 too; nothing cascades silently.
 
-### 4.6 Grids
+### 4.8 Grids
 
 The base grid lives on the solver's domain (`dx/dy/dz`, or per-axis
 `x_spacing`-style segment tables — mutually exclusive). Named
@@ -426,6 +473,7 @@ global_source / global_monitor    document-level singletons
 | `add_geometry(name, type)` | box \| sphere \| cylinder \| ngon_z \| polygon_z \| ellipse_z \| ring_z |
 | `add_attribute(name, type="matrix_frame")` | matrix_frame (named frames, referenced by geometry) |
 | `add_analysis(name=None)` | — (None → auto-numbered) |
+| `add_structure(name=None)` | — (None → auto-numbered; script + inputs via `set`) |
 | `add_sweep(name)` | — |
 | `add_solver(name=None, type=None)` | fdtd \| mode |
 | `<solver>.add_source(name, type)` | plane_wave \| soft_source \| gaussian_beam \| mode |
@@ -466,7 +514,7 @@ genie.Rational(num=(a0, a1, a2), den=(b0, b1), axis=None)   # with zeros
 
 | verb | what it does |
 |---|---|
-| `add_parameter / add_material / add_geometry / add_attribute / add_analysis / add_sweep / add_solver` | create (identity + type only) |
+| `add_parameter / add_material / add_geometry / add_attribute / add_analysis / add_structure / add_sweep / add_solver` | create (identity + type only) |
 | `<solver>.add_source / add_monitor / add_mesh` | create solver children |
 | `set(addr, **fields)` / `set(addr, node)` | the only write (node: materials only) |
 | `get(addr[, field])` | the only read — config fields and result members |
@@ -475,6 +523,7 @@ genie.Rational(num=(a0, a1, a2), den=(b0, b1), axis=None)   # with zeros
 | `auto_grid(solver)` | one-shot spacing tables (kernel planner) |
 | `run_fdtd(n_gpu)` / `build_fdtd(n_gpu)` / `run_mode(name, n_gpu)` | run (build = dry build) |
 | `run_sweep(name)` | run a defined sweep → handle |
+| `build_structure(name)` | rebuild a structure's products (drift converge) |
 | `run_analysis(name, call)` | run recipe(s) |
 | `save(path)` / `open(path)` | document commands |
 | `list_library_materials()` / `load_nk(name, axis)` / `fit_nk(...)` / `assemble_nk(fits)` | material research path |

@@ -65,8 +65,8 @@ from .chain import (ROW_CANCELED, ROW_DONE, ROW_FAILED, ROW_POST_FAILED,
 from .post import UNSET, resolve_result
 
 __all__ = ["Genie", "bind", "load_model", "load_recipes", "load_sweeps",
-           "ROW_SUBMIT_ONE", "ROW_DONE", "ROW_FAILED", "ROW_CANCELED",
-           "ROW_POST_FAILED"]
+           "load_structures", "ROW_SUBMIT_ONE", "ROW_DONE", "ROW_FAILED",
+           "ROW_CANCELED", "ROW_POST_FAILED"]
 
 
 def load_model(doc_path) -> tuple[Model, dict]:
@@ -114,6 +114,29 @@ def load_sweeps(doc_path) -> dict:
             return archive.read_sweeps(doc_path)
         except Exception:                 # noqa: BLE001 — lenient restore
             return {}
+    return {}
+
+
+def load_structures(doc_path) -> dict:
+    """``.gensim`` → the named structure definitions ``{name: {script,
+    inputs}}`` (Q12); no document / member absent / unreadable → ``{}``
+    (lenient restore, the recipe set's rule). Legacy / partial entries
+    are normalized (missing slots = empty; a non-dict entry = both
+    empty)."""
+    if doc_path and os.path.isfile(doc_path):
+        try:
+            raw = archive.read_structures(doc_path)
+        except Exception:                 # noqa: BLE001 — lenient restore
+            return {}
+        out = {}
+        for name, val in raw.items():
+            val = val if isinstance(val, dict) else {}
+            out[name] = {"script": val.get("script") or "",
+                         "inputs": val.get("inputs") or {},
+                         "position": list(val.get("position")
+                                          or [0.0, 0.0, 0.0]),
+                         "enabled": val.get("enabled")}
+        return out
     return {}
 
 
@@ -483,6 +506,16 @@ class Genie:
 
     def add_sweep(self, name):
         return self._surface.add_sweep(name)
+
+    def add_structure(self, name=None, *, library=None):
+        """Q12：建结构组条目（``library=`` 从随包库导入；code / inputs
+        仍走 set）。"""
+        return self._surface.add_structure(name, library=library)
+
+    def build_structure(self, name):
+        """Q12：显式重建（重开档后 / 手改产物漂移后收敛）。
+        ``build_*`` 家族 = 构建模型（Q35 build_fdtd 同族）。"""
+        return self._surface.build_structure(name)
 
     def add_solver(self, name=None, type=None):  # noqa: A002
         return self._surface.add_solver(name, type)

@@ -68,11 +68,37 @@ export function renderTree() {
         if (item.name) sp.addr = "material." + item.name;
       });
     }
-    /* 共享结构（不属于任何求解器——Q15 分层）：几何单独一节 */
+    /* 共享结构（不属于任何求解器——Q15 分层）：几何单独一节。
+     * Q12 参数化结构组：结构组节点（点击进检查器）+ 其产物缩进在
+     * 组下（owner 分组，外键在子侧）；无主几何照旧平铺。 */
     const geoSp = folder("Structures", "structs", 1, "structure");
-    geoSp.hasKids = ((cfg && cfg.geometry) || []).length > 0;
+    const structures = (cfg && cfg.structures) || [];
+    const owned = (item) => !!(item && item.owner);
+    geoSp.hasKids = structures.length
+      + ((cfg && cfg.geometry) || []).filter((g) => !owned(g)).length > 0;
     if (open("structs")) {
+      structures.forEach((rec, i) => {
+        const key = "struct:" + (rec.name || i);
+        const sp = folder(rec.name || "?", key, 2, "structure",
+          "structure");
+        sp.folder.i = i;               /* folder() 不收索引——补挂，行点击选中本组 */
+        sp.addr = rec.name ? "structure." + rec.name : null;
+        /* 删除与普通几何同款：点 ✕ 直接删（不弹确认）——structure 是
+         * 普通对象，remove 级联删产物是既定语义（2026-11-30 站长拍）。 */
+        const kids = ((cfg && cfg.geometry) || []).filter(
+          (g) => g.owner === rec.name);
+        sp.hasKids = kids.length > 0;
+        if (open(key)) {
+          kids.forEach((item) => {
+            const gi = ((cfg && cfg.geometry) || []).indexOf(item);
+            const fallback = GEO_TYPE_LABEL[item.type] || item.type;
+            const leafSp = leaf("geometry", gi, item.name || fallback, 3);
+            if (item.name) leafSp.addr = "geometry." + item.name;
+          });
+        }
+      });
       ((cfg && cfg.geometry) || []).forEach((item, i) => {
+        if (owned(item)) return;                 /* 产物已缩进在组下 */
         const fallback = GEO_TYPE_LABEL[item.type] || item.type;
         /* 删除走树 ✕（Q44 补二 C：不加独立按钮、remove 级联） */
         const sp = leaf("geometry", i, item.name || fallback, 2);
@@ -223,7 +249,8 @@ export function renderTree() {
     /* 宽松等号：单件叶子的 i 是 undefined，选中态的 i 是 null——二者同义；
      * select-folder（如 fdtd→domain）随其选中目标点亮 */
     const active = sp.folder
-      ? (!!sp.folder.select && treeSel.kind === sp.folder.select)
+      ? (!!sp.folder.select && treeSel.kind === sp.folder.select
+        && (sp.folder.i == null || treeSel.i == sp.folder.i))
       : (sp.kind != null && treeSel.kind === sp.kind && treeSel.i == sp.i);
     row.className = "tree-item" + (sp.folder ? " tree-folder" : "")
       + (sp.folder && !sp.iconKey ? " tree-group" : "")
@@ -330,8 +357,11 @@ export function renderTree() {
     }
     if (sp.folder) {
       if (sp.folder.select) {
-        /* 行点击 = 选中进检查器（fdtd → domain 表单；M5 升级 solver 卡片） */
-        row.addEventListener("click", () => selectObj(sp.folder.select));
+        /* 行点击 = 选中进检查器（fdtd → domain 表单；结构组 → Q12
+         * 面板；M5 升级 solver 卡片）。select-folder 可带 i（结构组
+         * 多实例；不带 = 单件，行为不变）。 */
+        row.addEventListener("click", () =>
+          selectObj(sp.folder.select, sp.folder.i));
       } else {
         row.addEventListener("click", () => {
           treeGroupOpen[sp.folder.key] = !open(sp.folder.key);
@@ -343,14 +373,23 @@ export function renderTree() {
     }
     /* 启用/禁用（2026-11-30 站长拍）：开关放在**树行**上（不占卡片头）。
      * enabled=false = 不渲染、不进载荷，对象仍在文档里——行置灰、圆点变
-     * 空心。写腿仍是公开字段 set(addr, enabled=…)，没有新动词。 */
+     * 空心。写腿仍是公开字段 set(addr, enabled=…)，没有新动词。
+     * 结构组行同款（Q12：整组 disable = 产物全部置 enabled=False）。 */
     const TOGGLE_KINDS = ["geometry", "materials", "source", "monitor", "mesh"];
-    if (!sp.folder && sp.addr && TOGGLE_KINDS.includes(sp.kind)) {
-      const list = (sp.kind === "source" || sp.kind === "monitor"
-                    || sp.kind === "mesh")
-        ? (fdtdConfig(cfg || {})[sp.kind] || []) : ((cfg || {})[sp.kind] || []);
-      const it = list[sp.i];
-      const off = !!(it && it.enabled === false);
+    const isStructureRow = sp.folder && sp.folder.select === "structure"
+      && sp.folder.i != null && sp.addr;
+    if ((!sp.folder && sp.addr && TOGGLE_KINDS.includes(sp.kind))
+        || isStructureRow) {
+      const off = isStructureRow
+        ? ((((cfg && cfg.structures) || [])[sp.folder.i] || {}).enabled === false)
+        : !!(function () {
+            const list = (sp.kind === "source" || sp.kind === "monitor"
+                          || sp.kind === "mesh")
+              ? (fdtdConfig(cfg || {})[sp.kind] || [])
+              : ((cfg || {})[sp.kind] || []);
+            const it = list[sp.i];
+            return it && it.enabled === false;
+          })();
       if (off) row.classList.add("is-disabled");
       const tg = document.createElement("button");
       tg.className = "tree-toggle" + (off ? " is-off" : "");

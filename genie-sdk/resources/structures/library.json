@@ -1,0 +1,18 @@
+{
+  "entries": [
+    {
+      "name": "pc_holes",
+      "file": "pc_holes.py",
+      "description": "Square-lattice photonic-crystal holes as one polygon_z",
+      "inputs": {"n": 5, "period": 1e-6, "radius": 2.5e-7,
+                 "thickness": 5e-7, "hole_eps": 1.0, "z0": 0.0}
+    },
+    {
+      "name": "ring_row",
+      "file": "ring_row.py",
+      "description": "A row of coaxial rings (one object per ring)",
+      "inputs": {"n": 3, "period": 2e-6, "r_outer": 5e-7,
+                 "width": 2e-7, "height": 4e-7, "eps": 12.0}
+    }
+  ]
+}

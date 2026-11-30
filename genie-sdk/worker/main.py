@@ -70,9 +70,11 @@ def main(read_lines=None, emit=None, env=None) -> None:
         worker_token=env.get(ENV_WORKER_TOKEN),
         doc_path=doc_path,
     )
-    # 配方 / 扫参只在 open 时随档恢复；启动不读文件（同一理由：默认不载入）
+    # 配方 / 扫参 / 结构组只在 open 时随档恢复；启动不读文件（同一理由：
+    # 默认不载入）
     ctx.post_recipes = {}
     ctx.sweeps = {}
+    ctx.structures = {}
 
     emit(ipc.ready())
     emit(ipc.cfg(ctx.gui_snapshot(),           # initial emission right after ready

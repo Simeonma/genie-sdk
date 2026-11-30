@@ -29,6 +29,23 @@ from genie.core.model import Model
 from .run import bind
 
 
+def _json_safe(obj):
+    """Strict-JSON normalization for the GUI boundary: NaN / ±Infinity →
+    None (recursively; dicts / lists / tuples). Polygon sub-polygon
+    separators are ``(nan, nan)`` in the draft; a NaN literal in the
+    /events payload makes the browser's JSON.parse reject the whole
+    batch and the GUI goes blind — so the snapshot must never carry
+    one."""
+    import math
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
+    return obj
+
+
 class ExecContext:
     """The worker's execution-plane state: the live model, the namespace,
     and the action environment (emit / document path / gateway inputs).
@@ -44,6 +61,9 @@ class ExecContext:
         self.inflight: set = set()          # in-flight jobs of this genie (used by _cancel(None))
         self.post_recipes: dict = {}        # named recipes {name: {code, script}}
         self.sweeps: dict = {}              # named sweep definitions {name: {parameters, mode, n_gpu, on_failure}}
+        self.structures: dict = {}          # Q12 named structures {name: {script, inputs}}
+        self.structure_status: dict = {}    # Q12 last build outcome {name: {ok, error, products}}
+        self.structure_log: dict = {}       # Q12 build log lines {name: [line, ...]}
         self.ns: dict = {}
         self._active_ns: "dict | None" = None   # the ns currently being exec'd (fresh = a local copy)
         self._reinject_genie()
@@ -82,7 +102,48 @@ class ExecContext:
              "script": (rec or {}).get("code") or "",
              "call": (rec or {}).get("script") or None}
             for n, rec in getattr(self, "post_recipes", {}).items()]
-        return snap
+        snap["structures"] = [
+            {"name": n, "script": (rec or {}).get("script") or "",
+             "body": self._structure_body(n, rec),
+             "params": self._structure_params(n, rec),
+             "inputs": dict((rec or {}).get("inputs") or {}),
+             "position": list((rec or {}).get("position")
+                              or [0.0, 0.0, 0.0]),
+             "enabled": (rec or {}).get("enabled"),
+             "status": (getattr(self, "structure_status", {}) or {}).get(n),
+             "log": list((getattr(self, "structure_log", {}) or {})
+                         .get(n, []))}
+            for n, rec in getattr(self, "structures", {}).items()]
+        # Q12 结构库（随包脚本 + 清单）——GUI 新建菜单 / 将来画廊的数据源。
+        from genie.core import structurelib as core_structurelib
+        snap["structure_library"] = core_structurelib.describe_structure_library()
+        return _json_safe(snap)
+
+    @staticmethod
+    def _structure_body(name, rec) -> str:
+        """The function body (GUI edits this — no ``def`` header). Bad /
+        missing script → ``""`` (the snapshot never raises)."""
+        code = (rec or {}).get("script") or ""
+        if not code:
+            return ""
+        try:
+            from . import structure as structure_mod
+            return structure_mod.parse_entry(code, name)["body"]
+        except Exception:                    # noqa: BLE001 — snapshot is total
+            return ""
+
+    @staticmethod
+    def _structure_params(name, rec) -> list:
+        """The function's parameter names after ``genie`` (the GUI Inputs
+        table's rows). Bad / missing script → ``[]``."""
+        code = (rec or {}).get("script") or ""
+        if not code:
+            return []
+        try:
+            from . import structure as structure_mod
+            return list(structure_mod.parse_entry(code, name)["params"])
+        except Exception:                    # noqa: BLE001 — snapshot is total
+            return []
 
     def gui_snapshot_resolved(self):
         """Evaluated twin of :meth:`gui_snapshot` for rendering (3D / ribbon).
@@ -94,7 +155,7 @@ class ExecContext:
         falls back to the document shape (errors surface at validate/run).
         """
         try:
-            return self.model.to_view(resolved=True)
+            return _json_safe(self.model.to_view(resolved=True))
         except Exception:  # noqa: BLE001 — bad expression: no resolved twin
             return None
 

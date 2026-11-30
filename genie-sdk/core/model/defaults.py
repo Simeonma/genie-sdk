@@ -353,15 +353,17 @@ _ITEM_LISTS = ("materials", "geometry", "source", "monitor", "mesh")
 
 
 def drop_disabled(payload: dict) -> dict:
-    """The **payload boundary** for ``enabled`` (2026-11-30 站长拍).
+    """The **payload boundary** for authoring slots (2026-11-30 站长拍;
+    Q12 adds ``owner``).
 
     A disabled object is left out of the submitted payload and out of the
     3D view; it stays in the document, so the switch is reversible. One
     rule, two consequences:
 
     - drop ``enabled is False`` entries from every item list (model and
-      config sides alike) and strip the authoring flag from the survivors —
-      the kernel never sees this concept;
+      config sides alike) and strip the authoring flags from the survivors
+      (``enabled`` **and** ``owner`` — Q12 structure ownership; the
+      kernel never sees either concept);
     - everything downstream (validation, resource estimate) sees the pruned
       payload, so a disabled object cannot fail or cost anything.
 
@@ -386,7 +388,8 @@ def drop_disabled(payload: dict) -> dict:
                 if it.get("enabled") is False:
                     continue
                 it.pop("enabled", None)
-                kept.append(it)
+                it.pop("owner", None)      # Q12: authoring ownership never rides
+                kept.append(it)            # the payload (view/document keep it)
             conf[key] = kept
     return out
 

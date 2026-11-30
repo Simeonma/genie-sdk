@@ -778,6 +778,9 @@ class ConstMatSpec(_Identified, _StrictModel):
     # 作者格式（2026-11-30）：False = 提交时不出现；禁用 ≠ 删除。
     # 仍被启用的几何引用时拒绝（载荷边界守卫），不静默级联。
     enabled: Optional[bool] = None
+    # 作者格式（Q12）：structure build 的产物归属（重跑删同 owner 重建；
+    # 载荷边界剥掉）。
+    owner: Optional[str] = None
 
     _v = field_validator(
         "eps", "eps_xx", "eps_yy", "eps_zz",
@@ -811,6 +814,8 @@ class LorentzMatSpec(_Identified, _StrictModel):
     color: Optional[str] = None
     # 作者格式（2026-11-30）：False = 提交时不出现；禁用 ≠ 删除。
     enabled: Optional[bool] = None
+    # 作者格式（Q12）：structure build 的产物归属（载荷边界剥掉）。
+    owner: Optional[str] = None
 
     _v = field_validator(
         "eps_inf", "eps_inf_xx", "eps_inf_yy", "eps_inf_zz",
@@ -940,6 +945,10 @@ class _NamedGeo(_Identified):
     # 载荷）；None/True = 照常。禁用 ≠ 删除——对象留在文档里、可随时恢复。
     # 载荷边界（core/model/defaults）整条剔除并剥掉本字段；内核无此概念。
     enabled: Optional[bool] = None
+    # 作者格式（Q12 参数化结构组）：本对象由哪个具名 structure 的 build 产出
+    # （外键在子侧，Q46 use_global 同款形态）。重跑 = 删同 owner 再重建；
+    # 载荷边界剥掉，内核无此概念。
+    owner: Optional[str] = None
 
 
 # ── 几何旋转（任务 4，2026-11-12 站长拍板：欧拉角）──────────────────
