@@ -420,10 +420,9 @@ button:not(:disabled):active,.tool-btn:not(:disabled):active,.tb-btn:not(:disabl
   font-size: var(--fs-xs); line-height: 1.6;
 }
 
-/* 材料显示色行（2026-10-21）：原生取色器收成 30×28 色块 + 等宽色值 +
- * 「自动」回收按钮；色值用 mono，与其它读数同一族。 */
+/* 材料显示色行（2026-10-21 原生取色器；2026-11-30 恢复）：30×28 色块
+ * + 「自动」回收按钮；hex 精确档住在原生弹板里，不再另设文本框。 */
 .color-row { gap: 10px; }
-.color-field { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .color-inp {
   -webkit-appearance: none; appearance: none;
   width: 30px; height: 28px; padding: 0; flex: none;
@@ -434,10 +433,6 @@ button:not(:disabled):active,.tool-btn:not(:disabled):active,.tb-btn:not(:disabl
 .color-inp::-webkit-color-swatch { border: none; border-radius: 2px; }
 .color-inp::-moz-color-swatch { border: none; border-radius: 2px; }
 .color-inp:hover { border-color: var(--text-muted); }
-.color-hex {
-  font: 12px/1 var(--font-mono); color: var(--text-secondary);
-  letter-spacing: 0.06em; font-variant-numeric: tabular-nums;
-}
 /* 自动/手动态：显式色时「自动」是静默灰（可回车到自动配色），自动态时点亮 */
 .color-row .color-auto { margin-left: auto; color: var(--text-muted); }
 .color-row .color-auto.on { color: var(--accent); }

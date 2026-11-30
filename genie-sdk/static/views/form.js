@@ -1459,44 +1459,39 @@ export const FormPanel = {
     }
   },
 
-  /* 材料「显示色」行（M3 2026-11-29）：hex 直接可编；空 = 回落按名散列的
-   * 自动色（3D 视图专用字段，求解器不读）。 */
+  /* 材料「显示色」行（M3 2026-11-29；2026-11-30 站长拍恢复原生色板）：
+   * native <input type="color"> 挑色（弹板含精确 hex 档与吸管），change
+   * 才提交（拖色不刷 exec）；Auto 按钮 = 写 color=None 回落按名散列的
+   * 自动色。3D 视图专用字段，求解器不读。 */
   _colorRow(mt, addr) {
-    const autoHex = "#" + (typeof matColor === "function"
-      ? matColor(mt.name) : 0x8E9BB4).toString(16).padStart(6, "0");
     const norm = (v) => (typeof v === "string"
       && /^#?[0-9a-fA-F]{6}$/.test(v.trim())
       ? "#" + v.trim().replace(/^#/, "").toLowerCase() : null);
-    const cur = norm(mt.color) || autoHex;
-    const wrap = this._input(addr + ".color", mt.color || "", "str");
-    const inp = wrap.querySelector("input");
-    inp.placeholder = cur;
-    inp.title = "3D 显示色 #RRGGBB；空白 = 按材料名散列自动色";
-    this._edit(inp);
-    const paint = () => {
-      const hex = norm(inp.value) || autoHex;
-      swatch.textContent = hex.toUpperCase();
-      swatch.style.background = hex;
-    };
+    const autoHex = "#" + (typeof matColor === "function"
+      ? matColor(mt.name) : 0x8E9BB4).toString(16).padStart(6, "0");
+    const set = norm(mt.color);
+    const inp = this._el("input", "color-inp");
+    inp.type = "color";
+    inp.value = set || autoHex;
+    inp.title = "3D 显示色；Auto = 按材料名散列自动色";
+    const auto = this._el("button", "color-auto", "Auto");
+    auto.type = "button";
+    auto.classList.toggle("on", !set);
+    auto.title = "回到自动色（按材料名散列）";
     inp.addEventListener("change", () => {
-      const t = String(inp.value || "").trim();
-      if (!t) {
-        this._clearFieldError(inp);
-        exec("genie.set(" + JSON.stringify(addr)
-          + ", color=None)", { echo: false }).catch(() => {});
-        paint();
-        return;
-      }
-      const hex = norm(t);
-      if (!hex) { this._reject(inp, "颜色要 #RRGGBB"); return; }
-      this._clearFieldError(inp);
       exec("genie.set(" + JSON.stringify(addr) + ", color="
-        + py(hex) + ")", { echo: false }).catch(() => {});
-      paint();
+        + py(inp.value) + ")", { echo: false }).catch(() => {});
+      auto.classList.remove("on");
     });
-    const swatch = this._el("span", "color-hex", cur.toUpperCase());
-    swatch.style.background = cur.toLowerCase();
-    return this._row("Display color", wrap, swatch);
+    auto.addEventListener("click", () => {
+      exec("genie.set(" + JSON.stringify(addr)
+        + ", color=None)", { echo: false }).catch(() => {});
+      inp.value = autoHex;
+      auto.classList.add("on");
+    });
+    const row = this._row("Display color", inp, auto);
+    row.classList.add("color-row");
+    return row;
   },
 
   _materials(body) {
