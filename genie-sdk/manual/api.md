@@ -227,7 +227,10 @@ sw.index()                       # per-point account: ids, state, errors
 `parameters` is a dict of lists; `mode` is `"product"` (default) or
 `"zip"`; `on_failure` is `"continue"` (failed points → NaN slices) or
 `"abort"` (cancel the rest, raise on the first failure). Every point is
-a full `.gensim` under `parameter_sweep_scan/`.
+a full `.gensim` under `parameter_sweep_scan/`. A definition renames
+through the same write as every other object
+(`genie.set("sweep.scan", name="theta")`); the leaf-character rule
+(letters / digits / `_` / `-`) is the one `add_sweep` enforces.
 
 ### 4.2 Materials: const, lorentz, library
 
