@@ -691,9 +691,12 @@ export function MESH_SCHEMA(cfg, commit, addr, m) {
  * 所有卡一起跟。 */
 function spectrumTiming({ band, temporal, path, onBand, onTemporal,
                           withSpectrum = true }) {
+  /* band = [center_hz, bw_hz]（SI）。编辑面直接**中心/带宽**两格
+   * （2026-12-01 站长拍；此前 min/max 两格、写腿换算中心/跨度）。
+   * frequency/wavelength 切换只换**中心格**（λ = c/f）；带宽恒 THz——
+   * Δλ↔Δf 非线性，硬换算会造第二真相。数字 only（L-8：符号合成不
+   * 在本地做）。 */
   const wl = SIM_UNIT === "wavelength";
-  const unit = wl ? "len" : "freq";
-  const pair = band ? (wl ? [C0 / band[1], C0 / band[0]] : band) : null;
   const TF = {
     delay: { label: "delay", unit: "fs", kind: "time",
              hint: "extra offset after the auto-placed pulse peak; 0 = none" },
@@ -707,45 +710,45 @@ function spectrumTiming({ band, temporal, path, onBand, onTemporal,
     c.onSet = (v) => onTemporal(field, v);
     return c;
   };
-  const bandCell = (slot) => ({
-    kind: "num", path: `${path}.band.${slot}`, unit,
-    value: pair ? pair[slot] : undefined,
-  });
-  /* 时域行由调用方给的键决定；``delay`` 与频段同表（v.Fmax 右边一格）——
+  /* 时域行由调用方给的键决定；``delay`` 与频段同表（bw 右边一格）——
    * 它是包络时刻，与激励表同读最顺（2026-11-30 站长拍）。delay 格
    * group:false：不参与行级写腿（频段走 onRow），自己单格写。 */
   const tkeys = temporal == null ? [] : Object.keys(temporal);
   const delayKeys = tkeys.filter((k) => k === "delay");
   const restKeys = tkeys.filter((k) => k !== "delay");
   const specCols = [{ label: "" },
-    { label: "min", unit: wl ? "µm" : "THz" },
-    { label: "max", unit: wl ? "µm" : "THz" }]
+    { label: "center", unit: wl ? "µm" : "THz" },
+    { label: "bw", unit: "THz" }]
     .concat(delayKeys.map((k) => ({ label: TF[k].label, unit: TF[k].unit })));
   const specCells = [
     { kind: "select", value: wl ? "wavelength" : "frequency",
       options: ["frequency", "wavelength"], rerender: true,
       onPick: (v) => { SIM_UNIT = v; } },
-    bandCell(0), bandCell(1)]
+    { kind: "num", path: `${path}.center`,
+      unit: wl ? "len" : "freq",
+      value: band ? (wl ? C0 / band[0] : band[0]) : undefined },
+    { kind: "num", path: `${path}.bw`, unit: "freq",
+      value: band ? band[1] : undefined }]
     .concat(delayKeys.map((k) => Object.assign(
       cell(k, temporal[k], TF[k].kind, TF[k].hint), { group: false })));
   const SPECTRUM_TABLE = {
     type: "table", caption: "Spectrum", cols: specCols,
     rows: [{
       cells: specCells,
-      unit, badMsg: "band takes numbers only — expressions are not wired here",
+      badMsg: "center/bw take numbers only — expressions are not wired here",
       validate: (vals) => {
-        if (vals.some((v) => !(v > 0)))
-          return { index: 0, msg: "band values must be positive" };
-        if (vals[1] <= vals[0])
-          return { index: 1,
-            msg: (wl ? "wavelength" : "frequency") + "s must be ascending" };
+        if (!(vals[0] > 0))
+          return { index: 0, msg: "center must be positive" };
+        if (!(vals[1] >= 0))
+          return { index: 1, msg: "bw must be >= 0" };
+        const cHz = wl ? C0 / vals[0] : vals[0] * 1e12;
+        if (cHz - vals[1] * 1e12 / 2 <= 0)
+          return { index: 1, msg: "center − bw/2 must stay positive" };
         return null;
       },
       onRow: (vals) => {
-        let lo, hi;
-        if (wl) { lo = C0 / vals[1]; hi = C0 / vals[0]; }
-        else { lo = vals[0]; hi = vals[1]; }
-        onBand([lo, hi]);
+        const cHz = wl ? C0 / vals[0] : vals[0] * 1e12;
+        onBand([cHz, vals[1] * 1e12]);
       },
     }],
   };
@@ -790,7 +793,7 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
   const bound = s.use_global === true;
   const num = (x) => typeof x === "number" && isFinite(x);
   const band = (num(s.freq_center) && num(s.freq_bw))
-    ? [s.freq_center - s.freq_bw / 2, s.freq_center + s.freq_bw / 2] : null;
+    ? [s.freq_center, s.freq_bw] : null;
   /* Waveform & spectrum 节：Use global 在节首；勾上时只留开关 + 提示。 */
   const wave = [{
     type: "row", label: "Use global", controls: [{
@@ -815,7 +818,7 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
                   amplitude: s.amplitude },
       onBand: (v) => {
         exec("genie.set(" + JSON.stringify(addr) + ", freq_center="
-          + py((v[0] + v[1]) / 2) + ", freq_bw=" + py(v[1] - v[0]) + ")",
+          + py(v[0]) + ", freq_bw=" + py(v[1]) + ")",
           { echo: false }).catch(() => {});
       },
       onTemporal: (field, v) => commit(field, py(v)),
@@ -953,16 +956,15 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
 export function GLOBAL_SCHEMA(cfg, setGs, gs) {
   /* 全局 source 设置 = 文档级单例（model.global_source）；值为 effective。 */
   const g = gs || {};
-  const f = g.freq_center, bw = g.freq_bw;
-  const band = (typeof f === "number" && typeof bw === "number")
-    ? [f - bw / 2, f + bw / 2] : null;
+  const band = (typeof g.freq_center === "number"
+                && typeof g.freq_bw === "number")
+    ? [g.freq_center, g.freq_bw] : null;
   return { sections: [{
     type: "section", key: "sim:source", title: "Global source", open: true,
     items: spectrumTiming({
       band, path: "global_source",
       temporal: { delay: g.delay },   /* phase/amplitude 归源自己（2026-11-30） */
-      onBand: (v) => setGs({ freq_center: (v[0] + v[1]) / 2,
-                             freq_bw: v[1] - v[0] }),
+      onBand: (v) => setGs({ freq_center: v[0], freq_bw: v[1] }),
       onTemporal: (field, v) => setGs({ [field]: v }),
     }),
   }] };
@@ -980,8 +982,7 @@ export function GLOBAL_MONITOR_SCHEMA(cfg, setGm, gm) {
   const num = (v) => typeof v === "number" ? v : null;
   /* off 时才读自己的频段画表；on 时频段跟源（源侧显示归 global_source 卡） */
   const band = (!follow && num(g.freq_center) != null && num(g.freq_bw) != null)
-    ? [num(g.freq_center) - num(g.freq_bw) / 2,
-       num(g.freq_center) + num(g.freq_bw) / 2] : null;
+    ? [num(g.freq_center), num(g.freq_bw)] : null;
   const ap = g.apodize || {};
   const setAp = (patch) => {
     if (patch.side === null || patch.side === "") {
@@ -1018,8 +1019,7 @@ export function GLOBAL_MONITOR_SCHEMA(cfg, setGm, gm) {
        * （本卡可编）。来回切不丢值：跟源时自己的频段字段原样保留。 */
       ...(follow ? [] : spectrumTiming({
             band, path: "global_monitor", temporal: null,
-            onBand: (v) => setGm({ freq_center: (v[0] + v[1]) / 2,
-                                   freq_bw: v[1] - v[0] }),
+            onBand: (v) => setGm({ freq_center: v[0], freq_bw: v[1] }),
             onTemporal: null,
           })),
       { type: "row", label: "Frequency points",
@@ -1958,7 +1958,7 @@ export function MONITOR_SCHEMA(cfg, commit, m, addr) {
   };
   const bound = m.use_global === true;   /* freq 型：自身 use_global 槽 */
   const band = (num(m.freq_center) && num(m.freq_bw))
-    ? [m.freq_center - m.freq_bw / 2, m.freq_center + m.freq_bw / 2] : null;
+    ? [m.freq_center, m.freq_bw] : null;
 
   /* Polarization 多选（L-66）：str（"all"/单分量）或六分量子集 list。归一
    * 只在 GUI 写腿——全六开写 "all" 省表示（wire 层不归一）。空集不可写
@@ -2084,8 +2084,8 @@ export function MONITOR_SCHEMA(cfg, commit, m, addr) {
         band, path: "mon", temporal: null,
         onBand: (v) => {
           exec("genie.set(" + JSON.stringify(addr)
-            + ", freq_center=" + py((v[0] + v[1]) / 2)
-            + ", freq_bw=" + py(v[1] - v[0]) + ")",
+            + ", freq_center=" + py(v[0])
+            + ", freq_bw=" + py(v[1]) + ")",
             { echo: false }).catch(() => {});
         },
         onTemporal: null,
