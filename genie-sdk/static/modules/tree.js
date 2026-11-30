@@ -182,6 +182,10 @@ export function renderTree() {
   };
   const renameTarget = (sp) => {
     const at = (list, i) => (((list || [])[i] || {}).name || null);
+    if (sp.folder && sp.folder.select === "structure" && sp.folder.i != null) {
+      const nm = at(cfg && cfg.structures, sp.folder.i);
+      return nm ? { addr: "structure." + nm, name: nm } : null;
+    }
     if (sp.folder && sp.folder.select === "domain") {
       return { addr: solverNamed("fdtd"), name: solverNamed("fdtd") };
     }

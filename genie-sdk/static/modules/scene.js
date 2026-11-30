@@ -188,15 +188,12 @@ export function renderRibbonMeta() {
   };
   const dims = [sizeOf(0), sizeOf(1), sizeOf(2)]
     .filter((v) => v != null);
-  const n = (k) => ((cfg && cfg[k]) || []).length;
+  /* 对象/材料计数已退役（2026-11-30 站长拍：没意义）——只留域尺寸遥测 */
   const rows = [];
   if (dims.length === 3) {
     const fmt = (v) => (v >= 10 ? v.toFixed(1) : v.toFixed(2));
     rows.push(["Domain", dims.map(fmt).join(" × ") + " µm"]);
   }
-  rows.push(["Objects", String(n("geometry")
-    + ((conf.source || []).length) + ((conf.monitor || []).length))]);
-  rows.push(["Materials", String(n("materials"))]);
   const frag = document.createDocumentFragment();
   rows.forEach(([label, value], i) => {
     if (i) {

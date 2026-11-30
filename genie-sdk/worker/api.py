@@ -709,6 +709,40 @@ class Surface:
         见 structure.build）。"""
         entry = self._env.structures[t.name]
         fields = dict(fields)
+        if "name" in fields:
+            new = fields.pop("name")
+            if not isinstance(new, str) or not _SEG.fullmatch(new):
+                raise ValueError(
+                    f"{t.addr()}.name: invalid structure name {new!r} "
+                    f"(letters / digits / '_' / '-' only, no '.')")
+            if new != t.name:
+                if new in self._env.structures:
+                    raise ValueError(
+                        f"structure {new!r} already exists")
+                code = entry.get("script") or ""
+                if code:
+                    parsed = structure_mod.parse_entry(code, t.name)
+                    entry["script"] = structure_mod.compose_script(
+                        new, list(entry.get("inputs") or {}),
+                        parsed["body"])
+                # 产物的 owner = 结构名（外键在子侧）——改名即同时改外键，
+                # 否则重跑找不到旧产物、remove 也删不干净
+                for coll in (self._model._geometry, self._model._materials):
+                    for it in coll:
+                        if getattr(it, "owner", None) == t.name:
+                            it.owner = new
+                self._env.structures[new] = entry
+                del self._env.structures[t.name]
+                status = getattr(self._env, "structure_status", None) or {}
+                if t.name in status:
+                    status[new] = status.pop(t.name)
+                log = getattr(self._env, "structure_log", None) or {}
+                if t.name in log:
+                    log[new] = log.pop(t.name)
+                structure_mod.sync_structures(self._env)
+                if entry.get("script"):
+                    structure_mod.build(self._env, new)
+                return f"structure.{new}"
         pos = fields.pop("position", None)
         if pos is not None:
             ok = (isinstance(pos, (list, tuple)) and len(pos) == 3
