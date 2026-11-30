@@ -7,7 +7,7 @@
   thread takes ev lines into the ring; a malformed line is recorded as one
   ``out(kind=error)`` line without breaking the pipe, and readline continues.
 - **ops**: exec is the one and only downstream channel + busy-reject (the
-  only pass-through exception = the ``f.cancel`` intercept, which works
+  only pass-through exception = the ``genie.cancel`` intercept, which works
   whether busy or idle and never enters exec); ids are issued by this
   package and echoed back unchanged by the worker.
 - **ring**: ev ring + ``since`` cursor + epoch — host-process memory, never
@@ -44,14 +44,16 @@ ENV_GW_BASE_URL = "GENIE_GW_BASE_URL"      # value includes the /gw prefix (Clie
 ENV_WORKER_TOKEN = "GENIE_WORKER_TOKEN"
 ENV_DOC_PATH = "GENIE_DOC_PATH"            # initial document path (decided by the host)
 
-#: The ``f.cancel`` intercept command (no args = the whole in-flight
-#: batch of this document; never enters exec, adds no pipe word)
-CANCEL_COMMAND = "f.cancel"
+#: The ``genie.cancel`` intercept command (no args = the whole in-flight
+#: batch of this document; never enters exec, adds no pipe word; Q54
+#: naming follows the handle — the old word genie.cancel was a pre-Q15
+#: leftover and is not kept)
+CANCEL_COMMAND = "genie.cancel"
 
 # One-line reply literals (English, the same language as the worker's
 # terminal lines; locked by test goldens)
 ROW_BUSY = "busy: run in progress"                 # busy-reject one-line reply
-ROW_CANCELED_ONE = "canceled job {id}"             # f.cancel one-line reply
+ROW_CANCELED_ONE = "canceled job {id}"             # genie.cancel one-line reply
 ROW_CANCELED_MANY = "canceled {n} jobs"
 ROW_RESTART_ONE = "worker restarted; canceled job {id}"    # kill/EOF one-line reply
 ROW_RESTART_MANY = "worker restarted; canceled {n} jobs"
@@ -71,7 +73,7 @@ class Session:
         s.close()
 
     ``on_cancel(job_ids)`` = the host-side callback that dials ``/gw`` (the
-    f.cancel and kill/EOF fallbacks both go through it; this package does no
+    genie.cancel and kill/EOF fallbacks both go through it; this package does no
     networking). ``worker_cmd`` is a test seam (fake worker; the production
     form is exactly one: ``python -m genie.worker``).
     """
@@ -123,7 +125,7 @@ class Session:
             nxt = items[-1][0] + 1 if items else since
             return self.epoch, nxt, [e for _, e in items]
 
-    # ── ops (exec downstream + busy-reject + f.cancel intercept)────────────────────
+    # ── ops (exec downstream + busy-reject + genie.cancel intercept)────────────────────
 
     @property
     def busy(self) -> bool:
@@ -141,7 +143,7 @@ class Session:
         run; form delta = ``echo=False``). Returns the exec id; when busy, a
         new write immediately gets a one-line reply (``ROW_BUSY``), is not
         queued, and None is returned. The only pass-through exception = the
-        ``f.cancel`` intercept (works whether busy or idle; never enters
+        ``genie.cancel`` intercept (works whether busy or idle; never enters
         exec). Reads do not go through here (hence never rejected)."""
         if str(code).strip() == CANCEL_COMMAND:
             self.cancel_inflight()
@@ -161,7 +163,7 @@ class Session:
         return exec_id
 
     def cancel_inflight(self):
-        """Entry point of the ``f.cancel`` intercept (the card stop button =
+        """Entry point of the ``genie.cancel`` intercept (the card stop button =
         the same door): cancel the whole in-flight batch of this document →
         one one-line reply. Through ``on_cancel`` the host is called back to
         dial ``/gw`` directly; just-canceled ids leave the list immediately

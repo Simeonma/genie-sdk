@@ -20,7 +20,7 @@ gateway semantics; no caching; no polling module. Three things:
    ``status=None`` is the SDK-side shape) → HTTP 502 + ``upstream``
    envelope.
 
-The session's cancel callbacks also go out through here (``f.cancel`` /
+The session's cancel callbacks also go out through here (``genie.cancel`` /
 cancel-on-kill / the card stop button — the same door). The ``path``
 argument arrives with the ``/gw`` prefix already stripped (the app router
 strips it).

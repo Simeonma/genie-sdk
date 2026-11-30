@@ -1,222 +1,235 @@
-# The `genie` API — a field guide
+# The `genie` API
 
-This is the user-facing reference for the `genie` handle — the object that
-lives in every Studio terminal, every script, and every agent session. It
-is shipped with the SDK (`genie/manual/api.md`) and is the single source
-of truth for API semantics. When this file and anything else disagree,
-this file wins (and please report it).
+You are holding the one object that runs everything. It is called
+`genie`, it is already in your terminal / script / agent session (never
+imported), and it speaks to one document: your model plus its results.
 
-Everything below assumes you are in a Studio terminal, a `script.py`
-pressed with **Run**, or an agent `run_code` call. In all three the same
-`genie` object is pre-injected — there is nothing to import.
+This guide is organised the way you will actually use it:
+
+- **§1** — a complete run in ~15 lines. Start here; paste it, run it.
+- **§2** — the five rules that explain everything else.
+- **§3** — everyday tasks, one recipe each: "I want to …".
+- **§4** — deeper waters (fits, sweeps, analyses, mode solver) — read
+  when you need them, not before.
+- **§5** — reference tables (verbs, addresses, result objects, errors).
+
+You never need to read this file end-to-end. Jump to the task you have.
 
 ---
 
-## 1. The shape of things
+## 1. A complete run in fifteen lines
 
-One GENIE **document** (a `.gensim` file) holds two kinds of truth:
-
-- the **model** — your configuration: solvers, geometry, materials,
-  sources, monitors. It lives in memory while Studio runs, and is what
-  you edit;
-- the **results** — what the cloud kernel computed: field arrays, mode
-  lists, analysis outputs. They are bound to the objects that produced
-  them and are read-only.
-
-The API is deliberately tiny:
+Paste into the Studio script editor (or terminal) and press **Run**.
+Needs a login (`genie login <token>`) and an internet gateway.
 
 ```python
-genie.add_geometry(name="wg", type="box")   # create — identity + type only
-genie.set("geometry.wg", material="si",     # write  — the ONE write verb
-           center=(0.0, 0.0, 0.0), size=(2e-6, 0.5e-6, 0.2e-6))
-genie.get("geometry.wg")                    # read   — the ONE read verb
-genie.get("fdtd.tr", "Ex")                  # read   — a result field, same style
-genie.remove("geometry.wg")                 # delete (idempotent)
+# 1. declare the solver — nothing exists until you declare it
+genie.add_solver(name="fdtd", type="fdtd")
+
+# 2. a material from the built-in library (fit happens automatically)
+genie.add_material(name="si", type="library", library="Si")
+
+# 3. a box, then its fields — create carries identity only
+genie.add_geometry(name="wg", type="box")
+genie.set("geometry.wg", material="si",
+          center=(0.0, 0.0, 0.0), size=(0.4e-6, 0.2e-6, 2e-6))
+
+# 4. the world and the clock
+genie.set("fdtd", center=(0.0, 0.0, 0.0), size=(1e-6, 1e-6, 4e-6),
+          total_time=60e-15, dx=20e-9)
+
+# 5. excite it, and watch it — one shared namespace per solver
+genie.fdtd.add_source(name="src", type="plane_wave")
+genie.set("fdtd.src", freq_center=300e12, freq_bw=60e12)
+genie.fdtd.add_monitor(name="tr", type="freq")
+genie.set("fdtd.tr", field="Ex", freq_center=300e12,
+          freq_bw=120e12, freq_n=201)
+
+# 6. run — blocks until the cloud job finishes, prints two lines,
+#    writes the result into the document
+jid = genie.run_fdtd()
+
+# 7. read it back — same address you configured, plus the field name
+r = genie.get("fdtd.tr", "result")     # the whole result object
+ex = genie.get("fdtd.tr", "Ex")        # one array, same address
 ```
 
-`get` and `set` address objects by **string address**; `add_*` verbs
-create; `run_*` verbs act. There are no attribute reads or writes on the
-handle — `genie.geometry`, `genie.fdtd.domain`, assignments like
-`genie.xxx.yyy = 1` are all refused with a pointer to the verb you need.
-One road per action.
+If those eight steps made sense, you know the API. Everything below is
+variations: other object kinds, other reads, more automation.
 
-## 2. Addresses
+## 2. The five rules
 
-```
-<family>.<name>       top-level objects
-fdtd / mode           a solver itself
-<solver>.<name>       the solver's children (sources, monitors, meshes —
-                      one shared namespace per solver)
-global_source         the document-level global source singleton
-global_monitor        the document-level global monitor singleton
-```
+**1. One document, two truths.** The *model* (your configuration:
+solvers, geometry, materials, sources, monitors) is live in memory and
+yours to edit. The *results* (field arrays, mode lists, analysis
+outputs) were computed by the kernel, live in the `.gensim` file, and
+are read-only — attached to the very objects that produced them.
 
-| object | address example | created by |
-|---|---|---|
-| parameter | `parameter.L` | `genie.add_parameter(name="L")` |
-| material | `material.Au` | `genie.add_material(name="Au", type="lorentz")` |
-| geometry | `geometry.wg` | `genie.add_geometry(name="wg", type="box")` |
-| object attribute | `attribute.rot` | `genie.add_attribute(name="rot", type="matrix_frame")` |
-| analysis | `analysis.Q` | `genie.add_analysis(name="Q")` |
-| sweep | `sweep.scan` | `genie.add_sweep(name="scan")` |
-| solver | `fdtd` | `genie.add_solver(name="fdtd", type="fdtd")` |
-| source | `fdtd.src` | `genie.fdtd.add_source(name="src", type="plane_wave")` |
-| monitor | `fdtd.tr` | `genie.fdtd.add_monitor(name="tr", type="freq")` |
-| mesh | `fdtd.m1` | `genie.fdtd.add_mesh(name="m1")` |
-
-Rules:
-
-- names are unique within their family; a solver's children share one
-  namespace (a source and a monitor cannot both be `fdtd.tr`);
-- names may contain letters, digits, `_`, `-`, and must not contain `.`
-  (the separator) or whitespace;
-- a short name (`"wg"`) works while it is globally unique; on a clash the
-  error lists every full address to choose from;
-- addresses are case-sensitive.
-
-Solvers must be **declared** before use — `genie.fdtd` exists only after
-`genie.add_solver(name="fdtd", type="fdtd")`. An undeclared well-formed
-name fails with one line pointing at `add_solver` (this also catches
-typos instead of silently building an empty run). Declaring no solver at
-all is legal: you get an empty model, and reads of the model still work.
-
-## 3. Creating objects — identity and type only
+**2. Objects have addresses; you write with `set`, read with `get`.**
 
 ```python
-genie.add_parameter(name)
-genie.add_material(name, type, *, library=None)
-#   type: "const" | "lorentz" | "library" (library= only for type="library")
-genie.add_geometry(name, type)
-#   type: box | sphere | cylinder | ngon_z | polygon_z | ellipse_z | ring_z
-genie.add_attribute(name, type="matrix_frame")
-genie.add_analysis(name=None)      # None → auto "analysis", "analysis_2", …
-genie.add_sweep(name)
-genie.add_solver(name=None, type=None)      # fdtd | mode; name omitted → auto
-genie.fdtd.add_source(name, type)
-#   type: plane_wave | soft_source | gaussian_beam | mode
-genie.fdtd.add_monitor(name, type)          # time | freq | index
-genie.fdtd.add_mesh(name)                   # a named refinement box
+genie.set("geometry.wg", material="si")    # the ONE write verb
+genie.get("geometry.wg", "material")       # the ONE read verb
 ```
 
-Creation never carries values — it validates identity only (type legal,
-name legal and free, referenced library exists). The object is born as an
-empty shell; fields arrive through `set`. A half-configured model is a
-normal intermediate state: the form shows what is missing, and the run
-refuses it loudly (see §14).
+There are no attribute reads or writes — `genie.geometry`,
+`genie.fdtd.domain`, `genie.xxx.yyy = 1` are all refused with a pointer
+to the verb you need. One road per action, no exceptions to memorise.
 
-`genie.remove(addr)` deletes (idempotent — an already-gone address is a
-no-op). Removing a solver removes its whole envelope (sources, monitors,
-meshes inside it); a solver referenced by a monitor's `mode_expansion` is
+**3. Create with `add_*` — identity and type only.** Values never ride
+the creation call; they arrive through `set` right after. A
+half-configured model is a normal intermediate state; the run will
+refuse it loudly when it matters, not before.
+
+**4. `get` is ambidextrous — config and results answer to the same
+address.** `genie.get("fdtd.tr", "freq_center")` reads the monitor's
+configuration; `genie.get("fdtd.tr", "Ex")` reads its recorded field.
+The two vocabularies are disjoint by design; a miss on both is one
+error line listing both menus (§5.3).
+
+**5. Verbs act; documents persist.** `run_*` verbs submit to the cloud
+and block; `save` / `open` move the `.gensim`. Sharing the file shares
+model + results + analysis recipes — the receiving side needs nothing
+else.
+
+## 3. Everyday tasks
+
+Each recipe: what you want → the line → the boundary that bites.
+
+### 3.1 See what my model contains
+
+```python
+genie.get("fdtd.tr")              # one object's config snapshot (dict)
+genie.get("geometry.wg", "size")  # one field
+```
+
+A snapshot only lists fields that are set. The full address grammar and
+short-name rules are in §5.1. The GUI shows the same model through its
+own projection — what you read here is what the form shows.
+
+### 3.2 Change something
+
+```python
+genie.set("fdtd.tr", freq_center=310e12)          # one field
+genie.set("geometry.wg", material="si",           # several at once,
+          center=(0.0, 0.0, 1e-6))                # order irrelevant
+genie.set("mode", name="probe")                   # rename — references
+                                                   # survive (identity
+                                                   # is an id)
+```
+
+Every field is validated at the call: unknown names, wrong types,
+dangling references (`material="ghost"`) → one line naming the address,
+the field, and what exists. Refusals never leave a half-applied write.
+
+### 3.3 Add / remove an object
+
+```python
+genie.add_geometry(name="ring", type="ring_z")    # box | sphere |
+                                                   # cylinder | ngon_z |
+                                                   # polygon_z | ellipse_z
+                                                   # | ring_z
+genie.remove("geometry.wg")                       # idempotent
+```
+
+Families and types are tabulated in §5.2. Removing a solver removes its
+whole envelope; a solver referenced by a monitor's `mode_expansion` is
 refused with the referencing monitors listed.
 
-## 4. Writing — `genie.set(addr, **fields)`
+### 3.4 Read my results
 
 ```python
-genie.set("fdtd", total_time=60e-15, dx=20e-9)
-genie.set("fdtd.src", freq_center=300e12, freq_bw=60e12)
-genie.set("fdtd.tr", field="Ex", freq_center=300e12,
-          freq_bw=120e12, freq_n=200)
-genie.set("material.Au", eps_inf=1.0,
-          poles=[genie.Drude(omega_p=1.37e16, gamma=1.2e14)])
-genie.set("parameter.L", value=2e-6)
+r   = genie.get("fdtd.tr", "result")    # whole object (freq monitor)
+ex  = genie.get("fdtd.tr", "Ex")        # one field array
+f   = genie.get("fdtd.tr", "freqs")     # its frequency axis
+t   = genie.get("fdtd.pt", "result")    # a time monitor: .time, .fields
+ix  = genie.get("fdtd.ix", "result")    # an index monitor: .eps, .mu
 ```
 
-- several fields per call, order irrelevant;
-- every field is validated at the call: unknown field names, wrong
-  types/shapes, dangling references (`material="Si"` when no such
-  material) are refused with one line naming the address, the field, and
-  what is expected or available;
-- solver renames: `genie.set("mode", name="m2")` — the name is a field,
-  identity is an internal id, so references survive;
-- **whole-node exception (materials only)**:
-  `genie.set("material.au", node)` writes one complete material node at
-  once — the product of `genie.assemble_nk` (§9.3). The node's `type`
-  must match the declared one; its name is overridden by the address.
-  Mixing a node with keyword fields, or using a node on a non-material
-  address, is refused.
+Result members per object kind are tabulated in §5.3; the return
+objects in §5.4. Reading before anything ran — or after a new
+submission invalidated the old batch — says so in one plain sentence.
+Derived numbers (transmission, Q) are deliberately not computed for
+you: `numpy` on the raw arrays, or an analysis recipe (§4.3) that
+travels with the document.
 
-The GUI's forms emit exactly these `set(...)` lines — what you type in a
-form and what you type in the terminal are the same road.
-
-## 5. Reading — `genie.get(addr[, field])`, both kinds of truth
-
-`get` looks the field up in **two tables**, in order:
-
-1. the object's **config fields** — the live model;
-2. its **result members** — the `.gensim` data, attached to the very
-   object that produced them.
+### 3.5 Run again with a change
 
 ```python
-genie.get("fdtd.tr")                 # config snapshot (a plain dict)
-genie.get("fdtd.tr", "freq_center")  # one config field
-genie.get("fdtd.tr", "result")       # the whole monitor result object
-genie.get("fdtd.tr", "Ex")           # one result field array
-genie.get("fdtd.tr", "freqs")        # the result's frequency axis
-genie.get("fdtd.tr", "expansion")    # its mode-expansion result
-genie.get("mode", "modes")           # the mode solver's eigenmode list
-genie.get("analysis.Q", "output")    # the analysis' stored output dict
+genie.set("geometry.wg", size=(0.4e-6, 0.2e-6, 3e-6))
+jid = genie.run_fdtd()
 ```
 
-Config field names and result member names are different vocabularies by
-design; a miss on both tables is a single error line listing **both**
-menus. Reading results before anything has run (or after a newer
-submission invalidated them — §12) says so in one plain sentence.
+A submission stages the document first — which **invalidates the
+previous results on the spot** — then waits, then fills in the new
+results. There is one current batch, ever; no state machine, no
+"reopen". The old numbers are gone the moment you submit.
 
-Result members per object kind:
+### 3.6 Cancel a runaway run
 
-| object | result members |
-|---|---|
-| monitor (`fdtd.tr`) | `result` (the whole domain object, see §11); `expansion` (if the monitor requested mode expansion); any field component (`Ex`, `Ey`, `Ez`, `Hx`, `Hy`, `Hz`, `eps`, `mu` …); the axes (`freqs`, `time`, `x`, `y`, `z`); scalar facts (`n_freqs`, `n_samples`, `shape`) |
-| mode solver (`mode`) | `modes` → `ModeSweepResult` (§11.3) |
-| analysis (`analysis.Q`) | `output` → the dict stored in `post/Q.npz` (§11.5) |
+```python
+genie.cancel            # type it in the terminal — cancels this
+                         # document's whole in-flight batch
+```
 
-## 6. Parameters and expressions
+It works while the run is in progress (the one command that does), and
+is the same door as the stop button on the job card. There is no
+per-job cancel — a batch is one unit.
 
-Parameters are named values on the model; numeric slots accept
-**expression strings** evaluated at run/validate time (COMSOL style):
+### 3.7 Save / open / share
+
+```python
+genie.save()                    # in place; genie.save(path) → path follows
+genie.open("other.gensim")      # whole model replaced; results come along
+```
+
+Unsaved model edits are lost when the process ends — saving is explicit
+(and automatic after every successful run). The `.gensim` is
+self-contained: model, results, sweep definitions, analysis recipes.
+
+### 3.8 Check a run without paying for it
+
+```python
+genie.build_fdtd()              # dry build: grid / dt / steps / VRAM
+                                 # report — no time stepping
+```
+
+## 4. Deeper waters
+
+Read these when the task calls for them.
+
+### 4.1 Parameters, expressions, sweeps
+
+Numeric slots accept **expression strings**, evaluated at run time:
 
 ```python
 genie.add_parameter(name="L")
 genie.set("parameter.L", value=2e-6)
-genie.set("geometry.wg", size=("L*4", 0.5e-6, 0.2e-6))   # string slot
-genie.set("parameter.w", value="L/2")                    # params may chain
+genie.set("geometry.wg", size=("L*4", 0.2e-6, "L"))     # string slots
+genie.set("parameter.w", value="L/2")                   # params chain
 ```
 
-Four constants are always available inside expressions: `pi`, `c0`
-(299 792 458 m/s), `eps0`, `mu0`. A same-named parameter of your own
-always wins. The document stores your authoring form (expressions + the
-parameter table) — reopen and keep editing; the submitted payload always
-carries resolved numbers.
+`pi`, `c0`, `eps0`, `mu0` are built into expressions; a same-named
+parameter of your own wins. The document keeps your authoring form —
+reopen and keep editing; the payload always carries resolved numbers.
 
-Sweeps drive the same mechanism: each point is the same model with the
-parameter table rewritten (§10).
-
-## 7. Global source and global monitor
-
-Two document-level singletons keep *shared excitation* and *shared
-measurement spectrum* in one place:
+A sweep is the same model with the parameter table rewritten per point:
 
 ```python
-genie.set("global_source", freq=300e12, bandwidth=60e12)
-genie.set("global_monitor", freq=300e12, bandwidth=120e12, n=201)
+genie.add_sweep(name="scan")
+genie.set("sweep.scan", parameters={"L": [2e-6, 3e-6, 4e-6]})
+sw = genie.run_sweep("scan")     # blocks until the whole batch ends
+sw.get_result("tr")              # fields, sweep axes as leading dims
+sw.run_analysis("Q")             # re-run an analysis over every point
+sw.index()                       # per-point account: ids, state, errors
 ```
 
-- every **new source joins** the global-source inheritance list; writing
-  any of its own temporal fields (`freq`/`freq_center`, `bandwidth`/
-  `freq_bw`, `delay`, `phase`, `amplitude`) **opts it out** — the write is
-  the exit;
-- likewise every new **freq monitor joins** the global-monitor list;
-  writing its own spectrum (`freq_center`/`freq_bw`/`freq_n`) or
-  `apodize` opts it out;
-- `sources=[ids]` / `monitors=[ids]` set the membership lists explicitly
-  (ids come from `genie.get("fdtd.src", "id")`);
-- `global_monitor` also takes `spectrum_from_source=True` (borrow the
-  source's band; default `False` = independent measurement) and
-  `apodize={...}` (a spectral window; `None` = rectangular).
+`parameters` is a dict of lists; `mode` is `"product"` (default) or
+`"zip"`; `on_failure` is `"continue"` (failed points → NaN slices) or
+`"abort"` (cancel the rest, raise on the first failure). Every point is
+a full `.gensim` under `parameter_sweep_scan/`.
 
-## 8. Materials
-
-### 8.1 The three types
+### 4.2 Materials: const, lorentz, library
 
 ```python
 genie.add_material(name="sio2", type="const")
@@ -229,277 +242,192 @@ genie.set("material.Au", eps_inf=1.0,
 
 genie.add_material(name="Si_fit", type="library", library="Si")
 genie.set("material.Si_fit", band=(1.5e-6, 1.6e-6), tolerance=0.01)
-genie.fit_material("Si_fit")
+q = genie.fit_material("Si_fit")     # explicit; also lazy on run
 ```
 
-`poles` only accepts the value constructors:
+`poles` only accepts the value constructors `genie.Drude`,
+`genie.Lorentz`, `genie.Rational` (§5.5). A library material is an
+SDK-side state — the fit is deferred until needed (idempotent, re-done
+after you change `band` / `tolerance` / `max_poles` /
+`imaginary_weight` / `make_passive`) and leaves as a plain `lorentz`
+node at submission. The fit band defaults to the **simulation source
+band** (fit where you simulate), falling back to the data range when
+too sparse — with a note. `fit_material` returns a constant three-key
+report `{"x":…, "y":…, "z":…}`; isotropic fits report three equal
+entries.
+
+Full control (anisotropy, custom data) is the research path — fit each
+component, assemble, write whole:
 
 ```python
-genie.Drude(omega_p=..., gamma=...)
-genie.Lorentz(omega_0=..., gamma=..., delta_eps=..., axis=None)
-genie.Rational(num=(a0, a1, a2), den=(b0, b1), axis=None)   # MCM, with zeros
-```
-
-### 8.2 Library materials — lazy fit
-
-`type="library"` is an SDK-side state (it never rides the wire): the fit
-is **deferred** until `fit_material`, a run, or `auto_grid` needs it —
-idempotent, and re-done automatically after you change `band`,
-`tolerance`, `max_poles`, `imaginary_weight` or `make_passive`. At
-submission it leaves as a plain `lorentz` node.
-
-`fit_material(name)` returns a constant three-key report
-`{"x": …, "y": …, "z": …}` (per-axis `rms`, `tolerance_met`, `passive`,
-`coverage`, `n_points`, `n_poles`, `warnings`); an isotropic fit reports
-three equal entries. The default fit band follows the **simulation
-source band** (fit where you will simulate), falling back to the data
-range when that is too sparse — with a note in `warnings`.
-
-### 8.3 The research path
-
-For hand control over fits (anisotropy, custom data):
-
-```python
-names = genie.list_library_materials()
-wl, n, k = genie.load_nk("Au")                 # iso: direct triple
-wx, nx, kx = genie.load_nk("ZnO", "x")         # anisotropic: name the axis
-fx = genie.fit_nk(wx, nx, kx, tolerance=0.01)  # one component per call
+wx, nx, kx = genie.load_nk("ZnO", "x")       # iso: no axis needed
+fz = genie.fit_nk(wz, nz, kz, tolerance=0.01)
 node = genie.assemble_nk({"xx": fx, "yy": fx, "zz": fz})
 genie.add_material(name="my_zno", type="lorentz")
-genie.set("material.my_zno", node)             # whole-node write (§4)
+genie.set("material.my_zno", node)           # whole-node write —
+                                              # materials only
 ```
 
-`fit_nk` is single-component; generality comes from composition (fit each
-tensor element, then assemble). `assemble_nk` requires the diagonal
-`xx/yy/zz`; the off-diagonal upper triangle mounts under one name and is
-mirrored to keep symmetry.
+### 4.3 Analyses: post-processing that travels with the document
 
-## 9. Solvers and their envelopes
-
-The **fdtd** envelope carries the domain, sources, monitors, meshes:
+An analysis is a named recipe — your code, your call line, its output —
+stored **inside the `.gensim`** (the document is the authoritative
+copy; later edits to the local file do nothing unless re-imported):
 
 ```python
-genie.add_solver(name="fdtd", type="fdtd")
-genie.set("fdtd", center=(0.0, 0.0, 0.0), size=(2e-6, 2e-6, 2e-6),
-          total_time=60e-15, dx=20e-9, boundary={
-              "x_min": {"kind": "pml", "layers": 12}, "x_max": {"kind": "pml"},
-              "y_min": {"kind": "pml"}, "y_max": {"kind": "pml"},
-              "z_min": {"kind": "pml"}, "z_max": {"kind": "pml"}})
+genie.add_analysis(name="Q")
+genie.set("analysis.Q", script="recipes/Q.py")      # a .py path (read
+                                                    # wholesale) or text
+genie.set("analysis.Q", call="calc_q(L=2e-6)")      # the call line
+out = genie.run_analysis("Q")     # runs it; stores post/Q.npz
+out = genie.run_analysis()        # every complete recipe → {name: out}
+genie.get("analysis.Q", "output") # read the stored output back
 ```
 
-- flat names on the solver address the domain: `center`, `size`,
-  `total_time`, `cfl`, `dx/dy/dz`, `x_spacing/y_spacing/z_spacing`
-  (per-axis segment tables, written by `auto_grid`; mutually exclusive
-  with the uniform `dx`);
-- per-axis segment tables are lists of `(lo, hi, step, growth_rate)`
-  covering the whole axis seamlessly;
-- boundary entries: `kind` ∈ pec | pmc | periodic | pml (bloch appears on
-  the mode solver), `layers` (pml), plus `pml_scale` / `pml_order`.
+Inside recipe code, `d` is the current results (`d.tr.Ex`,
+`d.get_freq("tr")`), and `genie.get` is the only genie call allowed —
+the gate refuses anything else at import time. The call must return a
+dict of scalars / arrays / strings. The call line is recorded before
+running (kept even on failure). After a successful `run_fdtd` every
+complete recipe runs automatically — one failing recipe prints one
+`post failed …` line and never blocks the run.
 
-The **mode** envelope is the eigenmode solver — no sources or monitors
-(it is an eigenproblem):
+### 4.4 The mode solver, and mode expansion
+
+The mode solver is an eigenproblem — no sources, no monitors:
 
 ```python
 genie.add_solver(name="mode", type="mode")
 genie.set("mode", axis="z", position=0.0,
           center=(0.0, 0.0, None), size=(2e-6, 2e-6, None),
-          dx=20e-9, wavelength=1.55e-6, n_modes=4,
-          boundary={"y_min": {"kind": "pml", "layers": 8},
-                    "y_max": {"kind": "pml", "layers": 8}})
+          dx=20e-9, wavelength=1.55e-6, n_modes=4)
+s = genie.get("mode", "modes")    # one entry per wavelength
+s[0].neff                         # (n,) effective indices
+s[0].fields["Ey"]                 # (n, N1, N2), delivery frame
 ```
 
-Fields: `axis` (propagation), `position`, the two transverse ranges as
-`center/size` slots, `dx` (or `x_spacing`-style tables / per-axis
-`*_coords` vectors, strictly increasing), `wavelength`, `n_modes`,
-`n_ref` (search index; default = the cross-section's max transverse
-index), `rotate_axis/rotate_angle/rotate_radius` (a tilted computation
-plane; the delivered fields come back on the delivery frame), `boundary`
-(the four transverse edges). A mode solver may be renamed
-(`set("mode", name="probe")`); a run then addresses it by its new name.
+Fields: `axis`, `position`, the two transverse ranges as `center/size`
+slots, `dx` (or per-axis spacing tables / `*_coords` vectors), 
+`wavelength`, `n_modes`, `n_ref` (search index; default = the
+cross-section's max index), `rotate_axis/rotate_angle/rotate_radius`
+(tilted computation plane; fields return on the delivery frame),
+`boundary` (the four transverse edges).
 
-Named refinement boxes live inside either solver:
+To decompose a freq monitor's fields onto a mode solver's modes:
+
+```python
+genie.set("fdtd.tr", mode_expansion={"mode_solver": "mode",
+                                     "freq": "center"})
+e = genie.get("fdtd.tr", "expansion")   # .amplitudes, .powers,
+                                        # .fractions, … (§5.4)
+```
+
+Device-level S-parameters are yours to compose from these.
+
+### 4.5 Global source and global monitor
+
+Shared excitation / shared measurement spectrum, held once at document
+level:
+
+```python
+genie.set("global_source", freq=300e12, bandwidth=60e12)
+genie.set("global_monitor", freq=300e12, bandwidth=120e12, n=201)
+```
+
+New sources join the global-source list automatically; writing any of a
+source's own temporal fields (`freq`/`freq_center`, `bandwidth`/
+`freq_bw`, `delay`, `phase`, `amplitude`) opts it out. Likewise new
+freq monitors join the global-monitor list; writing their own
+`freq_center/freq_bw/freq_n` or `apodize` opts them out. Membership can
+be set explicitly with `sources=[ids]` / `monitors=[ids]` (ids from
+`genie.get("fdtd.src", "id")`). `global_monitor` also takes
+`spectrum_from_source=True` and `apodize={…}` (`None` = rectangular).
+
+### 4.6 Grids
+
+The base grid lives on the solver's domain (`dx/dy/dz`, or per-axis
+`x_spacing`-style segment tables — mutually exclusive). Named
+refinement boxes:
 
 ```python
 genie.fdtd.add_mesh(name="m1")
 genie.set("fdtd.m1", center=(0.0, 0.0, 0.0), size=(1e-6, 1e-6, 1e-6),
-          factor_x=2, factor_y=2, factor_z=2)     # or absolute dx/dy/dz
+          factor_x=2, factor_y=2, factor_z=2)    # or absolute dx/dy/dz
 ```
 
-`auto_grid(n=None, growth=1.2, solver=None)` is a one-shot helper: it
-projects geometry + material dispersion onto each axis and writes a
-per-axis spacing table (a product you can edit or delete — no hidden
-recompute at submit). `n` = points per wavelength (default 14); the fdtd
-flavor needs a source band, the mode flavor uses the shortest wavelength.
+`genie.auto_grid(n=None, growth=1.2, solver=None)` is a one-shot
+helper: it projects geometry + material dispersion onto each axis and
+writes spacing tables — a product you can edit or delete, no hidden
+recompute at submit. `n` = points per wavelength (default 14).
 
-## 10. Sweeps
+## 5. Reference
+
+### 5.1 Addresses
+
+```
+<family>.<name>       top-level objects
+fdtd / mode           a solver itself
+<solver>.<name>       the solver's children (sources, monitors, meshes
+                      — one shared namespace per solver)
+global_source / global_monitor    document-level singletons
+```
+
+- names: unique in their family (a solver's children share one
+  namespace); letters / digits / `_` / `-`; no `.` or whitespace;
+  case-sensitive;
+- a short name (`"wg"`) works while globally unique; a clash lists
+  every full address;
+- solvers must be declared — `genie.fdtd` exists only after
+  `genie.add_solver(name="fdtd", type="fdtd")`; an undeclared
+  well-formed name fails pointing at `add_solver` (typos are caught,
+  not silently built).
+
+### 5.2 Creation verbs and types
+
+| verb | types |
+|---|---|
+| `add_parameter(name)` | — |
+| `add_material(name, type, *, library=None)` | const \| lorentz \| library |
+| `add_geometry(name, type)` | box \| sphere \| cylinder \| ngon_z \| polygon_z \| ellipse_z \| ring_z |
+| `add_attribute(name, type="matrix_frame")` | matrix_frame (named frames, referenced by geometry) |
+| `add_analysis(name=None)` | — (None → auto-numbered) |
+| `add_sweep(name)` | — |
+| `add_solver(name=None, type=None)` | fdtd \| mode |
+| `<solver>.add_source(name, type)` | plane_wave \| soft_source \| gaussian_beam \| mode |
+| `<solver>.add_monitor(name, type)` | time \| freq \| index |
+| `<solver>.add_mesh(name)` | — |
+
+### 5.3 Result members (the second table of `get`)
+
+| object | members |
+|---|---|
+| monitor | `result` (whole object); `expansion` (if mode expansion was set); field components (`Ex`…`Hz`, `eps`, `mu`); axes (`freqs`, `time`, `x`, `y`, `z`); scalar facts (`n_freqs`, `n_samples`, `shape`) |
+| mode solver | `modes` → the ModeSweepResult container |
+| analysis | `output` → the dict stored in `post/<name>.npz` |
+
+Config fields answer first; a miss on both tables lists both menus.
+
+### 5.4 Result objects
+
+| object (returned by) | fields |
+|---|---|
+| freq result (`get(mon, "result")`) | `.freqs`, `.fields {component: complex array}`, `.x/.y/.z`, `.shape` ("point"/"line"/"surface"/"volume"), `.n_freqs`, `.n_positions` |
+| time result | `.time` (s), `.fields`, `.n_samples`, `.x/.y/.z`, `.shape` |
+| index result | `.eps`, `.mu` (per-cell), `.x/.y/.z` per-cell coordinates, `.comps()` |
+| `ModeSweepResult` (`get(mode, "modes")`) | `.wavelengths`, `.n_lambdas`, `.sorted_by`, `len`/`[i]`/iterate → per-λ entries |
+| per-λ mode entry | `.neff (n,)`, `.fields {component: (n, N1, N2)}` (delivery frame, unit-power), `.coords`, `.wavelength`, `.modes[i]` (one mode: `.neff` scalar, `.fields`), `.delivery` / `.cross_section` (frames with edges + transform) |
+| `ModeExpansionResult` (`get(mon, "expansion")`) | `.freqs`, `.wavelengths`, `.neff`, `.amplitudes`, `.powers`, `.fractions`, `.residual`, `.flux`, `.source_norm`, `.attrs` |
+| analysis output (`get(analysis, "output")`) | your stored dict, arrays / scalars / strings |
+
+### 5.5 Pole constructors
 
 ```python
-genie.add_sweep(name="scan")
-genie.set("sweep.scan", parameters={"L": [2e-6, 3e-6, 4e-6]})
-sw = genie.run_sweep("scan")
+genie.Drude(omega_p=..., gamma=...)
+genie.Lorentz(omega_0=..., gamma=..., delta_eps=..., axis=None)
+genie.Rational(num=(a0, a1, a2), den=(b0, b1), axis=None)   # with zeros
 ```
 
-- `parameters` is a dict of **lists** (one axis per parameter; a single
-  parameter is still a dict); `mode` is `"product"` (default) or `"zip"`;
-  `n_gpu` and `on_failure` (`"continue"` | `"abort"`) are sweep fields;
-- a point = one job on the same model with the parameter table rewritten;
-  every point is a full `.gensim` under `parameter_sweep_scan/` with an
-  `index.json` account beside them;
-- `run_sweep` blocks until the whole batch terminates and returns a
-  **sweep handle**:
-
-```python
-sw.get_result("tr")        # fields with the sweep axes as leading dims
-sw.get_time("pt")          # same, per domain
-sw.run_analysis("Q")       # re-run an analysis over every successful point
-sw.index()                 # the per-point account (job ids, state, errors)
-```
-
-Failed points appear as NaN slices (with `on_failure="continue"`, the
-default); `abort` cancels the rest and raises on the first failure.
-
-## 11. Reading results in detail
-
-`genie.get(...)` result members return eager, fully-parsed objects. Zero
-computation happens on the way — the SDK returns raw arrays; derived
-quantities (transmission, Q …) are your numpy, or an analysis (§10 style,
-§ Analysis below).
-
-### 11.1 Frequency-domain monitor — `get("fdtd.tr", "result")`
-
-```python
-r = genie.get("fdtd.tr", "result")
-r.freqs            # (n,) frequency axis, Hz
-r.fields           # {"Ex": (n, …), …} complex arrays; point monitors
-                   # keep a trailing position axis
-r.x, r.y, r.z      # position axes when the monitor is not a point
-r.shape            # "point" | "line" | "surface" | "volume"
-r.n_freqs, r.n_positions
-```
-
-### 11.2 Time- and index-domain monitors
-
-Same family: `get("fdtd.pt", "result")` → `.time` (seconds), `.fields`,
-`.n_samples`; `get("fdtd.ix", "result")` → `.eps`, `.mu` (per-cell point
-cloud) with `.x/.y/.z` per-cell coordinates, `.comps()`.
-
-### 11.3 Mode solver — `get("mode", "modes")`
-
-```python
-s = genie.get("mode", "modes")     # ModeSweepResult: one entry per λ
-s.wavelengths; s.n_lambdas; s.sorted_by
-r = s[0]                           # one wavelength
-r.neff                             # (n,) effective indices
-r.fields                           # {"Ey": (n, N1, N2), …} delivery-frame,
-                                   # unit-power normalised
-r.coords                           # {"h": (N1,), "v": (N2,)} cell centres
-r.modes[i]                         # one mode: .neff (scalar), .fields
-r.delivery / r.cross_section       # the two frames (edges + transform)
-```
-
-A single-wavelength job is the one-element case of the same container —
-there is no separate "single-λ result type".
-
-### 11.4 Mode expansion — `get("fdtd.tr", "expansion")`
-
-A freq monitor with `mode_expansion={"mode_solver": "probe", "freq":
-"center"}` makes the kernel decompose its fields onto that solver's
-modes. The result: `.freqs`, `.wavelengths`, `.neff`, `.amplitudes`,
-`.powers`, `.fractions`, `.residual`, `.flux`, `.source_norm`, `.attrs`.
-Device-level S-parameters are yours to compose from these.
-
-### 11.5 Analysis output — `get("analysis.Q", "output")`
-
-The dict your analysis stored (§ Analysis), arrays/scalars/strings as
-written. Before the first `run_analysis` (or after invalidation) the read
-says so in one line.
-
-## 12. Running, and the one current batch
-
-```python
-jid = genie.run_fdtd()               # blocks to the terminal state
-jid = genie.run_fdtd(n_gpu=2)
-jid = genie.build_fdtd()             # dry build: grid/dt/steps/VRAM report,
-                                     # no time stepping, no post hooks
-jid = genie.run_mode()               # or run_mode("probe") for a named solver
-```
-
-Terminal output is exactly five rows, ever:
-
-```
-submitted job {id}
-done job {id}: result saved
-failed job {id}: {detail}
-canceled job {id}
-post failed {name} job {id}: {detail}
-```
-
-A failed or canceled run raises `GenieJobError` (an English one-line
-fact plus the log tail). Runs are single-simulation; the only public
-batch entry point is `run_sweep` (§10). Cancel — type `f.cancel` in the
-terminal (no arguments: it cancels this document's whole in-flight
-batch; the command is intercepted before the model sees it, so the
-legacy spelling is the only spelling) — or the stop control on the job
-card; both are the same door.
-
-**One current batch.** A submission *stages* the document first — model
-and meta, no results — which **invalidates the previous results** on the
-spot; the new batch's results arrive on success. Reading results between
-submission and success says so in one line. This is the whole state
-machine: there is none.
-
-`auto_grid` and `run_*` run the pending library-material fits first
-(lazily, idempotently, §8.2).
-
-## 13. Analyses — post-processing that travels with the document
-
-An analysis is a named recipe: your code, your call line, its output —
-all stored **inside the `.gensim`** (the document is the authoritative
-copy; a local file's later edits do nothing unless re-imported):
-
-```python
-genie.add_analysis(name="Q")
-genie.set("analysis.Q", script="recipes/Q.py")     # a .py path (imported
-                                                   # wholesale) or source text
-genie.set("analysis.Q", call="calc_q(L=2e-6)")     # the call line
-out = genie.run_analysis("Q")      # returns the output dict; stores npz
-out = genie.run_analysis()         # runs every complete recipe → {name: out}
-genie.get("analysis.Q", "output")  # read the stored output back (§11.5)
-```
-
-Recipe code sees `d` — the current results as a lazy object (`d.tr.Ex`,
-`d.get_freq("tr")`) — and may call **only** `genie.get` (the read verb);
-anything else on `genie` is refused at import time. The call must return
-a `dict` of scalars / arrays / strings; nested values are refused with
-the key and type. The call line is recorded before running (kept even on
-failure); after a successful `run_fdtd` every complete recipe runs
-automatically — a single failure prints one `post failed …` line and
-does not block the run. `genie.remove("analysis.Q")` deletes recipe and
-output together.
-
-## 14. Documents — save / open
-
-```python
-genie.save()                 # in place (or genie.save(path) — path follows)
-genie.open("other.gensim")   # the whole model is replaced; path follows
-```
-
-Unsaved model changes are lost when the process ends — saving is
-explicit (Studio also saves on every submission and run completion).
-`open` restores the model, the recipes, the sweep definitions, and the
-results. Sharing a `.gensim` shares all of it; the receiving side needs
-nothing else (external libraries like numpy come from the environment).
-
-## 15. Error messages
-
-Every refusal is one English line, no tracebacks: unknown fields list
-the available ones, unknown/ambiguous addresses list the candidates,
-type errors name the address and the expected shape, missing references
-list what exists. Run failures are one fact sentence (from the kernel)
-plus the log tail. Nothing suggests internal names, keys or environment
-variables.
-
-## 16. Verb reference
+### 5.6 The verb table
 
 | verb | what it does |
 |---|---|
@@ -511,13 +439,21 @@ variables.
 | `fit_material(name)` | fit a library material now (also lazy on run) |
 | `auto_grid(n, growth, solver)` | one-shot spacing tables |
 | `run_fdtd(n_gpu)` / `build_fdtd(n_gpu)` / `run_mode(name, n_gpu)` | run (build = dry build) |
-| `run_sweep(name)` | run a defined sweep, returns the handle |
+| `run_sweep(name)` | run a defined sweep → handle |
 | `run_analysis(name, call)` | run recipe(s) |
 | `save(path)` / `open(path)` | document commands |
-| `list_library_materials()` / `load_nk(name, axis)` / `fit_nk(...)` / `assemble_nk(fits)` | the material research path |
+| `list_library_materials()` / `load_nk(name, axis)` / `fit_nk(...)` / `assemble_nk(fits)` | material research path |
 | `genie.Drude / Lorentz / Rational` | pole value constructors |
 
-Deliberately **not** on the surface: attribute reads/writes on `genie`
-(`genie.geometry`, `genie.fdtd.domain`, `genie.xxx.yyy = …`), model
-method passthroughs, per-job result selection, timeouts, validation
-verbs. Each has exactly one replacement road listed in §1–§5.
+Terminal output is exactly five lines, ever: `submitted job {id}`,
+`done job {id}: result saved`, `failed job {id}: {detail}`,
+`canceled job {id}`, `post failed {name} job {id}: {detail}`. Failed or
+canceled runs raise `GenieJobError` — one English fact sentence plus
+the log tail.
+
+### 5.7 What is deliberately not here
+
+Attribute reads/writes (`genie.geometry`, `genie.fdtd.domain`,
+`genie.xxx.yyy = 1`), model-method passthroughs, per-job result
+selection, timeouts, validation verbs, per-job cancel. Each had exactly
+one replacement road in §§2–4 — the surface is small on purpose.

@@ -350,7 +350,7 @@ class _RouteHandler(BaseHTTPRequestHandler):
                 echo=bool(body.get("echo", True)))
             return self._json(200,
                               {"id": rid} if rid is not None else {"busy": True})
-        if path == "/cancel":                       # job card stop control / f.cancel, the same entry point
+        if path == "/cancel":                       # job card stop control / genie.cancel, the same entry point
             return self._json(200, {"canceled": card.stop(app.session)})
         if path == "/restart":                      # the "restart worker" entry point
             app.session.restart_worker()

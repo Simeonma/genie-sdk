@@ -3,7 +3,7 @@
 Card data = the ``out(kind=progress)``
 rollup that the worker's wait loop refreshes into the ring (the host only
 ferries it, never asks the gateway — this package dials nothing); **one
-stop control per batch**, sharing the same entry point as ``f.cancel`` (the
+stop control per batch**, sharing the same entry point as ``genie.cancel`` (the
 session interception entry → dials the gateway directly via host/gw). One
 card per batch (a single run = a batch of length 1 is also one card); skin
 details — "appears after submit, disappears once the whole batch completes
@@ -21,7 +21,7 @@ __all__ = ["stop", "snapshot"]
 
 
 def stop(session) -> list:
-    """One stop control per batch: the same entry point as ``f.cancel`` (the
+    """One stop control per batch: the same entry point as ``genie.cancel`` (the
     session interception entry — ``cancel_inflight`` → the host callback
     dials directly via ``/gw``; effective whether busy or idle)."""
     return session.cancel_inflight()
