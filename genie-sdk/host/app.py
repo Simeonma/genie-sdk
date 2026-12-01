@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import auth, card, cred, dialogs, gw
 from .script import ScriptState
+from genie import paths
 from genie.net.client import WORKER_TOKEN_HEADER
 from genie.session import Session
 
@@ -36,7 +37,12 @@ __all__ = ["App", "write_plate", "read_plate", "remove_plate",
 #: Local session token header for the agent surface (same-origin browser requests carry none)
 SESSION_TOKEN_HEADER = "X-Genie-Session-Token"
 
-DEFAULT_PLATE = os.path.join(os.path.expanduser("~"), ".genie", "studio.json")
+DEFAULT_PLATE = paths.plate()          # 唯一主人 = genie/paths.py（GENIE_HOME）
+
+#: 上一轮的工作区（唯一的"我该写到哪"= 文件夹，2026-12-01 站长拍根治）：
+#: 启动时读它，读不到才退回进程 cwd；Set directory 写它。快捷方式的
+#: WorkingDirectory 从此与行为无关（冻结的旧路径不再生效）。
+DEFAULT_HOST_STATE = paths.host_state()
 
 _STATIC_ROOT = Path(__file__).resolve().parent.parent / "static"
 
@@ -76,6 +82,35 @@ def remove_plate(path) -> None:
         return
     if isinstance(data, dict) and data.get("pid") == os.getpid():
         os.remove(p)
+
+
+# ── host state: the one workspace (2026-12-01 站长拍根治) ────────────
+
+def read_host_workspace(path):
+    """The persisted workspace, or ``None`` when absent / unparsable / the
+    folder is gone (a stale path must not trap the next launch)."""
+    if not path or not os.path.exists(str(path)):
+        return None
+    try:
+        with open(str(path), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    ws = (data or {}).get("workspace") if isinstance(data, dict) else None
+    return str(ws) if ws and os.path.isdir(str(ws)) else None
+
+
+def write_host_workspace(path, workspace) -> None:
+    """Atomic write of the one workspace value (host state, never derived
+    from the process cwd again)."""
+    if not path:
+        return
+    p = str(path)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"workspace": str(workspace)}, fh)
+    os.replace(tmp, p)
 
 
 # ── App (HTTP surface + session wiring) ────────────────────────────────
@@ -138,8 +173,13 @@ class App:
     """
 
     def __init__(self, workspace, *, gateway_url=None, port: int = 0,
-                 plate_path=None, cred_path=None, worker_cmd=None):
-        self.workspace = str(workspace)
+                 plate_path=None, cred_path=None, worker_cmd=None,
+                 state_path=None):
+        self.state_path = str(state_path) if state_path else None
+        # 持久化的 workspace 优先（唯一锚）；没有才退回调用方给的目录（= 进程 cwd）。
+        # state_path=None = 不读写持久化（测试/内嵌用）。
+        picked = read_host_workspace(self.state_path) if self.state_path else None
+        self.workspace = str(picked or workspace)
         self.gateway_url = gateway_url
         self.port_hint = port
         self.plate_path = str(plate_path) if plate_path else DEFAULT_PLATE
@@ -211,6 +251,42 @@ class App:
             self._srv = None
 
     # -- cancel callback (session → /gw, the same entry point) --------------------------
+
+    def _doc_dir(self) -> str:
+        """**这个会话往哪个目录写**（唯一锚的第二半，2026-12-01）：有打开的
+        档就是档所在目录（扫参账、点档都落那儿——``worker/sweep.py`` 的
+        ``sweep_dir``），没有档才退回 workspace。相对档路径按 workspace 解析。"""
+        path = None
+        if self.session is not None:
+            try:
+                _epoch, _nxt, evs = self.session.events(0)
+            except Exception:                        # noqa: BLE001 — projection never blocks a read face
+                evs = []
+            for ev in evs:
+                if ev.get("ev") == "cfg":
+                    path = ((ev.get("cfg") or {}).get("doc") or {}).get("path")
+        if path:
+            p = str(path)
+            if not os.path.isabs(p):
+                p = os.path.join(self.workspace, p)
+            return os.path.dirname(os.path.abspath(p))
+        return self.workspace
+
+    def _doc_dirty(self) -> bool:
+        """Last cfg snapshot's ``doc.dirty``（唯一源 = worker 的 ``run.Genie._dirty``）.
+        环里没有快照（刚启动 / 假 worker）= 不算脏。"""
+        if self.session is None:
+            return False
+        try:
+            _epoch, _nxt, evs = self.session.events(0)
+        except Exception:                            # noqa: BLE001 — never block setdir on projection
+            return False
+        dirty = False
+        for ev in evs:
+            if ev.get("ev") == "cfg":
+                dirty = bool(((ev.get("cfg") or {}).get("doc") or {})
+                             .get("dirty"))
+        return dirty
 
     def _cancel_via_gw(self, job_ids) -> None:
         hdrs = gw.upstream_headers(cred.load_token(path=self.cred_path))
@@ -324,7 +400,7 @@ class _RouteHandler(BaseHTTPRequestHandler):
             if path == "/usage":                    # month ledger + quota (gateway /api/usage)
                 return self._json(200, auth.usage(app))
             if path == "/sweeps":                   # sweep accounts (parameter_sweep_<name>/index.json)
-                return self._json(200, {"sweeps": _sweeps(app.workspace)})
+                return self._json(200, {"sweeps": _sweeps(app._doc_dir())})
             if path == "/workspace":                # the working directory (read-only;
                 return self._json(200, {"root": app.workspace})   # external/agent read; no GUI display)
             if path == "/script":                   # editor backfill
@@ -382,8 +458,25 @@ class _RouteHandler(BaseHTTPRequestHandler):
             target = (body or {}).get("path") or ""
             if not target or not os.path.isdir(target):
                 return self._json(400, {"error": f"not a directory: {target!r}"})
+            target = os.path.abspath(str(target))
+            if target == os.path.abspath(app.workspace):
+                return self._json(200, {"ok": True, "root": app.workspace})
+            # 换目录 = 换 case：worker 的 cwd 跟着走（重启），所以忙时拒绝——
+            # 一次运行的产物不能落在两个目录（2026-12-01 根治）。
+            if app.session is not None and app.session.busy:
+                return self._json(409, {"error": (
+                    "worker busy — wait for the run to finish, "
+                    "then set the directory")})
+            # 未保存的模型不跟过去（它属于旧 case 的档）：先存，再换。
+            if app._doc_dirty():
+                return self._json(409, {"error": (
+                    "the document has unsaved changes — save it first "
+                    "(Save / Save As), then set the directory")})
+            if app.session is not None:
+                app.session.set_workspace(target)   # 唯一锚：host 与 worker 同一个目录
             app.workspace = target
             app.script = ScriptState(target)        # script.py 跟随（项目语义）
+            write_host_workspace(app.state_path, target)   # 下次启动就落这儿
             return self._json(200, {"ok": True, "root": app.workspace})
         return self._json(404, {"error": "no route"})
 

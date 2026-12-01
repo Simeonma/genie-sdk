@@ -12,10 +12,11 @@ from __future__ import annotations
 import json
 import os
 
+from genie import paths
+
 __all__ = ["save_token", "load_token", "clear", "DEFAULT_PATH"]
 
-DEFAULT_PATH = os.path.join(os.path.expanduser("~"), ".genie",
-                            "credentials.json")
+DEFAULT_PATH = paths.cred()            # 唯一主人 = genie/paths.py（GENIE_HOME）
 
 
 def _write_store(path: str, data: dict) -> None:

@@ -23,14 +23,18 @@ import time
 import urllib.error
 import urllib.request
 
+from ..paths import plate as _plate_path
+
 __all__ = ["connect", "edit_script", "run_script", "run_code",
            "StudioError", "DEFAULT_PLATE", "SESSION_TOKEN_HEADER",
            "ENV_URL", "ENV_TOKEN"]
 
-#: Studio's plate and local session-token header. Mirrored from ``genie.host.app``
-#: on purpose (the adapter must not import the host); the mirror is enforced by
-#: a test in ``tests/agent/test_agent.py``, not by memory.
-DEFAULT_PLATE = os.path.join(os.path.expanduser("~"), ".genie", "studio.json")
+#: Studio's plate and local session-token header. The plate path comes from
+#: ``genie.paths`` — the one owner of `GENIE_HOME` (2026-12-01) — so the adapter
+#: and the host can never disagree; the token header stays mirrored on purpose
+#: (the adapter must not import the host) and is locked by a test in
+#: ``tests/agent/test_agent.py``.
+DEFAULT_PLATE = _plate_path()
 SESSION_TOKEN_HEADER = "X-Genie-Session-Token"
 
 #: Explicit override (Q3.2: base_url may override the plate).

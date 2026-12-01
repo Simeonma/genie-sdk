@@ -303,6 +303,27 @@ class Session:
             time.sleep(0.01)
         raise RuntimeError("worker restart timed out")
 
+    def set_workspace(self, workspace) -> None:
+        """Switch the session workspace — **the single anchor**（2026-12-01
+        站长拍）：worker 的 cwd 就是 workspace，所以换目录 = 换 cwd = 重启
+        worker（host workspace 与 worker cwd 从此不可能分叉，L-80 的根因）。
+
+        换目录 = 换 case：新 worker 的档路径落到 `<新目录>/genie.gensim`
+        （未保存的模型不跟过去——调用方负责先存）。忙时拒绝：一次运行的
+        产物不能落在两个目录。"""
+        ws = os.path.abspath(str(workspace))
+        if not os.path.isdir(ws):
+            raise ValueError(f"not a directory: {ws!r}")
+        if self.busy:
+            raise RuntimeError("worker busy — wait for the run to finish")
+        if ws == os.path.abspath(self.workspace):
+            return
+        if self._proc is None:
+            raise RuntimeError("worker not started")
+        self.workspace = ws
+        self.doc_path = os.path.join(ws, "genie.gensim")
+        self.restart_worker()
+
     def _spawn_worker(self) -> None:
         env = dict(os.environ)
         env.update({

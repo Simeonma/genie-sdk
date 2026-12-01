@@ -16,7 +16,8 @@ import sys
 import threading
 
 from . import cred
-from .app import DEFAULT_GATEWAY, DEFAULT_PLATE, App, read_plate
+from .app import (DEFAULT_GATEWAY, DEFAULT_HOST_STATE, DEFAULT_PLATE, App,
+                  read_plate)
 
 __all__ = ["main", "VERBS"]
 
@@ -68,6 +69,15 @@ def _connect() -> int:
     return 0
 
 
+def _version_text() -> str:
+    """自报身份（2026-12-01）：`版本 · editable/wheel` —— 同机两套视角时
+    一眼看出这个窗口跑的是哪棵树（editable = 源码树，wheel = 装好的包）。"""
+    import genie
+    root = os.path.dirname(os.path.dirname(os.path.abspath(genie.__file__)))
+    kind = "editable" if os.path.isdir(os.path.join(root, ".git")) else "wheel"
+    return f"{genie.__version__} · {kind}"
+
+
 def _studio(rest) -> int:
     """Studio = a **native window** (pywebview / WebView2) by default
     (2026-11-22, 站长拍 A): same static GUI, no address bar. ``--browser``
@@ -90,7 +100,8 @@ def _studio(rest) -> int:
             print("usage: genie studio [--port N] [--browser] [--debug]")
             return 2
     gw = os.environ.get("GENIE_BACKEND") or DEFAULT_GATEWAY
-    studio = App(os.getcwd(), port=port, gateway_url=gw)
+    studio = App(os.getcwd(), port=port, gateway_url=gw,
+                 state_path=DEFAULT_HOST_STATE)
     try:
         studio.start()                             # single-instance guard lives here
     except RuntimeError as e:                      # already running → that window
@@ -135,7 +146,8 @@ def _studio(rest) -> int:
                 height=int(min(900, sh * 0.92)),
                 menu=[menu])               # pywebview 6: a list, not one Menu
     print(f"Genie Studio: {url}"
-          f" (plate: {studio.plate_path}"
+          f" (genie {_version_text()}; workspace: {studio.workspace};"
+          f" plate: {studio.plate_path}"
           + ("" if win is not None else "; Ctrl+C to stop") + ")")
     try:
         if win is not None:

@@ -63,6 +63,9 @@ genie = ["resources/materials/*.yml", "resources/structures/*.py",
          "static/*.js", "static/*.html", "static/*.css",
          "static/modules/*.js", "static/core/*.js", "static/views/*.js",
          "static/vendor/*.js", "static/vendor/*.md",
+         # 品牌与 PNG 图标（2026-12-01：发布轮漏装 → 仿真侧 GUI 掉图标/无品牌，
+         # 本地 editable 掩盖；门的静态对账已改成"static/ 下所有文件"）
+         "static/brand/*", "static/assets/icons/*.png",
          "agent/*.md",
          "manual/*.md"]
 

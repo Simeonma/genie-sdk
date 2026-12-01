@@ -87,9 +87,10 @@ export async function fileSaveAs() {
   return exec("genie.save(" + py(p) + ")", { echo: true }).catch(() => {});
 }
 
-/* Set directory：替 host 改工作目录（对话框起步目录 / script.py 的家 /
- * 扫参账表全部跟随——"工作目录 = 当前项目"）。脚本文档随切换重载
- * （各项目各的 script.py）；模型/档不受影响（档在哪跟档走）。 */
+/* Set directory：替 host 改工作目录（2026-12-01 根治：workspace = 唯一锚，
+ * worker 的 cwd 跟着重启，host 落盘到 ~/.genie/host.json）。
+ * 脚本文档随切换重载（各项目各的 script.py）；**模型不跟过去**——换目录 =
+ * 换 case，未保存/忙时 host 会 409 拒（先存再换）。 */
 export async function setDirectory() {
   const p = await _pick("folder");
   if (!p) return null;
