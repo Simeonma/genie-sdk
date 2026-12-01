@@ -24,7 +24,7 @@ when an attribute is first touched; star imports trigger the full load per
 """
 from __future__ import annotations
 
-__version__ = "2.1.0a1"
+__version__ = "2.1.0a2"
 
 
 def _forbid_double_owner() -> None:
