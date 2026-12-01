@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 
-__all__ = ["home", "plate", "host_state", "cred"]
+__all__ = ["home", "plate", "host_state", "cred", "studio_log"]
 
 _DEFAULT_HOME = os.path.join("~", ".genie")
 
@@ -35,3 +35,8 @@ def host_state() -> str:
 def cred() -> str:
     """云端 token 仓（0600）。"""
     return os.path.join(home(), "credentials.json")
+
+
+def studio_log() -> str:
+    """`genie-studio`（无控制台入口）的日志：没有 stdout，启动信息与失败都落这里。"""
+    return os.path.join(home(), "logs", "studio.log")

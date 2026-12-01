@@ -35,6 +35,12 @@ dependencies = [
 [project.scripts]
 genie = "genie.host.cli:main"
 
+# 桌面入口单独一颗（2026-12-01）：`genie.exe` 是 console 子系统，双击必带黑窗口；
+# gui-scripts 生成的 `genie-studio.exe` 是 Windows 子系统，双击只出 Studio 窗口
+# （输出落 `~/.genie/logs/studio.log`，见 host/cli.py:studio_main）。
+[project.gui-scripts]
+genie-studio = "genie.host.cli:studio_main"
+
 # Packaging whitelist (the explicit v2 package list guards against accidental
 # inclusion); package-dir maps the two source roots to their import names:
 # genie-sdk/ → genie, protocol/genie_protocol → genie_protocol. The wire

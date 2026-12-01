@@ -15,11 +15,12 @@ import os
 import sys
 import threading
 
-from . import cred
+from .. import paths
+from . import cred, logfile
 from .app import (DEFAULT_GATEWAY, DEFAULT_HOST_STATE, DEFAULT_PLATE, App,
                   read_plate)
 
-__all__ = ["main", "VERBS"]
+__all__ = ["main", "studio_main", "VERBS"]
 
 VERBS = ("login", "logout", "connect", "studio", "mcp")
 
@@ -40,6 +41,18 @@ def main(argv=None) -> int:
         return _mcp(rest)
     print(f"unknown verb {verb!r} (available: {' / '.join(VERBS)})")
     return 2
+
+
+def studio_main(argv=None) -> int:
+    """GUI 入口（`genie-studio.exe`，安装为 Windows 子系统 → 双击无控制台）。
+
+    桌面快捷方式走这条：Studio 是窗口不是终端，`_studio` 的 print 在无控制台
+    进程里没有去处（pythonw 下 `sys.stdout` 是 None），一律接进
+    `paths.studio_log()`——启动信息与失败原因都还查得到。
+    """
+    argv = list(sys.argv[1:] if argv is None else argv)
+    logfile.redirect_std_streams(paths.studio_log())
+    return main(["studio"] + argv)
 
 
 def _login(rest) -> int:
