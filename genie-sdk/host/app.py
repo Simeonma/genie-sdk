@@ -32,7 +32,7 @@ from genie.net.client import WORKER_TOKEN_HEADER
 from genie.session import Session
 
 __all__ = ["App", "write_plate", "read_plate", "remove_plate",
-           "SESSION_TOKEN_HEADER", "DEFAULT_PLATE"]
+           "SESSION_TOKEN_HEADER", "DEFAULT_PLATE", "pid_alive"]
 
 #: Local session token header for the agent surface (same-origin browser requests carry none)
 SESSION_TOKEN_HEADER = "X-Genie-Session-Token"
@@ -48,6 +48,40 @@ _STATIC_ROOT = Path(__file__).resolve().parent.parent / "static"
 
 
 # ── studio plate ─────────────────────────────────────────────────────────
+
+def pid_alive(pid) -> bool:
+    """进程还在不在（单实例判活的唯一探针）。
+
+    Windows 上**不能拿 `os.kill(pid, 0)` 当探针**：对没有控制台的 GUI 进程
+    （`pythonw.exe`，也就是 `genie-studio.exe` 拉起的那份）它报 WinError 87
+    「参数错误」，于是守卫放行、同一个 home 里起了第二扇 Studio、同一份文档
+    两个写者（2026-12-01 实测）。改走 OpenProcess + WaitForSingleObject(0)：
+    WAIT_TIMEOUT = 还活着，WAIT_OBJECT_0 = 已退出。
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)                        # POSIX：唯一的探针姿势
+        except OSError:
+            return False
+        return True
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    # SYNCHRONIZE 是 WaitForSingleObject 的门票（只给 QUERY_LIMITED 会 WAIT_FAILED）；
+    # QUERY_LIMITED 顺手留着，之后要看命令行/镜像也用得上。
+    handle = k32.OpenProcess(0x00100000 | 0x1000, False, pid)
+    if not handle:
+        return False
+    try:
+        return k32.WaitForSingleObject(handle, 0) == 0x102   # WAIT_TIMEOUT
+    finally:
+        k32.CloseHandle(handle)
+
 
 def write_plate(path, port: int, token: str) -> None:
     data = {"pid": os.getpid(), "port": port, "token": token}
@@ -200,14 +234,11 @@ class App:
         WebView2/HTTP leftovers kept answering and blocked honest restarts
         (2026-11-22 实测). Single instance is deliberate — two Studios
         would write the same workspace document from two processes."""
-        import os
         plate = read_plate(self.plate_path)
         pid = (plate or {}).get("pid")
         if not pid:
             return None
-        try:
-            os.kill(int(pid), 0)                   # Windows: raises if gone
-        except (OSError, ValueError):
+        if not pid_alive(pid):
             return None
         return plate.get("port")
 
