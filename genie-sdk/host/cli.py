@@ -118,6 +118,7 @@ def _studio(rest) -> int:
     try:
         studio.start()                             # single-instance guard lives here
     except RuntimeError as e:                      # already running → that window
+        _focus_studio_window((read_plate(studio.plate_path) or {}).get("pid"))
         print(str(e))
         return 0
     url = f"http://127.0.0.1:{studio.port}"
@@ -177,6 +178,41 @@ def _studio(rest) -> int:
     finally:
         studio.stop()
     return 0
+
+
+def _focus_studio_window(pid) -> bool:
+    """把**那扇已经开着的** Studio 窗口提到前面（双击快捷方式时的期望）。
+
+    单实例守卫只报错退出；桌面入口没有控制台，光报错 = 双击没反应。按门牌里的
+    pid 找它的顶层窗口（标题会撞：dev 与用户侧两扇窗同名），SW_RESTORE +
+    SetForegroundWindow。非 Windows / 没有该 pid 的窗口 → 静默返回 False。
+    """
+    if os.name != "nt" or not pid:
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    u32 = ctypes.windll.user32
+    found = []
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd, _param):
+        owner = wintypes.DWORD()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == int(pid) and u32.IsWindowVisible(hwnd):
+            found.append(hwnd)
+        return True
+
+    try:
+        u32.EnumWindows(proc(_cb), 0)
+    except OSError:
+        return False
+    if not found:
+        return False
+    hwnd = found[0]
+    u32.ShowWindow(hwnd, 9)                        # SW_RESTORE（最小化过也拉回来）
+    u32.SetForegroundWindow(hwnd)
+    return True
 
 
 def _mcp(rest) -> int:
