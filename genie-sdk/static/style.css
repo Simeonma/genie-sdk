@@ -194,11 +194,12 @@
   --ls-caps: 0.08em;
   /* ══ 场景画布语义色（真源 token 2026-09 Round A：有限色相 · 减绿 · 逐色映射）
    * 纪律：DOM 层真源 = 本块；scene_palette.js 逐色以 0xRRGGBB 同值映射并在注释
-   * 标注 token。对象按"物理语义"区分——几何=中性物料/源=信号蓝/监视器=全息青/
-   * PML=吸波琥珀/底=中性浅。无绿、无彩虹、单蓝族。 */       /* 场景渐变顶端 = L1 白纸 */    /* 场景渐变底端 = 冷浅底（原白名单值保留） */
+   * 标注 token。对象按"物理语义"区分——几何=中性物料/源=琥珀/监视器=深蓝/
+   * PML=红/底=中性浅（Q65，2026-12-02；源/监视器/PML 三色的主人已是 scene_palette.js
+   * MARKERS / BC，这里只剩 --scene-pml 一个同值映射）。无绿、无彩虹。 */       /* 场景渐变顶端 = L1 白纸 */    /* 场景渐变底端 = 冷浅底（原白名单值保留） */
   --scene-edge: #8A96A6;         /* 域边线 */
   --scene-edge-dot: var(--accent); /* 域角点 = 强调蓝 */       /* 几何体填充 = 中性物料浅面（硅/聚合物料感） */  /* 几何体线框描边（比填充深一档） */
-  --scene-pml: #C99A3F;          /* 吸收边界（PML）壳 = 琥珀（物理吸波） */       /* 源 = 玫粉（发光/注入面/方向箭）——暖色读作"光" */      /* 监视器 = 青蓝半透明覆层——冷色读作"探测" */         /* 坐标轴 = 弱化仪器灰蓝 */
+  --scene-pml: #D9483B;          /* 吸收边界（PML）壳 = 红（Q65，2026-12-02：与琥珀的源分开；原 #C99A3F） */       /* 源 / 监视器 / 坐标轴的颜色不在这里：唯一主人 = scene_palette.js MARKERS（源琥珀、监视器深蓝，Q65） */
 }
 
 html,body {
@@ -1019,6 +1020,8 @@ button.files-del { padding: 1px 8px; font-size: var(--fs-xs); }
   font-style: normal; font-weight: 500;
   color: #8A96A3; opacity: 0.9; margin-right: 3px;
 }
+/* 轴名牌（"x (µm)"，挂棱中点、比数字靠外一排，Q65）：字母用正文墨色，读作标题 */
+.ruler-lbl.axis i { color: #3E4A57; opacity: 1; }
 /* 不可用的工具钮（2D 降级缺显示能力，G39）：置灰 + 不响应，title 写明原因 */
 .tool-btn.is-disabled,
 .tool-btn:disabled {
