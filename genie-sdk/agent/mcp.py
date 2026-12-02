@@ -22,6 +22,8 @@ import sys
 from . import ENV_TOKEN, ENV_URL
 from . import connect as _connect
 from . import edit_script as _edit_script
+from . import run_script as _run_script
+from . import save_script as _save_script
 from . import run_code as _run_code
 from . import run_script as _run_script
 
@@ -39,9 +41,13 @@ Connection: the human runs `genie studio` first; it writes the studio plate
 human to start Studio; do not invent a port.
 
 Tools and when to use them:
-- `edit_script(text)` — replace the workspace script (`script.py`) wholesale.
-  Use it to author or rewrite a model. The browser editor shows your text.
-- `run_script()` — run the current workspace script with Run semantics: a
+- `edit_script(text)` — replace the editor buffer wholesale. Use it to author
+  or rewrite a model. The browser editor shows your text. Buffer only — the
+  bound `script.py` on disk changes only via `save_script`.
+- `save_script(path=None)` — explicit save: buffer → the bound `script.py`
+  (path given = save-as). Call it whenever the script should survive a host
+  restart / be the record of the case.
+- `run_script()` — run the current buffer with Run semantics: a
   fresh namespace, the model rebuilt from the script. Use it after editing.
 - `run_code(code)` — run one snippet in the terminal's namespace. Use it to
   poke at the live model or read a value without touching the script.
@@ -65,12 +71,17 @@ def build(server_factory=None):
 
     @server.tool(name="edit_script")
     def edit_script(text: str) -> str:
-        """Replace the workspace script with `text` (the editor shows it)."""
+        """Replace the editor buffer with `text` (the editor shows it; disk untouched)."""
         return _as_text(_edit_script(text))
+
+    @server.tool(name="save_script")
+    def save_script(path: str | None = None) -> str:
+        """Save the buffer to the bound script.py (path = save-as; binding follows)."""
+        return _as_text(_save_script(path))
 
     @server.tool(name="run_script")
     def run_script() -> str:
-        """Run the current workspace script (Run = fresh namespace, model rebuilt)."""
+        """Run the current editor buffer (Run = fresh namespace, model rebuilt)."""
         return _as_text(_run_script())
 
     @server.tool(name="run_code")

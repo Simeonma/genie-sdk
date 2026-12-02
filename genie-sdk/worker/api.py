@@ -841,7 +841,10 @@ class Surface:
         snap = getattr(self, f"_get_{t.kind}")(t)
         if field is None:
             return snap
-        if field in snap:
+        # 标量快照（参数值 = np.float64 等）没有容器语义——`field in snap`
+        # 在这里炸 TypeError（L-78：'numpy.float64' object is not
+        # iterable）；非 dict 快照直接走 miss 路（一句话列两表，不崩）。
+        if isinstance(snap, dict) and field in snap:
             return snap[field]
         if t.kind == "monitor":
             if field == "result":
@@ -1268,6 +1271,21 @@ class Surface:
     # document commands
     # ══════════════════════════════════════════════════════════════
 
+    @staticmethod
+    def _follow_home(path) -> None:
+        """**档在哪，家就在哪**（2026-12-02 站长拍）：open / 另存把档落到
+        别的目录时，worker 的 cwd 跟过去——exec 里相对路径写的产物从此落在
+        档旁边，不再留在旧 workspace。锚只有档路径；cwd 是它的消费者，
+        不构成第二个真相（旧 spawn-cwd 锚由 session 的 respawn 跟随档目录
+        收口，见 session ``_live_home``）。只在成功后调用（失败不动家）。"""
+        d = os.path.dirname(os.path.abspath(str(path)))
+        try:
+            same = os.path.realpath(d) == os.path.realpath(os.getcwd())
+        except OSError:
+            return
+        if d and not same:
+            os.chdir(d)
+
     def _new(self):
         """Blank document (File → New): empty model, recipes, sweeps and
         structure accounts cleared, doc path cleared (the GUI shows
@@ -1287,21 +1305,24 @@ class Surface:
 
     def save(self, path=None):
         env = self._env
-        target = path or env.doc_path
-        if not target:
+        raw = path or env.doc_path
+        if not raw:
             raise ValueError(
                 "save: no document path — pass one "
                 "(genie.save('<name>.gensim>'))")
+        target = os.path.abspath(str(raw))    # 档路径一律绝对（host 消费端免歧义）
         cfg = self._model.to_document()
         archive.save(target, simconfig=cfg,
                      state=chain.state_for(cfg, self._model.last_id, []),
                      carry_result_from=env.doc_path,
                      post_recipes=env.post_recipes, sweeps=env.sweeps,
                      structures=env.structures)
+        self._follow_home(target)                  # 另存到别处 = 家跟过去
         env.doc_path = target
         return target
 
     def open(self, path):
+        path = os.path.abspath(str(path))     # 档路径一律绝对（host 消费端免歧义）
         try:
             cfg = archive.read_config(path)
             state = archive.read_state(path)
@@ -1340,6 +1361,7 @@ class Surface:
         env.api_state = {"mat_meta": {}}
         object.__setattr__(self, "_state", env.api_state)
         env._reinject_genie()
+        self._follow_home(path)                    # 开别处的档 = 家跟过去
         return str(path)
 
     def __repr__(self):

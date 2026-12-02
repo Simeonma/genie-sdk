@@ -2,7 +2,7 @@
 
 You drive a **local photonic-FDTD workbench**. Studio (the browser app the
 human has open) is the one execution surface: your edits land in the same
-`script.py`, your runs land in the same terminal. There is no second model.
+editor buffer, your runs land in the same terminal. There is no second model.
 
 ## Connecting
 
@@ -29,12 +29,13 @@ Wire the MCP server into the agent runtime (stdio):
 {"mcpServers": {"genie": {"command": "genie", "args": ["mcp"]}}}
 ```
 
-## The three tools — and when to use which
+## The four tools — and when to use which
 
 | tool | what it does | use it when |
 |---|---|---|
-| `edit_script(text)` | replaces the workspace script wholesale | authoring or rewriting a model; the human sees your text in the editor |
-| `run_script()` | runs that script with **Run** semantics: fresh namespace, model rebuilt from the script | after `edit_script`, to make the model real |
+| `edit_script(text)` | replaces the editor buffer wholesale (memory; disk untouched) | authoring or rewriting a model; the human sees your text in the editor |
+| `save_script(path=None)` | explicit save: buffer → the bound `script.py` (path = save-as) | the script should survive a host restart, or be the case's record |
+| `run_script()` | runs the buffer with **Run** semantics: fresh namespace, model rebuilt from the script | after `edit_script`, to make the model real |
 | `run_code(code)` | runs one snippet in the terminal's namespace; the model survives | probing the live model, reading a value, small edits |
 
 Rules that bite:
@@ -46,6 +47,8 @@ Rules that bite:
 - The script is not the model. Editing the script changes nothing until
   `run_script`; model changes (via `run_code`) do not rewrite the script.
   Drift between the two is expected and accepted.
+- The buffer is not the file. `edit_script` alone leaves nothing on disk;
+  only `save_script` writes `script.py`. Running is not saving.
 
 ## Where the knowledge lives
 

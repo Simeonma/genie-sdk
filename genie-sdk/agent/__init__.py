@@ -25,7 +25,7 @@ import urllib.request
 
 from ..paths import plate as _plate_path
 
-__all__ = ["connect", "edit_script", "run_script", "run_code",
+__all__ = ["connect", "edit_script", "save_script", "run_script", "run_code",
            "StudioError", "DEFAULT_PLATE", "SESSION_TOKEN_HEADER",
            "ENV_URL", "ENV_TOKEN"]
 
@@ -128,7 +128,9 @@ def connect(plate_path: str | None = None) -> dict:
 # ── the three verbs (Q3.1) ────────────────────────────────────────────────
 
 def edit_script(text: str, *, plate_path: str | None = None) -> dict:
-    """Write the workspace script (the same file the editor shows; last writer wins, Q3.5)."""
+    """Write the editor buffer (the same document the editor shows; last writer
+    wins, Q3.5). **Memory only** — the bound ``script.py`` changes only via
+    :func:`save_script` (Q57, 2026-12-03)."""
     try:
         res = _call("POST", "/session/script", {"text": str(text)},
                     plate_path=plate_path)
@@ -137,9 +139,27 @@ def edit_script(text: str, *, plate_path: str | None = None) -> dict:
     return {"ok": True, "version": res.get("version")}
 
 
+def save_script(path: str | None = None, *, text: str | None = None,
+                plate_path: str | None = None) -> dict:
+    """Explicit save: buffer → the bound ``script.py`` (``path`` given =
+    save-as, binding follows). ``text`` given = write it first (else save the
+    current buffer). Returns ``{"ok", "path"}``."""
+    body: dict = {}
+    if path is not None:
+        body["path"] = str(path)
+    if text is not None:
+        body["text"] = str(text)
+    try:
+        res = _call("POST", "/session/script/save", body,
+                    plate_path=plate_path)
+    except StudioError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "path": res.get("path")}
+
+
 def run_script(*, plate_path: str | None = None,
                timeout: float | None = None) -> dict:
-    """Run the current workspace script (Run semantics: a fresh namespace, the model is rebuilt)."""
+    """Run the current editor buffer (Run semantics: a fresh namespace, the model is rebuilt)."""
     try:
         cur = _call("GET", "/session/script", plate_path=plate_path)
     except StudioError as e:

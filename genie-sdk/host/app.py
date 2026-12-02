@@ -284,23 +284,11 @@ class App:
     # -- cancel callback (session → /gw, the same entry point) --------------------------
 
     def _doc_dir(self) -> str:
-        """**这个会话往哪个目录写**（唯一锚的第二半，2026-12-01）：有打开的
-        档就是档所在目录（扫参账、点档都落那儿——``worker/sweep.py`` 的
-        ``sweep_dir``），没有档才退回 workspace。相对档路径按 workspace 解析。"""
-        path = None
+        """**这个会话往哪个目录写**（2026-12-02：正源 = session 的活档目录
+        ——``档在哪，家就在哪``；扫参账、点档、编辑器 script.py、/workspace
+        读面全是它的消费者）。没起 session（测试早期）= workspace。"""
         if self.session is not None:
-            try:
-                _epoch, _nxt, evs = self.session.events(0)
-            except Exception:                        # noqa: BLE001 — projection never blocks a read face
-                evs = []
-            for ev in evs:
-                if ev.get("ev") == "cfg":
-                    path = ((ev.get("cfg") or {}).get("doc") or {}).get("path")
-        if path:
-            p = str(path)
-            if not os.path.isabs(p):
-                p = os.path.join(self.workspace, p)
-            return os.path.dirname(os.path.abspath(p))
+            return self.session.home
         return self.workspace
 
     def _doc_dirty(self) -> bool:
@@ -432,8 +420,9 @@ class _RouteHandler(BaseHTTPRequestHandler):
                 return self._json(200, auth.usage(app))
             if path == "/sweeps":                   # sweep accounts (parameter_sweep_<name>/index.json)
                 return self._json(200, {"sweeps": _sweeps(app._doc_dir())})
-            if path == "/workspace":                # the working directory (read-only;
-                return self._json(200, {"root": app.workspace})   # external/agent read; no GUI display)
+            if path == "/workspace":                # the live home (the open doc's
+                return self._json(200,              # directory, else workspace) —
+                    {"root": app._doc_dir()})       # external/agent read; no GUI display
             if path == "/script":                   # editor backfill
                 focused = q.get("focus", ["0"])[0] == "1"
                 return self._json(200, app.script.read(focused=focused))
@@ -464,17 +453,26 @@ class _RouteHandler(BaseHTTPRequestHandler):
         if path == "/restart":                      # the "restart worker" entry point
             app.session.restart_worker()
             return self._json(200, {"ok": True})
-        if path == "/script":                       # save-on-keystroke / Ctrl+S
-            return self._json(200, {"version": app.script.write(
-                body.get("text", ""))})
-        if path == "/script/target":                # open / save as
+        if path == "/script":                       # editor buffer write (memory only —
+            return self._json(200,                  # no disk; Q57 2026-12-03 站长拍
+                {"version": app.script.write(body.get("text", ""))})
+        if path == "/script/save":                  # explicit Save / Save As
+            try:                                    # text 缺省 = 落当前缓冲
+                saved = app.script.save(
+                    body.get("text") if "text" in body else None,
+                    path=body.get("path") or None)
+            except OSError as e:
+                return self._json(500, {"error": str(e)})
+            return self._json(200, {"version": app.script.version,
+                                    "path": saved})
+        if path == "/script/target":                # open a .py file into the buffer
             ver = app.script.open_as(body.get("path", ""))
             return self._json(200, {"version": ver,
                                     "path": str(app.script.path)})
         if path == "/pick":                         # native file/folder dialog (M6/L-41)
             mode = (body or {}).get("mode") or "open"
-            # 起步目录：显式 initial > 当前工作目录（host 是它唯一住所）
-            initial = (body or {}).get("initial") or app.workspace
+            # 起步目录：显式 initial > 当前的家（档目录；host 是它唯一住所）
+            initial = (body or {}).get("initial") or app._doc_dir()
             if mode == "folder":                    # Set directory（选文件夹）
                 picked = dialogs.ask_folder(
                     (body.get("title") or ""), initial)

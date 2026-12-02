@@ -192,7 +192,10 @@ def run_verb(env, model, name) -> "WorkerSweep":
     index = {"version": INDEX_VERSION,
              "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
              "sweep": name, "mode": d["mode"],
-             "axes": [[k, len(v)] for k, v in d["parameters"].items()],
+             # L-79：轴值入账（第三列）——"R vs theta"不用再回定义重算；
+             # 旧 index（两列）读侧照读（Sweep.axis_values 退 None）
+             "axes": [[k, len(v), list(v)]
+                      for k, v in d["parameters"].items()],
              "jobs": []}
     for i, (cfg, jid) in enumerate(zip(cfgs, jids), start=1):
         # Q38: point documents are slot-shaped (openable like the main

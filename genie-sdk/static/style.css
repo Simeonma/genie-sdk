@@ -2450,6 +2450,11 @@ a.helplink:hover { color: var(--accent-2); text-decoration: underline; text-unde
 }
 .dock-head-title:active { cursor: grabbing; }
 .dock-head-actions { margin-left: auto; display: flex; gap: 2px; align-items: center; }
+/* 脚本绑定路径 + 脏标（Q57）：编辑器是缓冲，Save 落到哪、脏不脏，头部明示 */
+.dock-head-path { max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 11px; color: #8a94a0;
+  user-select: none; }
+.dock-head-path.dirty { color: var(--warning); }
 .dock-head .dock-tab { padding: 4px 12px; margin: 0; }
 /* 终端两行输入（站长裁决④）：Shift+Enter 换行，Enter 执行（term.js 原生支持） */
 

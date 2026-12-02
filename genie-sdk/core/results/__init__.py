@@ -108,10 +108,11 @@ def _shape_label(axes: dict, shape_hint) -> str:
 
 
 def _n_positions(fields: dict) -> int:
+    """位置格数 = 首个多维分量的空间轴乘积（真维度 (n_ax, *空间轴)，h5 /3）。"""
     pos = 1
     for v in fields.values():
         if getattr(v, "ndim", 0) > 1:
-            pos = max(pos, v.shape[-1])
+            pos = max(pos, int(np.prod(v.shape[1:])))
     return pos
 
 
@@ -149,10 +150,18 @@ class _DataBase:
 
 
 class TimeResult(_DataBase):
-    """Time-domain monitor result (SI): ``.time`` in seconds; ``.fields`` {component: array}."""
+    """Time-domain monitor result (SI): ``.time`` in seconds; ``.fields``
+    {component: array} — **真维度** ``(n_t, *空间轴)``（h5 /3，L-79）。
+
+    ``.dims`` = {分量: [轴名]}（有序）；``.coords(comp)`` = {轴: 值} =
+    该分量自己的**精确 Yee 采样坐标**（h5 ``axes/<comp>/<轴>``）；
+    ``.x/.y/.z`` = 名义参考（首个记录分量的轴，活跃轴才有值）；
+    ``.units`` = {轴名: 单位}。
+    """
 
     def __init__(self, name: str, time: np.ndarray, fields: dict,
-                 shape_hint=None, **ax: Any):
+                 shape_hint=None, dims=None, coords=None, units=None,
+                 **ax: Any):
         self.name = name
         self.time = time
         self.fields = fields
@@ -161,18 +170,26 @@ class TimeResult(_DataBase):
             {k: v for k, v in ax.items() if v is not None}, shape_hint)
         self.n_samples = int(np.size(time))
         self.n_positions = _n_positions(fields)
+        self.dims = dict(dims or {})
+        self._coords = dict(coords or {})
+        self.units = dict(units or {})
+
+    def coords(self, comp: str) -> dict:
+        """该分量自己的精确采样坐标 {轴: 值}（无 = {}）。"""
+        return dict(self._coords.get(comp) or {})
 
 
 class FreqResult(_DataBase):
-    """Frequency-domain monitor result (SI): ``.freqs`` in hertz; ``.fields`` {component: complex array}.
-
-    Point-monitor fields keep the (n_freqs, 1) trailing axis; derived analysis (transmission /
-    flux) is not in the SDK layer — compute it yourself from the raw components (zero
-    computation, zero physics).
+    """Frequency-domain monitor result (SI): ``.freqs`` in hertz; ``.fields``
+    {component: complex array} — **真维度** ``(n_f, *空间轴)``（h5 /3，
+    L-79）。派生分析（transmission / flux）不在 SDK 层——从原始分量自算
+    （零计算零物理）。``.dims`` / ``.coords(comp)`` / ``.units`` 同
+    :class:`TimeResult`；``.x/.y/.z`` = 名义参考（首分量）。
     """
 
     def __init__(self, name: str, freqs: np.ndarray, fields: dict,
-                 shape_hint=None, **ax: Any):
+                 shape_hint=None, dims=None, coords=None, units=None,
+                 **ax: Any):
         self.name = name
         self.freqs = freqs
         self.fields = fields
@@ -181,13 +198,21 @@ class FreqResult(_DataBase):
             {k: v for k, v in ax.items() if v is not None}, shape_hint)
         self.n_freqs = int(np.size(freqs))
         self.n_positions = _n_positions(fields)
+        self.dims = dict(dims or {})
+        self._coords = dict(coords or {})
+        self.units = dict(units or {})
+
+    def coords(self, comp: str) -> dict:
+        """该分量自己的精确采样坐标 {轴: 值}（无 = {}）。"""
+        return dict(self._coords.get(comp) or {})
 
 
 class IndexResult(_DataBase):
-    """Index monitor result: ``.eps`` / ``.mu`` (per-cell point cloud) + per-cell x/y/z coordinates."""
+    """Index monitor result: ``.eps`` / ``.mu`` per-cell point cloud + the
+    per-cell x/y/z coordinates (dims = ``["cell"]``，h5 /3)。"""
 
     def __init__(self, name: str, fields: dict, shape_hint=None,
-                 **ax: Any):
+                 dims=None, units=None, **ax: Any):
         self.name = name
         self.fields = fields
         self.eps = fields.get("eps")
@@ -195,6 +220,8 @@ class IndexResult(_DataBase):
         self.x, self.y, self.z = ax.get("x"), ax.get("y"), ax.get("z")
         self.shape = _shape_label(
             {k: v for k, v in ax.items() if v is not None}, shape_hint)
+        self.dims = dict(dims or {})
+        self.units = dict(units or {})
 
     def comps(self) -> list[str]:
         return [k for k in ("eps", "mu") if self.fields.get(k) is not None]
@@ -318,7 +345,10 @@ def read_monitor(h5, domain: str, name: str | None = None):
 
     Default semantics (direct pick when single, error when multiple): when the domain
     has exactly one group it is picked directly; with multiple groups an error asks for ``name``.
-    Axis datasets (x/y/z/time/freqs) are read as axes, everything else as fields.
+
+    **genie-results-h5/3（L-79 真维度）**：场数据集带 ``dims``，逐分量精确
+    Yee 坐标住 ``axes/<分量>/<轴>``，组带 ``units``；manifest 每监视器带
+    ``dims``（/3 判据——缺席 = /1 旧件，断代不回读，重跑作业）。
     """
     word = _DOMAIN_WORDS.get(domain, domain)
     ensure_supported_format(h5)
@@ -339,29 +369,68 @@ def read_monitor(h5, domain: str, name: str | None = None):
             f"monitors: {', '.join(cands) or 'none'}")
 
     grp = h5[name]
-    axes: dict = {}
+    man = monitors_manifest(h5).get(name, {})
+    if "dims" not in man:
+        raise RuntimeError(
+            f"{word} monitor {name!r} carries no dims — the "
+            f"genie-results-h5/1 flattened layout is not back-read by "
+            f"design (L-79, 2026-12-03); rerun the job to regenerate it "
+            f"in /3 (fields carry true dimensions and per-component axes)")
+
+    shared: dict = {}
     fields: dict = {}
-    for key in grp.keys():                       # axis-name keys are axes, field keys are fields
-        arr = np.asarray(grp[key][()])
-        if key in _AXES or key in ("time", "freqs"):
-            axes[key] = arr
+    for key in grp.keys():                       # datasets: shared axes + fields
+        obj = grp[key]
+        if isinstance(obj, h5py.Group):          # axes/<comp>/… handled below
+            continue
+        if key in ("time", "freqs") or (domain == "i" and key in _AXES):
+            shared[key] = np.asarray(obj[()])
         else:
-            fields[key] = arr
-    hint = monitors_manifest(h5).get(name, {}).get("shape")
+            fields[key] = np.asarray(obj[()])
+    comp_axes: dict = {}
+    axes_grp = grp.get("axes")
+    if isinstance(axes_grp, h5py.Group):
+        for comp in axes_grp.keys():
+            g = axes_grp[comp]
+            comp_axes[str(comp)] = {ax: np.asarray(g[ax][()])
+                                    for ax in g.keys()}
+    units = {}
+    raw_units = grp.attrs.get("units")
+    if raw_units is not None:
+        raw_units = _decode_str(raw_units) if isinstance(
+            raw_units, (bytes, np.bytes_)) else raw_units
+        try:
+            parsed_u = json.loads(raw_units)
+            units = parsed_u if isinstance(parsed_u, dict) else {}
+        except ValueError:
+            units = {}
+    dims_map = dict(man.get("dims") or {})
+    # 名义参考（首记录分量的活跃轴；/1 时代是组顶层 x/y/z 数据集）
+    nominal: dict = {}
+    for comp_axes_first in comp_axes.values():
+        for ax in ("x", "y", "z"):
+            v = comp_axes_first.get(ax)
+            if v is not None:
+                nominal[ax] = v
+        break
+    hint = man.get("shape")
 
     if domain == "t":
-        if "time" not in axes:
+        if "time" not in shared:
             raise RuntimeError(
                 f"time monitor {name!r} has no 'time' axis dataset")
-        return TimeResult(name, axes.pop("time"), fields,
-                          shape_hint=hint, **axes)
+        return TimeResult(name, shared["time"], fields,
+                          shape_hint=hint, dims=dims_map,
+                          coords=comp_axes, units=units, **nominal)
     if domain == "f":
-        if "freqs" not in axes:
+        if "freqs" not in shared:
             raise RuntimeError(
                 f"freq monitor {name!r} has no 'freqs' axis dataset")
-        return FreqResult(name, axes.pop("freqs"), fields,
-                          shape_hint=hint, **axes)
-    return IndexResult(name, fields, shape_hint=hint, **axes)
+        return FreqResult(name, shared["freqs"], fields,
+                          shape_hint=hint, dims=dims_map,
+                          coords=comp_axes, units=units, **nominal)
+    return IndexResult(name, fields, shape_hint=hint,
+                       dims=dims_map, units=units, **shared)
 
 
 def _read_plane_group(g) -> "ModePlane":

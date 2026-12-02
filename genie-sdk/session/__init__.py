@@ -1,6 +1,7 @@
 """genie.session — host-side module that spawns and holds the worker: spawn / pipe / ops / ring.
 
-- **spawn**: ``python -m genie.worker`` (cwd = workspace), wait for
+- **spawn**: ``python -m genie.worker`` (cwd = the live home: the open
+  document's directory, else the workspace — 档在哪家就在哪), wait for
   ``ready``; the three spawn env vars (worker/main's read side keeps the
   same-named constants, test-locked equal).
 - **pipe**: one JSON object per line (UTF-8), both directions; the reader
@@ -104,8 +105,21 @@ class Session:
         self._generation = 0                # +1 on every successful spawn (restart waits on it)
         self._closed = False
         self._lock = threading.Lock()
+        # 活档目录（**档在哪，家就在哪**，2026-12-02 站长拍）：从 cfg evs 的
+        # doc.path 采集（worker open/另存 chdir 过去后，下一次 cfg 快照就会
+        # 带出来）。respawn 的 spawn cwd 跟它走——worker 崩了重启，家不回退
+        # 到旧 workspace。锚只有档路径；这里只是一个消费者。
+        self._live_home = str(workspace)
 
     # ── ring (ev ring + since cursor + epoch; host-process memory, never on disk)────
+
+    @property
+    def home(self) -> str:
+        """活档目录（**档在哪，家就在哪**）：worker open/另存搬过去的家，
+        respawn 的 spawn cwd 与 host 的读面（workspace 路由 / script 绑定 /
+        扫参账落点）都消费它。没开过档 = workspace。"""
+        with self._lock:
+            return self._live_home
 
     def _ring_append(self, ev: dict) -> None:
         with self._lock:
@@ -210,6 +224,8 @@ class Session:
                 if ev.get("ev") == ipc.EV_READY:
                     ready.set()
                     established = True
+                elif ev.get("ev") == ipc.EV_CFG:
+                    self._track_home(ev)
                 elif ev.get("ev") == ipc.EV_DONE:
                     with self._lock:
                         self._busy = False        # busy released
@@ -250,6 +266,17 @@ class Session:
             self._ring_append(ipc.out(f"cancel failed: {e}",
                                       kind=ipc.OUT_KIND_ERROR))
             return False
+
+    def _track_home(self, ev: dict) -> None:
+        """cfg ev 的 ``doc.path`` → 活档目录（家跟档走的采集面；路径缺失 /
+        目录不存在 = 不动，保留上一处）。"""
+        path = ((ev.get("cfg") or {}).get("doc") or {}).get("path")
+        if not path:
+            return
+        home = os.path.dirname(os.path.abspath(str(path)))
+        with self._lock:
+            if home and os.path.isdir(home):
+                self._live_home = home
 
     @staticmethod
     def _cancel_row(ids, *, restart=False) -> str:
@@ -304,13 +331,15 @@ class Session:
         raise RuntimeError("worker restart timed out")
 
     def set_workspace(self, workspace) -> None:
-        """Switch the session workspace — **the single anchor**（2026-12-01
-        站长拍）：worker 的 cwd 就是 workspace，所以换目录 = 换 cwd = 重启
-        worker（host workspace 与 worker cwd 从此不可能分叉，L-80 的根因）。
+        """Switch the session workspace — **新建 case 的入口**（2026-12-01
+        站长拍；2026-12-02 锚改为档路径）：worker 的 spawn cwd 跟活档目录走
+        （``_live_home``），换目录仍 = 重启 worker，host 与 worker 的家从
+        此不可能分叉（L-80 的根因）。
 
         换目录 = 换 case：新 worker 的档路径落到 `<新目录>/genie.gensim`
         （未保存的模型不跟过去——调用方负责先存）。忙时拒绝：一次运行的
-        产物不能落在两个目录。"""
+        产物不能落在两个目录。开**已有**的档不再走这里——worker 的
+        ``open`` 直接把家搬过去（档在哪，家就在哪）。"""
         ws = os.path.abspath(str(workspace))
         if not os.path.isdir(ws):
             raise ValueError(f"not a directory: {ws!r}")
@@ -322,6 +351,8 @@ class Session:
             raise RuntimeError("worker not started")
         self.workspace = ws
         self.doc_path = os.path.join(ws, "genie.gensim")
+        with self._lock:
+            self._live_home = ws              # 新 case 还没档：家 = 新目录本身
         self.restart_worker()
 
     def _spawn_worker(self) -> None:
@@ -332,8 +363,10 @@ class Session:
             ENV_DOC_PATH: self.doc_path,
             "PYTHONUTF8": "1",                   # pipe contract = UTF-8
         })
+        with self._lock:
+            cwd = self._live_home                # 家跟档走：respawn 不回退旧 workspace
         proc = subprocess.Popen(
-            self.worker_cmd, cwd=self.workspace,
+            self.worker_cmd, cwd=cwd,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, encoding="utf-8", bufsize=1, env=env)
         ready = threading.Event()

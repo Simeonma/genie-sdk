@@ -34,8 +34,8 @@ from ..results import FreqResult, IndexResult, TimeResult
 __all__ = ["Sweep", "read_index", "write_index", "doc_name"]
 
 INDEX_NAME = "index.json"
-#: index schema version (additive evolution only)
-INDEX_VERSION = 1
+#: index schema version (additive evolution only; v2 adds axis values col)
+INDEX_VERSION = 2
 
 
 def doc_name(i: int) -> str:
@@ -86,13 +86,20 @@ class Sweep:
         self.mode = idx.get("mode", "product")
         names = [a[0] for a in (idx.get("axes") or [])]
         lens = [int(a[1]) for a in (idx.get("axes") or [])]
+        # L-79：轴值（index 第三列，v2；旧两列账 = None 不猜）
+        vals = [a[2] if len(a) > 2 else None
+                for a in (idx.get("axes") or [])]
         if self.mode == "zip":
             # one point-axis: the zipped tuple of all axes (k = 1)
             self.axis_names = [",".join(names) or "zip"]
             self.grid = (lens[0],) if lens else ()
+            self.axis_values = ([list(t) for t in zip(*vals)]
+                                if vals and all(v is not None for v in vals)
+                                else [None])
         else:
             self.axis_names = names
             self.grid = tuple(lens)
+            self.axis_values = vals
         self.n_points = int(np.prod(self.grid)) if self.grid else 0
         self.jobs = {int(r["i"]): r for r in idx.get("jobs", [])}
 

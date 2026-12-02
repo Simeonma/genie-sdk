@@ -1,5 +1,5 @@
 import { runScript } from "./script.js";
-import { login, logout, status, getScript, saveScript } from "./app.js";
+import { login, logout, status, getScript, saveScriptFile, refreshScriptChip } from "./app.js";
 import { SessionSync } from "./term.js";
 import { onBatch, pollOnce } from "../core/ring.js";
 import { exec, post } from "../core/bus.js";
@@ -87,10 +87,10 @@ export async function fileSaveAs() {
   return exec("genie.save(" + py(p) + ")", { echo: true }).catch(() => {});
 }
 
-/* Set directory：替 host 改工作目录（2026-12-01 根治：workspace = 唯一锚，
- * worker 的 cwd 跟着重启，host 落盘到 ~/.genie/host.json）。
- * 脚本文档随切换重载（各项目各的 script.py）；**模型不跟过去**——换目录 =
- * 换 case，未保存/忙时 host 会 409 拒（先存再换）。 */
+/* Set directory：新建 case 的入口（2026-12-02 锚 = 档路径，"档在哪家就在哪"
+ * ——open/另存会自动搬家；这里只管没档可跟时的显式换目录）：worker 重启、
+ * host 落盘到 ~/.genie/host.json。脚本文档随切换重载（各项目各的 script.py）；
+ * 未保存/忙时 host 会 409 拒（先存再换）。 */
 export async function setDirectory() {
   const p = await _pick("folder");
   if (!p) return null;
@@ -99,9 +99,10 @@ export async function setDirectory() {
     const s = await getScript().catch(() => null);
     const ed = $("code-editor");
     if (ed && s && typeof s.text === "string") {
-      ed.value = s.text;                    /* 不发 input：避免打字存档回写 */
+      ed.value = s.text;                    /* 不发 input：避免把旧文本写进新缓冲 */
       if (typeof window.hlRefresh === "function") window.hlRefresh();
     }
+    refreshScriptChip(s);
     toast("工作目录已切换：" + p, "ok");
   } catch (e) {
     toast("切换工作目录失败：" + (e && e.message || e), "err");
@@ -308,11 +309,10 @@ attachCodeEditor($("code-editor"), { interceptValueSetter: true });
 $("code-editor").addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === "Enter") { e.preventDefault(); runScript(); }
 });
-/* ── 脚本文件动作（2026-12-01 站长拍）：Open… / Save / Save As… ──────
- * 与 File 页同一套通路：/pick（*.py 原生对话框）+ /script/target 换
- * 编辑目标。导出（Blob 下载）与 <input type=file> 装载已删——下载就是
- * 存储、打开本地就是打开。编辑器内容不等服务端回填：显式动作直接写
- * ed.value（不发 input——打字即存会把旧文本写回去）。 */
+/* ── 脚本文件动作（Q57 2026-12-03 站长拍：编辑器是缓冲，文件是文件）───
+ * Open… = /script/target 读文件入缓冲；Save = /script/save 显式落盘
+ * （防抖未 flush 也不写旧字——save 带 text）；Save As… = pick +
+ * /script/save {path}（目标跟随）。打字不再碰磁盘。 */
 const _pickPy = async (mode) => {
   try {
     const j = await post("/pick", { mode, pattern: "*.py",
@@ -327,24 +327,30 @@ export async function scriptOpen() {
   const p = await _pickPy("open");
   if (!p) return null;
   try {
-    await post("/script/target", { path: p });   /* 换目标 + 读入该文件 */
+    await post("/script/target", { path: p });   /* 读文件入缓冲 + 目标跟随 */
     const s = await getScript();
     const ed = $("code-editor");
     if (ed && s && typeof s.text === "string") ed.value = s.text;
+    refreshScriptChip(s);
   } catch (e) {
     toast("打开失败：" + (e && e.message || e), "err");
   }
   return null;
 }
 export function scriptSave() {
-  return saveScript($("code-editor").value).catch(() => {});
+  const ed = $("code-editor");
+  return saveScriptFile(ed ? ed.value : "").then((r) => {
+    refreshScriptChip(r && { path: r.path, dirty: false });
+    return r;
+  }).catch(() => {});
 }
 export async function scriptSaveAs() {
   const p = await _pickPy("save");
   if (!p) return null;
   try {
-    await post("/script/target", { path: p });   /* 目标跟随（覆盖确认在对话框） */
-    await saveScript($("code-editor").value);    /* 当前文本写进新目标 */
+    const ed = $("code-editor");
+    const r = await saveScriptFile(ed ? ed.value : "", p);
+    refreshScriptChip({ path: r.path, dirty: false });
   } catch (e) {
     toast("另存失败：" + (e && e.message || e), "err");
   }

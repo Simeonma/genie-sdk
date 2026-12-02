@@ -47,8 +47,8 @@ export const Dock = (function () {
   const adoptedActions = new Map(); // id → 动作钮原件（同收养纪律）
   /* 脚本文件动作（script-open/save/saveas）归脚本面板头（语义针对
    * script，站长裁决不迁）；term 动作同头。 */
-  const ACTION_IDS = ["run-py", "script-open-btn", "script-save-btn",
-                      "script-saveas-btn", "term-stop",
+  const ACTION_IDS = ["script-path", "run-py", "script-open-btn",
+                      "script-save-btn", "script-saveas-btn", "term-stop",
                       "term-reset", "term-clear", "result-chip"];
   const leafByUid = new Map();   // uid → 叶子对象（drop 落点 → 树节点）
 
@@ -179,7 +179,7 @@ export const Dock = (function () {
     /* 动作钮右组：仿真 open/save 在 File 菜单，脚本头留 Run+脚本两钮 */
     /* Script 卡 = 编辑器 + 终端（2026-11-25 站长拍）：脚本动作与终端动作
      * 合并到同一张卡的头部——进度 chip / 停止 / 清理重启 / 清屏跟着它走。 */
-    "json-panel": ["result-chip", "run-py", "script-open-btn",
+    "json-panel": ["script-path", "result-chip", "run-py", "script-open-btn",
                    "script-save-btn", "script-saveas-btn",
                    "term-stop", "term-reset", "term-clear"],
   };
