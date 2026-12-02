@@ -110,20 +110,20 @@ def state_for(cfg: dict, allocator, inflight, staged_digest=None) -> dict:
 
 def stage(env, model, ids, *, doc=None, cfg=None) -> str:
     """Staging: writes the whole document, no results (submitting
-    invalidates — old post outputs vanish with it), inflight records this
-    batch; digest = the staging fingerprint (staging counts as one save — a
-    failed job leaves the model not dirty); the recipe set enters the
-    document from current in-memory values.
+    invalidates — old analysis outputs vanish with it), inflight records
+    this batch; digest = the staging fingerprint (staging counts as one
+    save — a failed job leaves the model not dirty).
 
     ``doc=None`` = the main document (cfg from the live model, allocator =
-    the model's allocator). ``doc`` given = a **point document** (cfg
-    required, allocator=0 — ``Model.from_config`` resumes from max when
-    opened; no recipe member: the authoritative copy stays in the main
-    document). Returns the staged cfg."""
+    the model's allocator; the recipe set enters from current in-memory
+    values). ``doc`` given = a **point document** (cfg required,
+    allocator=0 — ``Model.from_config`` resumes from max): it carries its
+    **own copy** of the analysis recipes — a `.gensim` owns its analysis,
+    the recipes are not a shared document-level thing (Q67)."""
     if cfg is None:
         cfg = model.to_document()
     allocator = model.last_id if doc is None else 0
-    recipes = env.analysis if doc is None else None
+    recipes = env.analysis
     sweeps = env.sweeps if doc is None else None
     structures = getattr(env, "structures", None) if doc is None else None
     archive.save(doc if doc is not None else env.doc_path,
@@ -134,8 +134,28 @@ def stage(env, model, ids, *, doc=None, cfg=None) -> str:
     return cfg
 
 
+def store_result(env, doc_path, jid, *, state=None, run_analysis=True) -> dict:
+    """**The one place** where storing a job's results also runs that
+    document's analyses — "results stored ⇒ analyses run" lives here, so
+    every driver that stores results (single run, sweep point, a future
+    PSO driver) inherits the tail for free and cannot forget it.
+
+    Injects the result member into ``doc_path``, then runs every **complete**
+    recipe of that document (the world = this document: its own model,
+    parameters and results). Returns ``{recipe: detail}`` for failed
+    recipes — reporting belongs to the caller (a single run emits one line
+    per failure, a sweep point records them in its index row)."""
+    archive.inject_result(doc_path, jid, env.client().stream_result(jid),
+                          state)
+    if not run_analysis:
+        return {}
+    from . import analysis as analysis_mod   # lazy: analysis imports this module
+    return analysis_mod.run_all(env, doc_path, jid)
+
+
 def submit(env, model, cfg_or_cfgs=None, *, n_gpu=None, build=False,
            plan=False):
+
     """Submit and return handles immediately (no staging, no waiting, zero
     terminal text; single = batch of 1, same shape as the public surface).
     Staging is main-document semantics; point documents are the driver's

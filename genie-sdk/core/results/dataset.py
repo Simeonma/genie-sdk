@@ -19,7 +19,7 @@ import h5py
 import numpy as np
 
 __all__ = ["H5_FORMAT_PREFIX", "ANALYSIS_DOMAIN", "Dataset",
-           "make_dataset", "dataset_h5_bytes", "to_dataset"]
+           "make_dataset", "dataset_h5_bytes", "to_dataset", "axes_of"]
 
 
 #: Root attrs ``format`` prefix (the family guard, one home for read+write).
@@ -157,11 +157,12 @@ def make_dataset(fields: dict, *, axes=None, dims=None, units=None) -> Dataset:
                     raise ValueError(
                         f"dims[{name!r}]: axis {a!r} is not declared in "
                         f"axes (declared: {order})")
-            want = tuple(int(len(axes[a])) for a in d)
-            if arr.shape != want:
-                raise ValueError(
-                    f"dims[{name!r}]: shape {arr.shape} does not match "
-                    f"{d} → {want}")
+            if d:                     # [] = raw field (no axes, any shape)
+                want = tuple(int(len(axes[a])) for a in d)
+                if arr.shape != want:
+                    raise ValueError(
+                        f"dims[{name!r}]: shape {arr.shape} does not match "
+                        f"{d} → {want}")
         elif arr.shape == ():
             d = []                       # 标量 = 无轴的场
         elif arr.shape == full and order:
@@ -188,38 +189,60 @@ def make_dataset(fields: dict, *, axes=None, dims=None, units=None) -> Dataset:
     return Dataset(out_fields, out_dims, out_coords, kept_units)
 
 
-def to_dataset(obj, *, name: str = "") -> Dataset:
-    """Any result container (``Dataset`` / monitor result) → ``Dataset``.
+def axes_of(obj, key: str) -> dict:
+    """One field's coordinates, with the **shared** time/freq axes completed
+    from ``.time`` / ``.freqs`` (monitor containers keep those outside
+    ``.coords``; the axis/dim names are already in ``.dims``)."""
+    out = dict(obj.coords(key)) if hasattr(obj, "coords") else {}
+    dims = (getattr(obj, "dims", {}) or {}).get(key) or []
+    for ax in dims:
+        if ax in out:
+            continue
+        for src in (_SHARED_AXES.get(ax), None):
+            v = getattr(obj, src, None) if src else None
+            if v is not None:
+                out[ax] = np.asarray(v)
+                break
+    return out
 
-    One write face: a recipe may return a freshly built ``Dataset`` or a
-    monitor result unchanged (``d.get_freq('tr')``); the shared time/freq
-    axes are completed here from ``.time`` / ``.freqs``.
+
+def to_dataset(obj, *, name: str = "") -> Dataset:
+    """Any analysis output → ``Dataset`` (one write face).
+
+    Accepted: a ``Dataset`` (as built), a monitor result unchanged
+    (``d.get_freq('tr')`` — shared time/freq axes completed from
+    ``.time`` / ``.freqs``), or a **plain dict of values** (numbers /
+    arrays) — every field then carries no axes (``dims: []``, shape kept).
+    Axes are optional by decision (2026-12-03): an axed result plots with
+    labels, a raw one shows numbers.
     """
     if isinstance(obj, Dataset):
         if name:
             obj.name = name
         return obj
+    if isinstance(obj, dict):
+        if not obj:
+            raise ValueError(
+                "analysis output must be a non-empty dict of values, a "
+                "genie.dataset(...), or a monitor result")
+        fields: dict = {}
+        for k, v in obj.items():
+            _check_name(k, "fields")
+            fields[k] = _field_value(v, k)
+        return Dataset(fields, {k: [] for k in fields},
+                       {k: {} for k in fields}, {}, name=name)
     fields = getattr(obj, "fields", None)
     dims = getattr(obj, "dims", None)
     if not isinstance(fields, dict) or not isinstance(dims, dict):
         raise ValueError(
-            "analysis output must be a genie.dataset(...) or a monitor "
-            f"result (fields + dims); got {type(obj).__name__}")
+            "analysis output must be a dict of values, a "
+            f"genie.dataset(...), or a monitor result; got "
+            f"{type(obj).__name__}")
     coords: dict = {}
-    for f, arr in fields.items():
-        per: dict = {}
-        own = obj.coords(f) if hasattr(obj, "coords") else {}
-        for ax in dims.get(f) or []:
-            if ax in own:
-                per[ax] = own[ax]
-            elif ax in _SHARED_AXES and getattr(
-                    obj, _SHARED_AXES[ax], None) is not None:
-                per[ax] = getattr(obj, _SHARED_AXES[ax])
-            else:
-                raise ValueError(
-                    f"fields[{f!r}]: axis {ax!r} has no coordinates on "
-                    f"{type(obj).__name__}")
-        coords[f] = per
+    for f in fields:
+        # Shared time/freq axes complete from .time/.freqs; a dim without a
+        # coordinate (e.g. index's per-cell cloud) keeps its name only.
+        coords[f] = axes_of(obj, f)
     return Dataset(fields, dims, coords, getattr(obj, "units", None),
                    name=name or getattr(obj, "name", "") or "")
 

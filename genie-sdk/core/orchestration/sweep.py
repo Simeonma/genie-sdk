@@ -8,15 +8,18 @@ directly). This handle is only the skin: **zero caching** — every call
 re-reads the point documents, scratch is cleaned afterwards (the same
 discipline as the single-run read verbs).
 
-Cube semantics (v1 G182, unchanged): the read verbs return the **same
-containers** as the single-run face (TimeResult / FreqResult /
-IndexResult) — the fields arrays just carry the sweep axes as their
-**leading** dims. Product = k leading dims (axis order = definition
-insertion order; the first axis is the slowest / outermost loop, matching
-``itertools.product``); zip = a single point-axis (k=1). Failed points
-are NaN slices; the coordinates (time / freqs / …) are taken from the
-first point and must agree across points (mismatch → one-line error —
-refuse rather than guess).
+Cube semantics (Q67, 2026-12-03 站长拍): **every sweep read returns one
+``Dataset``** — fields carry the sweep axes as their **leading** dims
+(dims = sweep axis names + the per-point field's own dims; coordinates =
+the sweep axis values + the per-point coords). Product = k leading dims
+(axis order = definition insertion order; the first axis is the slowest /
+outermost loop, matching ``itertools.product``); zip = a single point-axis
+(k=1) whose coordinate values are not representable as one vector — the
+axis keeps its joined name, the tuples stay on ``axis_values``. Failed
+points are NaN slices; the per-point dims / units / coordinates are taken
+from the first point and must agree across points (mismatch → one-line
+error — refuse rather than guess). An old account (v1, no axis values) is
+refused by the cube with one line (re-run the sweep) — no unlabelled axes.
 """
 from __future__ import annotations
 
@@ -28,8 +31,9 @@ from pathlib import Path
 
 import numpy as np
 
+from .. import archive
 from .. import results as core_results
-from ..results import FreqResult, IndexResult, TimeResult
+
 
 __all__ = ["Sweep", "read_index", "write_index", "doc_name"]
 
@@ -41,6 +45,28 @@ INDEX_VERSION = 2
 def doc_name(i: int) -> str:
     """Point document name (1-based, four digits): ``p0001.gensim``."""
     return f"p{i:04d}.gensim"
+
+
+#: Domain letter → the SimData entry (the monitor result families).
+_GETTER = {"t": "get_time", "f": "get_freq", "i": "get_index"}
+
+
+def _container(data, domain: str, name: str):
+    return getattr(data, _GETTER[domain])(name)
+
+
+def _first_domain(data, name: str):
+    """Resolve a monitor's domain from the document itself (no guessing
+    across the file): the first family that knows the name wins; none →
+    one line listing what the result carries."""
+    for domain in ("t", "f", "i"):
+        try:
+            return domain, _container(data, domain, name)
+        except RuntimeError:
+            continue
+    raise RuntimeError(
+        f"monitor {name!r} not found in this result "
+        f"(monitors: {', '.join(data.monitors) or 'none'})")
 
 
 def read_index(dir) -> dict:
@@ -119,24 +145,52 @@ class Sweep:
                 f"({self.n_points} points)")
         return tuple(int(x) for x in np.unravel_index(i - 1, self.grid))
 
-    # -- the three read verbs (same verbs / containers as single-run)----
+    # -- the one read verb (one Dataset out, sweep axes leading)---------
 
-    def get_time(self, name=None):
-        """Time-domain monitors → TimeResult; fields carry the sweep axes
-        as leading dims."""
-        return self._read("t", name)
+    def get(self, addr):
+        """**One read verb**, the same address idea as ``genie.get``: an
+        analysis output and a monitor result are both results this
+        simulation carries, so they are read the same way.
 
-    def get_freq(self, name=None):
-        """Frequency-domain monitors → FreqResult (same shape rule)."""
-        return self._read("f", name)
+        - ``analysis.<name>`` → the analysis output stored in each point
+          document (produced when that point's results were stored; this
+          face only reads — it never re-runs a recipe).
+        - anything else (``<solver>.<monitor>`` or the bare monitor name)
+          → that monitor's result; the domain is resolved from the point
+          documents themselves.
 
-    def get_index(self, name=None):
-        """Index monitors → IndexResult (same shape rule)."""
-        return self._read("i", name)
+        Points without the object are NaN slices; none at all → one line.
+        """
+        if addr.startswith("analysis."):
+            return self._read_analysis(addr[len("analysis."):])
+        return self._read(addr.rsplit(".", 1)[-1])
 
     # -- internals ------------------------------------------------------
 
-    def _read(self, domain, name):
+    def _read_analysis(self, name):
+        ok: dict = {}
+        first = None
+        for i in sorted(self.jobs):
+            row = self.jobs[i]
+            if not row.get("ok"):
+                continue                   # failed point → NaN slice
+            try:
+                blob = archive.read_analysis(self.dir / doc_name(i), name)
+            except (ValueError, archive.LegacyDocumentError):
+                continue                   # this point never produced it
+            c = core_results.read_dataset_bytes(blob, name)
+            if first is None:
+                first = c
+            else:
+                self._check_agree(first, c, i)
+            ok[i] = c
+        if first is None:
+            raise RuntimeError(
+                f"no point of this sweep carries an analysis output "
+                f"{name!r} — the point documents never produced it")
+        return self._cube(first, ok)
+
+    def _read(self, name, domain=None):
         ok: dict = {}                          # i -> container
         first = None
         scratch = tempfile.mkdtemp(prefix="genie-sweep.")
@@ -148,9 +202,10 @@ class Sweep:
                 data = core_results.open_member(
                     self.dir / doc_name(i), row["job_id"], scratch=scratch)
                 try:
-                    c = (data.get_time(name) if domain == "t" else
-                         data.get_freq(name) if domain == "f" else
-                         data.get_index(name))
+                    if domain is None:
+                        domain, c = _first_domain(data, name)
+                    else:
+                        c = _container(data, domain, name)
                 finally:
                     data.close()               # shared scratch: not cleared here
                 if first is None:
@@ -164,30 +219,73 @@ class Sweep:
             raise RuntimeError(
                 f"all {self.n_points} points of this sweep failed — "
                 f"no results to read (see index.json)")
+        return self._cube(first, ok)
+
+    def _sweep_coords(self) -> dict:
+        """The sweep axes' own coordinates: product → the axis values from
+        ``index.json`` (v2); zip → none (the point axis is a tuple, not a
+        vector). A v1 account carries no axis values — the cube refuses it
+        in one line (re-run the sweep) rather than hand back unlabelled
+        axes."""
+        if self.mode == "zip":
+            return {}
+        missing = [a for a, v in zip(self.axis_names, self.axis_values)
+                   if v is None]
+        if missing:
+            raise RuntimeError(
+                f"sweep axis value(s) {', '.join(missing)} are missing from "
+                f"index.json (a v1 account) — re-run the sweep to "
+                f"regenerate the account with axis values")
+        return {a: np.asarray(v, dtype=float)
+                for a, v in zip(self.axis_names, self.axis_values)}
+
+    def _cube(self, first, ok) -> "core_results.Dataset":
+        """Stack the points into one ``Dataset``: sweep axes as leading
+        dims, the per-point dims / coords / units after them."""
         fields = {key: self._stack(first, ok, key) for key in first.fields}
-        return self._remake(first, fields)
+        sweep = self._sweep_coords()
+        dims: dict = {}
+        coords: dict = {}
+        for key in fields:
+            per_dims = list((getattr(first, "dims", {}) or {}).get(key) or [])
+            dims[key] = list(self.axis_names) + per_dims
+            c = dict(sweep)
+            c.update(core_results.axes_of(first, key))
+            coords[key] = c
+        return core_results.Dataset(
+            fields, dims, coords, getattr(first, "units", None),
+            name=getattr(first, "name", "") or "")
 
     def _check_agree(self, first, c, i: int) -> None:
-        """Coordinates / field sets / shapes must agree across points."""
-        for attr in ("time", "freqs", "x", "y", "z"):
-            a, b = getattr(first, attr, None), getattr(c, attr, None)
-            if a is None and b is None:
-                continue
-            if a is None or b is None or not np.array_equal(a, b):
-                raise RuntimeError(
-                    f"point {i} disagrees with the first point on "
-                    f"{attr} — coordinates must agree across sweep "
-                    f"points (refuse rather than guess)")
+        """Dims / units / coordinates / field sets / shapes must agree
+        across points."""
         if set(first.fields) != set(c.fields):
             raise RuntimeError(
                 f"point {i} field set differs from the first point "
                 f"({sorted(c.fields)} vs {sorted(first.fields)})")
+        if (getattr(first, "dims", {}) or {}) != (getattr(c, "dims", {}) or {}):
+            raise RuntimeError(
+                f"point {i} dims disagree with the first point — "
+                f"coordinates must agree across sweep points "
+                f"(refuse rather than guess)")
+        if (getattr(first, "units", {}) or {}) != (getattr(c, "units", {}) or {}):
+            raise RuntimeError(
+                f"point {i} units disagree with the first point")
         for key, arr in c.fields.items():
             if arr.shape != first.fields[key].shape:
                 raise RuntimeError(
                     f"point {i} field {key!r} shape {arr.shape} differs "
                     f"from the first point "
                     f"({first.fields[key].shape})")
+        for key in first.fields:
+            a, b = core_results.axes_of(first, key), core_results.axes_of(c, key)
+            if set(a) != set(b) or any(
+                    np.shape(a[k]) != np.shape(b[k])
+                    or not np.array_equal(a[k], b[k]) for k in a):
+                raise RuntimeError(
+                    f"point {i} disagrees with the first point on "
+                    f"coords[{key!r}] — coordinates must agree across "
+                    f"sweep points (refuse rather than guess)")
 
     def _stack(self, first, ok, key):
         """Pure stacking: grid + per-point shape; failed points NaN."""
@@ -203,13 +301,4 @@ class Sweep:
             out[self._pos(i)] = c.fields[key]
         return out
 
-    def _remake(self, first, fields):
-        """Same container class, first point's coordinates / axes."""
-        if isinstance(first, TimeResult):
-            return TimeResult(first.name, first.time, fields, None,
-                              x=first.x, y=first.y, z=first.z)
-        if isinstance(first, FreqResult):
-            return FreqResult(first.name, first.freqs, fields, None,
-                              x=first.x, y=first.y, z=first.z)
-        return IndexResult(first.name, fields, None,
-                           x=first.x, y=first.y, z=first.z)
+

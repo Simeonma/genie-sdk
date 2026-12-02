@@ -55,7 +55,7 @@ from genie.core.model.draft import digest
 from genie.net import GenieJobError
 
 from . import analysis, chain, structure as structure_mod, sweep as sweep_mod
-from .chain import (ROW_CANCELED, ROW_DONE, ROW_FAILED,
+from .chain import (ROW_ANALYSIS_FAILED, ROW_CANCELED, ROW_DONE, ROW_FAILED,
                     ROW_SUBMIT_ONE)
 from genie.net import TERMINAL_OK
 
@@ -646,8 +646,12 @@ class Surface:
             setattr(draft, k, v)
 
     def _set_analysis(self, t, fields):
-        self._only(t, fields, {"script", "call"})
-        val = fields.get("script")
+        """分析写通道（Q67：与结构组同形——签名 = 输入表，值住文档）：
+        ``script=<文本或 .py 路径>``（整份函数导入，门在此）；其余键 = 输入
+        值（名必须在签名里，未知名一句话拒）。写不跑——产物是档案，不是
+        模型状态。"""
+        fields = dict(fields)
+        val = fields.pop("script", None)
         if val is not None:
             if not isinstance(val, str) or not val.strip():
                 raise ValueError(f"{t.addr()}.script: expected source text "
@@ -662,8 +666,8 @@ class Surface:
                 src = val
             analysis.set_code(self._env, t.name, code, src)
             self._state.setdefault("sources", {})[t.name] = src
-        if "call" in fields:
-            analysis.set_call(self._env, t.name, fields["call"])
+        if fields:
+            analysis.set_inputs(self._env, t.name, fields)
 
     def _set_sweep(self, t, fields):
         """定义字段写腿（parameters / mode / n_gpu / on_failure）+ **改名**
@@ -985,8 +989,8 @@ class Surface:
     def _get_analysis(self, t):
         rec = self._env.analysis.get(t.name) or {}
         src = self._state.get("sources", {}).get(t.name)
-        return {"script": rec.get("code") or "",
-                "call": rec.get("script") or None,
+        return {"script": rec.get("script") or "",
+                "inputs": dict(rec.get("inputs") or {}),
                 "source": src}
 
     def _get_sweep(self, t):
@@ -1229,12 +1233,15 @@ class Surface:
         outcome = chain.wait(env, [jid])[0]
         if outcome["state"] in TERMINAL_OK:
             env.emit(ipc.out(ROW_DONE.format(id=jid)))
-            archive.inject_result(env.doc_path, jid,
-                                  env.client().stream_result(jid),
-                                  chain.state_for(staged, self._model.last_id,
-                                                  [], staged_digest))
-            if not build:                       # 预演无物理结果，analysis 尾钩不跑
-                analysis.auto_run(env, jid)
+            # 落档即分析（chain.store_result = 唯一一处；预演无物理结果）
+            errors = chain.store_result(
+                env, env.doc_path, jid,
+                state=chain.state_for(staged, self._model.last_id, [],
+                                      staged_digest),
+                run_analysis=not build)
+            for name, detail in errors.items():
+                env.emit(ipc.out(ROW_ANALYSIS_FAILED.format(
+                    name=name, id=jid, detail=detail)))
             return jid
         if outcome["state"] == "failed":
             env.emit(ipc.out(ROW_FAILED.format(
@@ -1255,8 +1262,8 @@ class Surface:
                              f"(existing: {self._names_hint(self._env.sweeps)})")
         return sweep_mod.run_verb(self._env, self._model, name)
 
-    def run_analysis(self, name=None, call=analysis.UNSET):
-        return analysis.run_verb(self._env, name, call)
+    def run_analysis(self, name=None):
+        return analysis.run_verb(self._env, name)
 
     def build_structure(self, name):
         """Q12：显式重建（= set 触发的同一台机器；重开档后、手改产物

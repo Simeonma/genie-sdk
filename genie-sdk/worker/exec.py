@@ -99,8 +99,9 @@ class ExecContext:
         snap = self.model.to_view()
         snap["analysis"] = [
             {"name": n,
-             "script": (rec or {}).get("code") or "",
-             "call": (rec or {}).get("script") or None}
+             "script": (rec or {}).get("script") or "",
+             "params": self._analysis_params(n, rec),
+             "inputs": dict((rec or {}).get("inputs") or {})}
             for n, rec in getattr(self, "analysis", {}).items()]
         snap["structures"] = [
             {"name": n, "script": (rec or {}).get("script") or "",
@@ -154,6 +155,18 @@ class ExecContext:
         try:
             from . import structure as structure_mod
             return list(structure_mod.parse_entry(code, name)["params"])
+        except Exception:                    # noqa: BLE001 — snapshot is total
+            return []
+
+    def _analysis_params(self, name, rec) -> list:
+        """同 ``_structure_params``：分析函数签名 = Inputs 表行。"""
+        code = (rec or {}).get("script") or ""
+        if not code:
+            return []
+        try:
+            from . import recipe as recipe_mod
+            return list(recipe_mod.parse_entry(code, name,
+                                               kind="analysis")["params"])
         except Exception:                    # noqa: BLE001 — snapshot is total
             return []
 

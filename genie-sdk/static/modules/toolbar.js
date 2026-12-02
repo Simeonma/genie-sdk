@@ -1,7 +1,6 @@
 import { $ } from "./util.js";
 import { exec } from "../core/bus.js";
 import { ICON_SRC, previewEl } from "../views/previews.js";
-import { iconEl } from "../icons.js";
 import { cfg } from "./state.js";
 import { exitResult, resultMode } from "./result.js";
 import { runBuild, runMode, runModel } from "./term.js";

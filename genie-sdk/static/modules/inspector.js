@@ -203,9 +203,10 @@ export function PARAM_SCHEMA(names, params, setValue, removeParam,
     ] }] };
 }
 
-/* 后处理配方面板（Q11；M7·L-42 接写腿）：代码正本随档（set script，
- * 也收 .py 文件路径）；调用行 = call；Run = run_analysis（只读消费结果，
- * 白名单在 worker：配方只许读结果动词，不碰模型）。保存 = 失焦/回车。 */
+/* 后处理配方面板（Q11；Q67 改形：**签名 = 输入表**、值住文档、写不跑）。
+ * 函数文本正本随档（set script，收文本或 .py 路径）；Inputs 表 = 函数头
+ * 形参，值是普通数据（字符串 = 表达式，worker 侧按参数表求值）；缺值
+ * 不跑。输出 = 返回值（带轴可画图，裸数值/矩阵也能存）。白名单在 worker。 */
 export function renderAnalysisPane(i) {
   const c = $("config-content");
   const rec = (cfg && cfg.analysis || [])[i];
@@ -213,6 +214,7 @@ export function renderAnalysisPane(i) {
   c.textContent = "";
   if (!rec) return;
   const name = rec.name;
+  const addr = "analysis." + name;
   const body = document.createElement("div");
   body.className = "pane-body";
 
@@ -222,72 +224,111 @@ export function renderAnalysisPane(i) {
   body.appendChild(head);
   const hint = document.createElement("div");
   hint.className = "pane-empty";
-  hint.textContent = "只读消费已有监视器结果（白名单动词）；不创建模型对象，"
-    + "不属于任何求解器。代码正本随档保存。";
+  hint.textContent = "只读消费已有监视器结果（白名单动词）；不创建模型对象。"
+    + "函数签名即输入表；输出 = 返回值（带轴的能画图，裸数值/矩阵也能存）。";
   body.appendChild(hint);
 
-  const save = (field, val) => exec(
-    "genie.set(" + JSON.stringify("analysis." + name) + ", "
-    + field + "=" + py(val) + ")", { echo: false })
-    .catch(() => toast("保存失败：见终端", "err"));
-
-  const code = document.createElement("textarea");
-  code.className = "analysis-code";
-  code.value = rec.script || "";
-  code.rows = 14;
-  code.spellcheck = false;
-  code.title = "Recipe code (def functions; read results via d / results() / get_freq) — "
-    + "saved on blur or Enter";
-  code.addEventListener("change", () => {
-    if (code.value.trim()) save("script", code.value);   /* 空 = 不写（配方残缺态） */
-    syncRun();
-  });
-  body.appendChild(code);
-
-  const callRow = document.createElement("div");
-  callRow.className = "frow";
-  const callLabel = document.createElement("span");
-  callLabel.className = "flabel";
-  callLabel.textContent = "调用行";
-  const call = document.createElement("input");
-  call.className = "param-value";
-  call.value = rec.call || "";
-  call.placeholder = "e.g. calc_q(a=1e-6); omit to supply at run time";
-  call.addEventListener("change", () => {
-    if (call.value.trim()) save("call", call.value);
-    syncRun();
-  });
-  callRow.appendChild(callLabel);
-  callRow.appendChild(call);
-  body.appendChild(callRow);
-
-  /* Run：配方要 script + call 都齐才可跑（worker 同样校验）。 */
-  const runRow = document.createElement("div");
-  runRow.className = "frow";
-  const runLabel = document.createElement("span");
-  runLabel.className = "flabel";
-  runLabel.textContent = "Run";
-  const run = document.createElement("button");
-  run.type = "button";
-  run.className = "mini tb-add";
-  run.textContent = "Run analysis";
-  run.title = "Run this recipe on the latest results (genie.run_analysis); output goes to the terminal";
-  run.addEventListener("click", () => {
-    exec("_analysis_out = genie.run_analysis(" + JSON.stringify(name)
-      + ")\nprint(_analysis_out)", { echo: true }).catch(() => {});
-  });
-  const syncRun = () => {
-    const hasCode = !!(rec.script || code.value.trim());
-    const hasCall = !!(rec.call || call.value.trim());
-    run.disabled = !(hasCode && hasCall);
-    run.title = run.disabled
-      ? (hasCode ? "缺调用行：先填 call 再保存" : "缺代码：先填配方代码再保存")
-      : "Run this recipe on the latest results (genie.run_analysis); output goes to the terminal";
+  const fail = () => toast("Save failed — see terminal", "err");
+  const inputVal = (raw) => {
+    const t = String(raw).trim();
+    if (t !== "" && !isNaN(Number(t))) return Number(t);
+    return t;
   };
-  runRow.appendChild(runLabel);
-  runRow.appendChild(run);
-  body.appendChild(runRow);
-  syncRun();
+  const setInput = (k, v) => exec(
+    "genie.set(" + JSON.stringify(addr) + ", "
+    + (/^[A-Za-z_]\w*$/.test(k)
+      ? k + "=" + py(v)
+      : "**{" + JSON.stringify(k) + ": " + py(v) + "}") + ")",
+    { echo: false }).catch(fail);
+  const saveCode = (text) => exec(
+    "genie.set(" + JSON.stringify(addr) + ", script=" + py(text) + ")",
+    { echo: false }).catch(fail);
+
+  const sec = FormPanel._msec("an-tabs:" + name, "Analysis settings", false);
+  body.appendChild(sec.head);
+  body.appendChild(sec.body);
+
+  const tabKey = "analysis:" + name;
+  const active = STRUCT_TAB[tabKey] || "inputs";
+  const tabs = document.createElement("div");
+  tabs.className = "pane-tabs";
+  tabs.setAttribute("role", "tablist");
+  const mkTab = (id, label) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "pane-tab" + (active === id ? " active" : "");
+    b.textContent = label;
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", active === id ? "true" : "false");
+    b.addEventListener("click", () => {
+      STRUCT_TAB[tabKey] = id;
+      renderAnalysisPane(i);           /* 本卡重画（不动模型） */
+    });
+    tabs.appendChild(b);
+  };
+  mkTab("inputs", "Inputs");
+  mkTab("script", "Script");
+  sec.body.appendChild(tabs);
+
+  const pane = document.createElement("div");
+  pane.className = "pane-tab-body";
+  sec.body.appendChild(pane);
+
+  const params = rec.params || [];
+  const inputs = rec.inputs || {};
+
+  if (active === "inputs") {
+    const rows = params.map((k) => ({ cells: [
+      { kind: "str", path: "an." + name + "." + k + ".name", value: k },
+      { kind: "str", path: "an." + name + "." + k + ".value",
+        value: inputs[k] == null ? "" : String(inputs[k]),
+        onSet: (t) => { setInput(k, inputVal(t)); } },
+    ] }));
+    FormPanel.renderPage({ sections: [{ type: "section",
+      key: "an-inputs:" + name, title: "", headless: true, open: true,
+      items: params.length ? [{
+        type: "table", caption: "",
+        cols: [{ label: "input" }, { label: "value" }],
+        rows,
+      }] : [{
+        type: "note",
+        text: "No inputs — the signature declares none.",
+      }] }] }, pane);
+  } else {
+    const code = document.createElement("textarea");
+    code.className = "analysis-code";
+    code.value = rec.script || "";
+    code.rows = 16;
+    code.spellcheck = false;
+    code.title = "Recipe = def " + name + "(genie, ...): — the header is "
+      + "the input table; saved on blur";
+    code.addEventListener("change", () => { saveCode(code.value); syncRun(); });
+    pane.appendChild(code);
+
+    const row = document.createElement("div");
+    row.className = "frow";
+    const run = document.createElement("button");
+    run.type = "button";
+    run.className = "mini tb-add";
+    run.textContent = "Run analysis";
+    run.addEventListener("click", () => {
+      exec("_analysis_out = genie.run_analysis(" + JSON.stringify(name)
+        + ")\nprint(_analysis_out)", { echo: true }).catch(() => {});
+    });
+    const syncRun = () => {
+      const typed = code.value.trim();
+      const hasCode = !!typed;
+      const missing = params.filter((k) => inputs[k] == null);
+      run.disabled = !hasCode || missing.length > 0;
+      run.title = run.disabled
+        ? (!hasCode ? "缺代码：先写 def " + name + "(genie, ...)"
+          : "缺输入：" + missing.join(", ") + "（先填 Inputs 表）")
+        : "Run this recipe on the latest results (genie.run_analysis)";
+    };
+    row.appendChild(run);
+    pane.appendChild(row);
+    syncRun();
+  }
 
   c.appendChild(body);
 }

@@ -26,11 +26,12 @@ Design anchors (DECISIONS Q12, 2026-11-30 站长拍，A 案):
 """
 from __future__ import annotations
 
-import ast
 import os
-import textwrap
 
 from genie.core import archive
+
+from .recipe import (compose_script, live_model as _live_model, parse_entry,
+                     resolve_inputs)
 
 __all__ = ["add_verb", "build", "delete_verb", "purge", "rebuild_all",
            "sync_structures", "parse_entry", "compose_script", "CTX_ATTR"]
@@ -65,63 +66,6 @@ def add_verb(env, name):
     if log is not None:
         log.pop(name, None)
     sync_structures(env)
-
-
-def parse_entry(code: str, name: str) -> dict:
-    """The stored function → ``{params, body}``: parameter names after
-    ``genie`` (positional + keyword-only) and the **body text** (source
-    span of the function body, common indent stripped; ``pass`` ⇒
-    empty). ``def <name>(genie, …)`` is the entry contract — a script
-    without it is a one-line error (no silent guessing)."""
-    try:
-        tree = ast.parse(code)
-    except SyntaxError as e:
-        raise RuntimeError(
-            f"structure {name!r}: script does not parse ({e})") from e
-    fn = next((n for n in tree.body
-               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-               and n.name == name), None)
-    if fn is None:
-        raise RuntimeError(
-            f"structure {name!r}: the script defines no function "
-            f"def {name}(genie, ...) — the entry point name must equal "
-            f"the structure name")
-    pos = [a.arg for a in fn.args.args]
-    if not pos or pos[0] != "genie":
-        got = pos[0] if pos else "(none)"
-        raise RuntimeError(
-            f"structure {name!r}: the entry function's first parameter "
-            f"must be named 'genie' — got {got!r}")
-    params = [p for p in pos if p != "genie"] \
-        + [a.arg for a in fn.args.kwonlyargs]
-    lines = code.splitlines()
-    first, last = fn.body[0].lineno, fn.body[-1].end_lineno
-    seg = lines[first - 1:last]
-    indents = [len(l) - len(l.lstrip()) for l in seg if l.strip()]
-    cut = min(indents) if indents else 0
-    body = "\n".join(l[cut:] if l.strip() else "" for l in seg).rstrip()
-    if body.strip() == "pass":
-        body = ""
-    return {"params": params, "body": body}
-
-
-def compose_script(name: str, params: "list[str]", body: str) -> str:
-    """``def <name>(genie, params…):`` + indented body (the one
-    composition implementation — header follows the parameter list)."""
-    sig = ", ".join(["genie"] + list(params))
-    text = (body or "").rstrip()
-    if not text.strip():
-        text = "pass"
-    return f"def {name}({sig}):\n" + textwrap.indent(text, "    ") + "\n"
-
-
-def _live_model(env):
-    """The model the **running exec** is building into. exec.py 注入的 genie
-    恒在 ns 里：fresh 途中它指向脚本正在建的新模型（换血前 env.model
-    还是旧的）；idle 时它就绑 env.model。结构组对模型的每一步（purge /
-    位移 / disable / 产物盘点）都必须走它——直取 env.model 会把 purge
-    撕在活模型上（失败回滚后模型已残，2026-12-01 实测）。"""
-    return env.current_ns()["genie"]._model
 
 
 def purge(env, name) -> "list[str]":
@@ -224,37 +168,6 @@ def build(env, name) -> "list[str] | None":
         raise
 
 
-def _resolve_inputs(env, name, values):
-    """字符串输入 = **表达式**：build 前连同模型参数表求值成数再喂函数
-    （数字 / bool / list / dict 原样透传）。求值**失败**的字符串当字面量
-    （材料名、标签）；写错的表达式也会落到字面量——下游算术会用带原串
-    的 TypeError 把它暴露出来。求值器与模型槽位同源（core.param.expr，
-    唯一求值器）。参数写/删伴生 rebuild_all（api._set_parameter /
-    remove 挂钩，2026-12-01 站长拍）：值变了结构自动重跑，失败记
-    status 不炸参数写。"""
-    from genie.core.param.expr import (ExprError, eval_expr,
-                                       resolve_parameter_table)
-    # 参数表取「正在跑的 exec 手里那份模型」——fresh 途中 env.model 是
-    # 旧模型（参数还没换血进去），直取会拿到空表（同族坑第三处，
-    # 2026-12-01 实测 TypeError str/float）。
-    raw = dict(getattr(_live_model(env), "parameters", None) or {})
-    try:
-        table = resolve_parameter_table(raw)
-    except ExprError:                   # 参数表本身坏：数值部分仍可用
-        table = {k: v for k, v in raw.items()
-                 if isinstance(v, (int, float)) and not isinstance(v, bool)}
-    out = {}
-    for k, v in values.items():
-        if isinstance(v, str) and v.strip():
-            try:
-                out[k] = eval_expr(v, table)
-            except ExprError:
-                out[k] = v
-        else:
-            out[k] = v
-    return out
-
-
 def _build(env, name, entry) -> "list[str]":
     code = entry.get("script") or ""
     if not code:
@@ -286,8 +199,8 @@ def _build(env, name, entry) -> "list[str]":
     # 换掉的旧模型——2026-12-01 bench7 实测丢产物根因）。缺 genie =
     # 内部契约已破，大声炸。
     g = ns["genie"]
-    values = _resolve_inputs(env, name,
-                             {p: inputs[p] for p in parsed["params"]})
+    values = resolve_inputs(_live_model(env),
+                            {p: inputs[p] for p in parsed["params"]})
     prev = getattr(env, CTX_ATTR, None)
     setattr(env, CTX_ATTR, name)
     try:

@@ -29,11 +29,13 @@ import numpy as np
 
 from .. import archive
 from .dataset import (ANALYSIS_DOMAIN, H5_FORMAT_PREFIX, Dataset, _DataBase,
-                      dataset_h5_bytes, make_dataset, to_dataset)
+                      axes_of, dataset_h5_bytes, make_dataset, to_dataset)
 
 __all__ = ["H5_FORMAT_PREFIX", "SimData", "TimeResult", "FreqResult",
            "IndexResult", "ModeResult", "ModeExpansionResult", "Dataset",
-           "make_dataset", "dataset_h5_bytes", "to_dataset", "read_dataset",
+           "make_dataset", "dataset_h5_bytes", "to_dataset", "axes_of",
+           "read_dataset_bytes",
+           "read_dataset",
            "ensure_supported_format", "read_monitor", "read_modes",
            "read_expansion", "modes_manifest", "open_result", "open_member"]
 
@@ -447,6 +449,14 @@ def read_dataset(h5, name: str | None = None) -> Dataset:
         except ValueError:
             units = {}
     return Dataset(fields, dims_map, comp_axes, units, name=str(group))
+
+
+def read_dataset_bytes(blob: bytes, name: str | None = None) -> Dataset:
+    """One analysis member's **raw bytes** → ``Dataset`` (the same /3
+    parser; the sweep reads point documents with this)."""
+    import io
+    with h5py.File(io.BytesIO(blob), "r") as h5:
+        return read_dataset(h5, name)
 
 
 def _read_plane_group(g) -> "ModePlane":

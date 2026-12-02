@@ -219,10 +219,22 @@ A sweep is the same model with the parameter table rewritten per point:
 genie.add_sweep(name="scan")
 genie.set("sweep.scan", parameters={"L": [2e-6, 3e-6, 4e-6]})
 sw = genie.run_sweep("scan")     # blocks until the whole batch ends
-sw.get_result("tr")              # fields, sweep axes as leading dims
-sw.run_analysis("Q")             # re-run an analysis over every point
+sw.get("tr")                     # one Dataset: sweep axes lead the dims
+sw.get("analysis.Q")             # same verb: the stored analysis outputs, lifted
+
 sw.index()                       # per-point account: ids, state, errors
 ```
+
+**When each point's results are stored, the analysis runs right there** —
+every point document carries its own `analysis/<name>.h5`, so a sweep is
+summarised by **reading** those outputs (`sw.get("analysis.Q")`), exactly like
+monitor results. There is **no batch re-run** — an analysis belongs to the
+document it lives in (each point document carries its own recipe copy);
+
+Each point's analysis runs **in that point's world**: its own results
+(`d`), its own model (`genie.get("parameter.L")` answers the point's
+value) and its own parameter table (string inputs are expressions
+resolved against it — `L * 2` varies per point).
 
 `parameters` is a dict of lists; `mode` is `"product"` (default) or
 `"zip"`; `on_failure` is `"continue"` (failed points → NaN slices) or
@@ -273,41 +285,40 @@ genie.set("material.my_zno", node)           # whole-node write —
 
 ### 4.3 Analyses: post-processing that travels with the document
 
-An analysis is a named recipe — your code, your call line, its output —
-stored **inside the `.gensim`** (the document is the authoritative
-copy; later edits to the local file do nothing unless re-imported):
+An analysis is a named recipe — **a real function** stored inside the
+`.gensim` (the document is the authoritative copy; later edits to the
+local file do nothing unless re-imported):
 
 ```python
 genie.add_analysis(name="Q")
-genie.set("analysis.Q", script="recipes/Q.py")      # a .py path (read
-                                                    # wholesale) or text
-genie.set("analysis.Q", call="calc_q(L=2e-6)")      # the call line
-out = genie.run_analysis("Q")     # runs it; stores analysis/Q.h5
-out = genie.run_analysis()        # every complete recipe → {name: out}
-genie.get("analysis.Q", "output") # read the stored output back (Dataset)
+genie.set("analysis.Q", script="recipes/Q.py")   # whole function text (or a .py path)
+genie.set("analysis.Q", L=2e-6, w="pitch*2")     # input values (a string = expression)
+out = genie.run_analysis("Q")                    # stores analysis/Q.h5
+out = genie.run_analysis()                       # every complete recipe → {name: out}
+genie.get("analysis.Q", "output")                # read the stored output (Dataset)
 ```
 
-Inside recipe code, `d` is the current results (`d.tr.Ex`,
-`d.get_freq("tr")`); two genie calls are allowed — `genie.get` (the one
-read verb) and `genie.dataset` (the output constructor); the gate
-refuses anything else at import time. **The call must return a
-`genie.dataset(...)` or a monitor result** (`return d.get_freq("tr")`
-passes it through unchanged); a bare dict is refused — the output is the
-same `/3` container monitor results use, so reading and plotting have
-exactly one shape:
+The entry contract is `def Q(genie, …):` — **the header is the input
+table** (first parameter `genie`). Input values live in the document; a
+string value is an expression resolved against the model's parameter
+table right before the call. A parameter with no value is refused in one
+line — **writing is not running**. Inside the function `d` is the current
+results, and two genie calls are allowed: `genie.get` (read) and
+`genie.dataset` (build output); the gate refuses anything else at import
+time.
+
+The returned value **is** the output — three accepted shapes:
 
 ```python
-def spec():
-    r = d.get_freq("tr").fields["Ex"]          # true dims: (n_freq, …)
-    return genie.dataset({"R": abs(r) ** 2, "Q": 1234.5},
-                         axes={"freq": d.get_freq("tr").freqs},
-                         units={"freq": "Hz"})  # axes order = array order
+return genie.dataset({"R": abs(ex) ** 2}, axes={"freq": f},
+                     units={"freq": "Hz"})   # named axes → plottable with labels
+return d.get_freq("tr")                       # a monitor result, passed through
+return {"Q": 1234.5, "M": np.zeros((3, 4))}   # plain numbers / matrices (no axes)
 ```
 
-`Dataset` exposes `.fields`, `.dims` (per-field ordered axis names),
-`.coords(field)` and `.units` — the same surface as a monitor result.
-The call line is recorded before running (kept even on failure). After a
-successful `run_fdtd` every complete recipe runs automatically — one
+Axes are optional: a raw dict keeps its shape but carries no axis names
+or units (readable, weakly plottable) — that is the accepted trade. After
+a successful `run_fdtd` every **complete** recipe runs automatically — one
 failing recipe prints one `analysis failed …` line and never blocks the
 run.
 
@@ -543,7 +554,7 @@ genie.Rational(num=(a0, a1, a2), den=(b0, b1), axis=None)   # with zeros
 | `run_fdtd(n_gpu)` / `build_fdtd(n_gpu)` / `run_mode(name, n_gpu)` | run (build = dry build) |
 | `run_sweep(name)` | run a defined sweep → handle |
 | `build_structure(name)` | rebuild a structure's products (drift converge) |
-| `run_analysis(name, call)` | run recipe(s) |
+| `run_analysis(name=None)` | run the document's recipe(s) (inputs from the document) |
 | `save(path)` / `open(path)` | document commands |
 | `list_library_materials()` / `load_nk(name, axis)` / `fit_nk(...)` / `assemble_nk(fits)` | material research path |
 | `genie.Drude / Lorentz / Rational` | pole value constructors |

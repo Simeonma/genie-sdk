@@ -47,12 +47,13 @@ from pathlib import Path
 import numpy as np
 
 from genie.core import archive
+from genie.core import results as core_results
 from genie.net import TERMINAL_OK, GenieJobError
 from genie.core.orchestration import expand
 from genie.core.orchestration.sweep import (INDEX_VERSION, Sweep,
                                             doc_name, write_index)
 
-from . import analysis, chain
+from . import chain
 
 __all__ = ["add_verb", "run_verb", "delete_verb", "validate_name",
            "WorkerSweep"]
@@ -149,19 +150,14 @@ def delete_verb(env, name):
     return None
 
 
-def _run_point_analysis(env, doc, jid) -> dict:
-    """Per-point analysis tail: the same machinery, silent failures (zero
-    terminal lines — the index line records them under ``analysis_errors``);
-    no collective failure."""
-    errors = {}
-    for name, entry in env.analysis.items():
-        if not (entry["code"] and entry["script"]):
-            continue                      # placeholder / incomplete: skip
-        try:
-            analysis.run_one(env, str(doc), name, entry, jid)
-        except Exception as e:            # noqa: BLE001 — recorded, no collective failure
-            errors[name] = f"{type(e).__name__}: {e}"
-    return errors
+def _store_point(env, doc, jid, cfg) -> dict:
+    """Store one point's results into its document — **through
+    ``chain.store_result``**, the one place where "results stored ⇒
+    analyses run" lives (so the per-point tail cannot drift from the
+    single-run one). Failures come back as ``{recipe: detail}`` and ride
+    the index row's ``analysis_errors`` (zero terminal lines)."""
+    return chain.store_result(env, str(doc), jid,
+                              state=chain.state_for(cfg, 0, []))
 
 
 def run_verb(env, model, name) -> "WorkerSweep":
@@ -203,7 +199,7 @@ def run_verb(env, model, name) -> "WorkerSweep":
         # document); the point's payload config rides as the single slot.
         kind = cfg.get("solver") or "fdtd"
         doc_cfg = {"model": cfg.get("model") or {},
-                   "solvers": [{"name": kind, "kind": kind,
+                   "solvers": [{"name": kind, "kind": kind, "id": 1,
                                 "config": cfg.get("config") or {}}]}
         chain.stage(env, model, [jid], doc=str(folder / doc_name(i)),
                     cfg=doc_cfg)
@@ -222,10 +218,7 @@ def run_verb(env, model, name) -> "WorkerSweep":
             row["error"] = out["error"]
         if row["ok"]:
             doc = folder / doc_name(i)
-            archive.inject_result(
-                doc, jid, env.client().stream_result(jid),
-                chain.state_for(cfgs[i - 1], 0, []))
-            errors = _run_point_analysis(env, doc, jid)
+            errors = _store_point(env, doc, jid, cfgs[i - 1])
             if errors:
                 row["analysis_errors"] = errors
         elif d["on_failure"] == "abort" and abort_error is None:
@@ -243,96 +236,13 @@ def run_verb(env, model, name) -> "WorkerSweep":
 
 
 class WorkerSweep(Sweep):
-    """The handle ``f.run_param_sweep`` returns: the pure read face plus
-    ``run_analysis(name=None)`` — re-runs the main document's
-    **current** complete recipes over every successful point
-    (``analysis/<name>.h5`` written back into the point documents,
-    same-name replacement = re-run) and returns the outputs axis-lifted:
-    scalars → axis-shaped arrays, arrays → axes + original shape (missing /
-    failed points NaN). Recipes are changed on ``f``, never here."""
+    """The handle ``f.run_param_sweep`` returns: the pure read face. There
+    is **no batch re-run of analyses here** — an analysis belongs to the
+    document it lives in (each point document carries its own recipe copy
+    and its own output, Q67), so a sweep only **reads** the stored outputs
+    (``get_analysis``) and lifts them like monitor results."""
 
     def __init__(self, env, dir):
         super().__init__(dir)
         self._env = env
 
-    def get_result(self, name=None):
-        """Q25 name for the swept result cube."""
-        return self.get_freq(name)
-
-    def run_analysis(self, name=None):
-        env = self._env
-        if name is None:
-            complete = {k: v for k, v in env.analysis.items()
-                        if v["code"] and v["script"]}
-            if not complete:
-                raise RuntimeError(
-                    "no complete analysis recipes — add_analysis, import "
-                    "the code, then run_analysis(name, call)")
-            return {each: self._run_one(each, env.analysis[each])
-                    for each in complete}
-        if name not in env.analysis:
-            raise RuntimeError(
-                f"no analysis named {name!r} — add_analysis(name) "
-                f"first")
-        entry = env.analysis[name]
-        if not (entry["code"] and entry["script"]):
-            raise RuntimeError(
-                f"analysis {name!r} is incomplete — import its code, then "
-                f"run_analysis(name, call) first")
-        return self._run_one(name, entry)
-
-    def _run_one(self, name, entry) -> dict:
-        outs = {}                         # i -> {field: value} (successful points)
-        failed = False
-        for i in sorted(self.jobs):
-            row = self.jobs[i]
-            if not row.get("ok"):
-                continue                  # failed point → NaN slot
-            doc = str(self.dir / doc_name(i))
-            try:
-                ds, blob = analysis.exec_recipe(self._env, doc, name, entry,
-                                                row["job_id"])
-                archive.inject_analysis(doc, name, blob)
-                outs[i] = ds.fields
-            except Exception as e:        # noqa: BLE001 — this point fails, others run on
-                row.setdefault("analysis_errors", {})[name] = \
-                    f"{type(e).__name__}: {e}"
-                failed = True
-        if not outs:
-            raise RuntimeError(
-                f"analysis {name!r} produced no output — no "
-                f"successful point to run against")
-        if failed:                        # re-run failures update the account
-            write_index(self.dir, self.index)
-        keys = sorted({k for out in outs.values() for k in out})
-        return {key: self._lift(key, outs) for key in keys}
-
-    def _lift(self, key, outs) -> np.ndarray:
-        """Axis-lift one output field across the successful points."""
-        vals = {i: out[key] for i, out in outs.items() if key in out}
-        sample = next(iter(vals.values()))
-        if isinstance(sample, np.ndarray):
-            for i, v in vals.items():     # shapes must agree — refuse to guess
-                if np.shape(v) != np.shape(sample):
-                    raise RuntimeError(
-                        f"analysis output {key!r} shape {np.shape(v)} at "
-                        f"point {i} differs from {np.shape(sample)} — "
-                        f"outputs must agree across points")
-            dtype = np.result_type(*(v.dtype for v in vals.values()))
-            if len(vals) < self.n_points and not (
-                    np.issubdtype(dtype, np.floating)
-                    or np.issubdtype(dtype, np.complexfloating)):
-                dtype = np.float64
-            arr = np.full(self.grid + np.shape(sample), np.nan, dtype=dtype)
-            for i, v in vals.items():
-                arr[self._pos(i)] = v
-            return arr
-        dtype = np.result_type(*(type(v) for v in vals.values()))
-        if len(vals) < self.n_points and not (
-                np.issubdtype(dtype, np.floating)
-                or np.issubdtype(dtype, np.complexfloating)):
-            dtype = np.float64
-        arr = np.full(self.grid, np.nan, dtype=dtype)
-        for i, v in vals.items():
-            arr[self._pos(i)] = v
-        return arr

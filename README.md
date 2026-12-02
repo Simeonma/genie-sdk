@@ -99,8 +99,8 @@ ex = genie.get("fdtd.tr", "Ex")       # one result field array (same address)
 genie.add_sweep(name="grid")
 genie.set("sweep.grid", parameters={"L": [2e-6, 3e-6, 4e-6]})
 sw = genie.run_sweep("grid")     # blocks until the whole batch finishes
-sw.get_result("tr")              # fields shaped (3, ...) — one leading axis
-sw.run_analysis("Q")             # re-run an analysis recipe over all points
+sw.get("tr")                     # one Dataset: sweep axis leads, failed points NaN
+sw.get("analysis.Q")             # same verb for an analysis output → one Dataset
 ```
 
 Each point is a plain `.gensim` document under `parameter_sweep_grid/`,

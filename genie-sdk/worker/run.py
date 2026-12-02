@@ -29,7 +29,7 @@ _gpu``). Composed from chain's primitives — the same machine the
   ``worker.analysis``.
 - The five material verbs — thin delegates to ``core/material``.
 - Document commands ``_save`` / ``_open`` / ``_dirty`` and the restore
-  entry points ``load_model`` / ``load_recipes``.
+  entry points ``load_model`` / ``load_sweeps``.
 - Internal primitives ``_submit`` / ``_wait`` / ``_cancel`` — thin
   delegates to ``worker.chain`` (silent, zero terminal lines; not on the
   public face).
@@ -62,9 +62,8 @@ from .api import (Drude as _Drude, Lorentz as _Lorentz,
                   Rational as _Rational, Surface)
 from .chain import (ROW_ANALYSIS_FAILED, ROW_CANCELED, ROW_DONE, ROW_FAILED,
                     ROW_SUBMIT_ONE)
-from .analysis import UNSET
 
-__all__ = ["Genie", "bind", "load_model", "load_recipes", "load_sweeps",
+__all__ = ["Genie", "bind", "load_model", "load_sweeps",
            "load_structures", "ROW_SUBMIT_ONE", "ROW_DONE", "ROW_FAILED",
            "ROW_CANCELED", "ROW_ANALYSIS_FAILED"]
 
@@ -81,27 +80,6 @@ def load_model(doc_path) -> tuple[Model, dict]:
         raise RuntimeError(f"cannot open {str(doc_path)!r}: {e}") from e
     return Model.from_config(cfg, next_id=state.get("allocator")), state
 
-
-def load_recipes(doc_path) -> dict:
-    """``.gensim`` → the named recipe set ``{name: {code, script}}``; no
-    document / member absent / unreadable → ``{}`` (the single
-    implementation for startup restore and ``genie._open``). Legacy entries
-    (plain script strings / older {script, files} dicts) are normalized
-    into {code, script} entries (missing code = empty — re-import via
-    update)."""
-    if doc_path and os.path.isfile(doc_path):
-        try:
-            raw = archive.read_recipes(doc_path)
-        except Exception:                       # noqa: BLE001 — lenient restore
-            return {}
-        out = {}
-        for name, val in raw.items():
-            if isinstance(val, str):            # legacy plain-string entry
-                val = {"script": val}
-            out[name] = {"code": val.get("code", ""),
-                         "script": val.get("script", "")}
-        return out
-    return {}
 
 
 def load_sweeps(doc_path) -> dict:
@@ -520,8 +498,8 @@ class Genie:
     def run_sweep(self, name):
         return self._surface.run_sweep(name)
 
-    def run_analysis(self, name=None, call=UNSET):
-        return self._surface.run_analysis(name, call)
+    def run_analysis(self, name=None):
+        return self._surface.run_analysis(name)
 
     def save(self, path=None):
         return self._surface.save(path)

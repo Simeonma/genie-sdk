@@ -1671,13 +1671,9 @@ body.auth-locked #v2-conn { background: transparent; }
 #tb-mode-run-btns .run-btn:active { background: var(--bg-active); }
 #tb-fdtd-run-btns .run-btn .pv-img,
 #tb-mode-run-btns .run-btn .pv-img { width: var(--icon-tb); height: var(--icon-tb); }
-/* Run 钮的图标 = 白线稿三角（2026-12-03 站长实机：play.png 蓝色渲染件在
- * 实心蓝底上糊成一块蓝影）；svg 吃 currentColor（.run-btn 白字）。
- * 主行动钮用实心三角（描边 1.2px 在蓝底上太细，实心读作播放键）。 */
-#tb-fdtd-run-btns .run-btn svg,
-#tb-mode-run-btns .run-btn svg { width: 20px; height: 20px; flex: none; }
-#tb-fdtd-run-btns .run-btn svg path,
-#tb-mode-run-btns .run-btn svg path { fill: currentColor; }
+/* Run 钮的图标 = 同一套 3D 渲染件（2026-12-03 站长实机两轮定稿：要的是
+ * 与 Build/其它钮同款的渲染件，不是白色矢量三角）——尺寸走 --icon-tb，
+ * 结果态换素材（play ▶▶ ⇄ switch_back ◀），见 toolbar.js 的 runBtnRefresh()。 */
 /* 结果态 = Switch to setting（无「运行」语义）：2026-12-03 起不再藏图标，
  * 改成换素材（play ▶▶ ⇄ switch_back ◀），见 toolbar.js 的 runBtnRefresh()。 */
 @keyframes spin { to { transform: rotate(360deg); } }
