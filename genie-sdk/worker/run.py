@@ -1,11 +1,11 @@
 """genie.worker.run — the genie verb surface (the manifest file: every
-public action in one place; the machinery lives in chain / post / sweep —
+public action in one place; the machinery lives in chain / analysis / sweep —
 the material verbs' thin-delegation pattern, generalized).
 
 - ``genie.<solver>.run(n_gpu=None)`` (the one public run verb, Q15):
   runs the model **through one declared solver** — promote + validate →
   submit to ``/gw`` (batch of 1) → stage the ``.gensim`` → wait → inject
-  → the post tail hook → return the job id; failure / cancel raises
+  → the analysis tail hook → return the job id; failure / cancel raises
   ``GenieJobError``. The fdtd default omits the wire ``solver`` field
   (legacy payloads byte-identical); any other declared name goes into
   the payload verbatim, never written back to the model (same rule as
@@ -13,7 +13,7 @@ the material verbs' thin-delegation pattern, generalized).
 _gpu``). Composed from chain's primitives — the same machine the
   sweep driver imports (Q10: a sweep is a batched run).
 - ``genie.build_fdtd()`` (Q35): the build preview — the same chain with
-  ``run.build=true``, stops after build (no time steps, no post tail).
+  ``run.build=true``, stops after build (no time steps, no analysis tail).
 - Design-time preflight is **not a verb** (Q37, 2026-11-22): ``run``'s
   precheck is local and free — an invalid model raises before any network
   traffic. (The retired ``genie.validate()`` lived here.)
@@ -23,10 +23,10 @@ _gpu``). Composed from chain's primitives — the same machine the
   live in core/results; this surface only resolves the address and picks
   the member. The retired read verbs (results / mode_results /
   get_expansion / get_result / get_named / describe) are all folded into
-  it; the GUI bridges survive as internal ``_results`` / ``_result_meta`` /
-  ``_visualize`` (emit structured events, not public reads).
-- The four post verbs (add / update / run / delete) — thin delegates to
-  ``worker.post``.
+  it. The result-view plot layer is gone by decision (Q67, 2026-12-03) —
+  it is rebuilt from ``core/results`` against the h5 /3 containers.
+- The four analysis verbs (add / update / run / delete) — thin delegates to
+  ``worker.analysis``.
 - The five material verbs — thin delegates to ``core/material``.
 - Document commands ``_save`` / ``_open`` / ``_dirty`` and the restore
   entry points ``load_model`` / ``load_recipes``.
@@ -57,16 +57,16 @@ from genie.core.model import Model
 from genie.core.model.draft import digest
 from genie.net import TERMINAL_OK, GenieJobError
 
-from . import chain, plot, post, sweep
+from . import chain, sweep
 from .api import (Drude as _Drude, Lorentz as _Lorentz,
                   Rational as _Rational, Surface)
-from .chain import (ROW_CANCELED, ROW_DONE, ROW_FAILED, ROW_POST_FAILED,
+from .chain import (ROW_ANALYSIS_FAILED, ROW_CANCELED, ROW_DONE, ROW_FAILED,
                     ROW_SUBMIT_ONE)
-from .post import UNSET, resolve_result
+from .analysis import UNSET
 
 __all__ = ["Genie", "bind", "load_model", "load_recipes", "load_sweeps",
            "load_structures", "ROW_SUBMIT_ONE", "ROW_DONE", "ROW_FAILED",
-           "ROW_CANCELED", "ROW_POST_FAILED"]
+           "ROW_CANCELED", "ROW_ANALYSIS_FAILED"]
 
 
 def load_model(doc_path) -> tuple[Model, dict]:
@@ -199,7 +199,7 @@ class Genie:
     model collections, field reads — travels through ``genie.get`` /
     ``genie.set`` / ``add_*`` / ``remove`` (Q54: the read-only attribute
     sugar is retired).
-    Read / material / post / sweep verbs + the document commands;
+    Read / material / analysis / sweep verbs + the document commands;
     **there is no cancel** — public cancel is a session-intercepted
     command, not in worker."""
 
@@ -238,47 +238,6 @@ class Genie:
 
     def __repr__(self):
         return f"<genie model={self._model!r}>"
-
-    # -- internal result machinery (the GUI bridges' base; public reads
-    # go through genie.get — Q54) --------------------------------------
-
-    def _results(self):
-        """The current results → lazy SimData wrapper (``data.<mon>.<field>``
-        direct access; no argument — the document always holds exactly one
-        member). The read-cache directory belongs to the returned object
-        (cleared on close). Internal: the bridges and the post machine
-        consume it; script reads go through ``genie.get``."""
-        env = self._env
-        jid = resolve_result(env)
-        return core_results.open_member(env.doc_path, jid)
-
-    def _result_meta(self):
-        """Current result's structure list → emits ``out(kind="meta")``
-        and returns the same dict (the GUI's M8 bridge; internal, Q8)."""
-        data = self._results()
-        try:
-            payload = plot.build_meta(data)
-            self._env.emit(ipc.out("result meta",
-                                   kind=ipc.OUT_KIND_META, data=payload))
-        finally:
-            data.close()
-        return payload
-
-    def _visualize(self, mon, field=None, axes=None, slices=None):
-        """One result-view series → emits ``out(kind="series")`` and returns
-        the same dict (the GUI's M8 bridge; internal, Q8). ``axes`` = two
-        of x/y/z for index 2D grids; ``slices`` = pin the remaining axis
-        at an index (``{axis: i}``). Full arrays — no downsampling
-        (station decision 2026-11-06)."""
-        data = self._results()
-        try:
-            payload = plot.build_series(data, mon, field=field,
-                                        axes=axes, slices=slices)
-            self._env.emit(ipc.out("result series",
-                                   kind=ipc.OUT_KIND_SERIES, data=payload))
-        finally:
-            data.close()
-        return payload
 
     # -- material verbs (implementation lives in core/material, zero terminal lines)------------
 
@@ -527,6 +486,16 @@ class Genie:
 
     def get(self, addr, field=None):
         return self._surface.get(addr, field)
+
+    def dataset(self, fields, *, axes=None, dims=None, units=None):
+        """结果构造器（Q67，纯计算、零模型/文档访问）：裸 data + 轴 →
+        结果容器（与 monitor 结果**同一副接口**：`.fields` / `.dims` /
+        `.coords(comp)` / `.units`）。analysis 配方用它出声——
+        ``genie.dataset({"R": r, "T": t}, axes={"freq": f},
+        units={"freq": "Hz"})``。轴声明顺序 = 数组维度序；形状不符一句
+        报错，不猜。"""
+        return core_results.make_dataset(fields, axes=axes, dims=dims,
+                                         units=units)
 
     def remove(self, addr):
         return self._surface.remove(addr)

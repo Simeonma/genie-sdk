@@ -15,8 +15,8 @@ from __future__ import annotations
 __all__ = [
     # words
     "OP_EXEC", "EV_READY", "EV_OUT", "EV_CFG", "EV_DONE",
-    "OUT_KIND_PLOT", "OUT_KIND_ERROR", "OUT_KIND_PROGRESS",
-    "OUT_KIND_META", "OUT_KIND_SERIES", "OUT_KIND_MATFIT", "OUT_KIND_MATLIB",
+    "OUT_KIND_ERROR", "OUT_KIND_PROGRESS",
+    "OUT_KIND_MATFIT", "OUT_KIND_MATLIB",
     "OUT_KINDS",
     # constructors (one per message)
     "exec", "ready", "out", "cfg", "done",
@@ -31,7 +31,6 @@ EV_OUT = "out"
 EV_CFG = "cfg"
 EV_DONE = "done"
 
-OUT_KIND_PLOT = "plot"       # data = {mon, field, job_id} (a reference, not the bytes)
 OUT_KIND_ERROR = "error"     # red error line; the text is the payload
 # Rollup of the current batch (emitter = the worker/run wait loop,
 # consumer = cards):
@@ -41,16 +40,6 @@ OUT_KIND_ERROR = "error"     # red error line; the text is the payload
 # contract in the optics repo docs/DIGEST.md; statuses carry it, SDK
 # passes it through untouched); a single run is a batch of length 1
 OUT_KIND_PROGRESS = "progress"
-# Result-view structure list (emitter = genie._result_meta; consumer = the
-# GUI's result panel / plot builder). Q4.5 result-view verbs (internal
-# bridges since Q54):
-# data = {ok, job_id, executed_steps, dt, grid_shape,
-#         monitors: [{name, domain, fields, axes: {axis: length}}]}
-OUT_KIND_META = "meta"
-# One result-view series (emitter = genie._visualize; consumer = the GUI
-# plot canvas). Full arrays (no downsampling — station decision 2026-11-06):
-# data = {ok, mon, field, dim, x, y[, z], x_label[, y_label], peak, tag}
-OUT_KIND_SERIES = "series"
 # Material fit preview (emitter = f.fit_preview; consumer = the GUI's
 # material-fit dialog). Read-only: it fits a library name and reports the
 # curves, it does not touch the model:
@@ -61,9 +50,8 @@ OUT_KIND_MATFIT = "matfit"
 # Material-library name list (emitter = f.material_library; consumer = the
 # GUI's material dialog picker). Data = {materials: [name, ...]}.
 OUT_KIND_MATLIB = "matlib"
-OUT_KINDS = frozenset({OUT_KIND_PLOT, OUT_KIND_ERROR, OUT_KIND_PROGRESS,
-                       OUT_KIND_META, OUT_KIND_SERIES, OUT_KIND_MATFIT,
-                       OUT_KIND_MATLIB})
+OUT_KINDS = frozenset({OUT_KIND_ERROR, OUT_KIND_PROGRESS,
+                       OUT_KIND_MATFIT, OUT_KIND_MATLIB})
 
 
 # ── op (host → worker; built by session)──────────────────────────────
@@ -90,7 +78,7 @@ def ready():
 def out(text, kind=None, data=None):
     """Terminal-ring entry. ``kind`` allows only the frozen ``OUT_KINDS`` set;
     keys that are ``None`` never appear; ``data`` must accompany a structured
-    ``kind`` (plot's reference field set).
+    ``kind``.
     """
     if kind is None:
         if data is not None:

@@ -23,7 +23,7 @@ fields (the live model) first, then in its **result members** (the
     genie.get('fdtd.tr', 'result')     # the whole domain object
     genie.get('fdtd.tr', 'expansion')  # the mode-expansion result
     genie.get('mode', 'modes')         # mode solver: ModeSweepResult
-    genie.get('analysis.Q', 'output')  # analysis: the npz output dict
+    genie.get('analysis.Q', 'output')  # analysis: the Dataset output (h5 /3)
 
 The two tables are disjoint by naming guard (config names vs physics
 component names); a miss on both is one line listing both tables.
@@ -38,6 +38,7 @@ refinement boxes.
 from __future__ import annotations
 
 import copy
+import io
 import os
 import re
 from pathlib import Path
@@ -53,7 +54,7 @@ from genie.core.model import Model
 from genie.core.model.draft import digest
 from genie.net import GenieJobError
 
-from . import chain, post, structure as structure_mod, sweep as sweep_mod
+from . import analysis, chain, structure as structure_mod, sweep as sweep_mod
 from .chain import (ROW_CANCELED, ROW_DONE, ROW_FAILED,
                     ROW_SUBMIT_ONE)
 from genie.net import TERMINAL_OK
@@ -174,7 +175,7 @@ class Surface:
             return {it.name: it for it in m._geometry}
         if family == "analysis":
             return {k: {"script": (v or {}).get("script")}
-                    for k, v in self._env.post_recipes.items()}
+                    for k, v in self._env.analysis.items()}
         if family == "sweep":
             return {k: v for k, v in self._env.sweeps.items()}
         if family == "structure":
@@ -321,14 +322,14 @@ class Surface:
 
     def add_analysis(self, name=None):
         if name is None:                       # GUI 便利：分析/分析_2 …
-            taken = self._env.post_recipes
+            taken = self._env.analysis
             name = "analysis"
             i = 1
             while name in taken:
                 i += 1
                 name = f"analysis_{i}"
         self._ensure_free(name, "analysis")
-        post.add_verb(self._env, name)          # creates the empty recipe
+        analysis.add_verb(self._env, name)          # creates the empty recipe
         return f"analysis.{name}"
 
     def add_sweep(self, name):
@@ -659,10 +660,10 @@ class Surface:
                         f"file {val!r}")
                 code = Path(val).read_text(encoding="utf-8")
                 src = val
-            post.set_code(self._env, t.name, code, src)
+            analysis.set_code(self._env, t.name, code, src)
             self._state.setdefault("sources", {})[t.name] = src
         if "call" in fields:
-            post.set_call(self._env, t.name, fields["call"])
+            analysis.set_call(self._env, t.name, fields["call"])
 
     def _set_sweep(self, t, fields):
         """定义字段写腿（parameters / mode / n_gpu / on_failure）+ **改名**
@@ -905,7 +906,7 @@ class Surface:
         """The current results: resolve → ``open_member`` (the single
         member-opening machine) → ``pick`` → close (eager, zero terminal
         lines; the scratch belongs to the opened object)."""
-        jid = post.resolve_result(self._env)
+        jid = analysis.resolve_result(self._env)
         data = core_results.open_member(self._env.doc_path, jid)
         try:
             return pick(data)
@@ -913,19 +914,19 @@ class Surface:
             data.close()
 
     def _analysis_output(self, t):
-        """The analysis object's npz output → dict (arrays / scalars /
-        strings as stored). No output member yet → one clear line."""
-        import io
-        import numpy as np
+        """The analysis object's output member → ``Dataset`` (the /3
+        container: fields + dims + coords + units). No document / no
+        output yet → one clear line; the retired npz family → a loud
+        断代 line (``archive.read_analysis``)."""
+        import h5py
         doc = self._env.doc_path
-        if not doc or not os.path.isfile(doc) \
-                or t.name not in archive.post_names(doc):
+        if not doc or not os.path.isfile(doc):
             raise RuntimeError(
                 f"analysis {t.addr()!r} has no output yet — "
                 f"run_analysis first")
-        blob = archive.read_post(doc, t.name)
-        with np.load(io.BytesIO(blob)) as z:
-            return {k: z[k] for k in z.files}
+        blob = archive.read_analysis(doc, t.name)
+        with h5py.File(io.BytesIO(blob), "r") as h5:
+            return core_results.read_dataset(h5, t.name)
 
     def _get_parameter(self, t):
         return {"value": self._model.parameters[t.name]}
@@ -982,7 +983,7 @@ class Surface:
                 if getattr(t.obj, k, None) is not None}
 
     def _get_analysis(self, t):
-        rec = self._env.post_recipes.get(t.name) or {}
+        rec = self._env.analysis.get(t.name) or {}
         src = self._state.get("sources", {}).get(t.name)
         return {"script": rec.get("code") or "",
                 "call": rec.get("script") or None,
@@ -1041,7 +1042,7 @@ class Surface:
         elif t.kind == "attribute":
             self._model.attributes.remove(t.name)
         elif t.kind == "analysis":
-            post.delete_verb(self._env, t.name)
+            analysis.delete_verb(self._env, t.name)
         elif t.kind == "sweep":
             self._env.sweeps.pop(t.name, None)
             sweep_mod.sync_sweeps(self._env)
@@ -1232,8 +1233,8 @@ class Surface:
                                   env.client().stream_result(jid),
                                   chain.state_for(staged, self._model.last_id,
                                                   [], staged_digest))
-            if not build:                       # 预演无物理结果，post 链不跑
-                post.run_post(env, jid)
+            if not build:                       # 预演无物理结果，analysis 尾钩不跑
+                analysis.auto_run(env, jid)
             return jid
         if outcome["state"] == "failed":
             env.emit(ipc.out(ROW_FAILED.format(
@@ -1254,8 +1255,8 @@ class Surface:
                              f"(existing: {self._names_hint(self._env.sweeps)})")
         return sweep_mod.run_verb(self._env, self._model, name)
 
-    def run_analysis(self, name=None, call=post.UNSET):
-        return post.run_verb(self._env, name, call)
+    def run_analysis(self, name=None, call=analysis.UNSET):
+        return analysis.run_verb(self._env, name, call)
 
     def build_structure(self, name):
         """Q12：显式重建（= set 触发的同一台机器；重开档后、手改产物
@@ -1296,7 +1297,7 @@ class Surface:
         env = self._env
         env.model = Model()
         env.doc_path = None
-        env.post_recipes = {}
+        env.analysis = {}
         env.sweeps = {}
         env.structures = {}
         env.structure_status = {}
@@ -1315,7 +1316,7 @@ class Surface:
         archive.save(target, simconfig=cfg,
                      state=chain.state_for(cfg, self._model.last_id, []),
                      carry_result_from=env.doc_path,
-                     post_recipes=env.post_recipes, sweeps=env.sweeps,
+                     analysis=env.analysis, sweeps=env.sweeps,
                      structures=env.structures)
         self._follow_home(target)                  # 另存到别处 = 家跟过去
         env.doc_path = target
@@ -1329,21 +1330,27 @@ class Surface:
         except Exception as e:                  # noqa: BLE001 — one-line error
             raise RuntimeError(f"cannot open {str(path)!r}: {e}") from e
         model = Model.from_config(cfg, next_id=state.get("allocator"))
+        # 读面先跑完再动 env：旧档断代（Q67）必须响亮，不能先把档换上去
+        try:
+            recipes = archive.read_recipes(path)
+        except archive.LegacyDocumentError:
+            raise
+        except Exception:                       # noqa: BLE001 — lenient restore
+            recipes = {}
+        try:
+            sweeps = archive.read_sweeps(path)
+        except Exception:                       # noqa: BLE001 — lenient restore
+            sweeps = {}
+        try:
+            structures = archive.read_structures(path)
+        except Exception:                       # noqa: BLE001 — lenient restore
+            structures = {}
         env = self._env
         env.model = model
         env.doc_path = str(path)
-        try:
-            env.post_recipes = archive.read_recipes(path)
-        except Exception:                       # noqa: BLE001 — lenient restore
-            env.post_recipes = {}
-        try:
-            env.sweeps = archive.read_sweeps(path)
-        except Exception:                       # noqa: BLE001 — lenient restore
-            env.sweeps = {}
-        try:
-            env.structures = archive.read_structures(path)
-        except Exception:                       # noqa: BLE001 — lenient restore
-            env.structures = {}
+        env.analysis = recipes
+        env.sweeps = sweeps
+        env.structures = structures
         # 归一旧形态条目（残缺 = 空槽，不炸恢复）
         for _n, _v in list(env.structures.items()):
             if not isinstance(_v, dict):

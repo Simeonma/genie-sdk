@@ -18,9 +18,10 @@ The loop is the submit chain, batched (Q10):
    allocator=0, inflight=[that job], no recipe member — the authoritative
    recipe copy stays in the main document);
 5. collect **as each job finishes** (``chain.as_completed`` — completion
-   order): inject the result into the point document → run the same post
-   tail hook against it (silent failures, recorded as ``post_errors`` in
-   the index line) → rewrite the index atomically (one write per job);
+   order): inject the result into the point document → run the same
+   analysis tail hook against it (silent failures, recorded as
+   ``analysis_errors`` in the index line) → rewrite the index atomically
+   (one write per job);
 6. return the ``WorkerSweep`` handle.
 
 One exec, blocks until the whole batch is terminal (busy-rejects
@@ -32,7 +33,7 @@ wait loop's rollup (one card for the whole batch); ``on_failure``
 account stays on disk.
 
 Definitions are data, not code — ``add`` takes the whole definition in
-one call (no add/update split: that split exists for post because code
+one call (no add/update split: that split exists for analysis because code
 arrives by file import); same name overwrites; the document is the
 authoritative copy (``sweeps.json`` member).
 """
@@ -51,7 +52,7 @@ from genie.core.orchestration import expand
 from genie.core.orchestration.sweep import (INDEX_VERSION, Sweep,
                                             doc_name, write_index)
 
-from . import chain, post
+from . import analysis, chain
 
 __all__ = ["add_verb", "run_verb", "delete_verb", "validate_name",
            "WorkerSweep"]
@@ -148,16 +149,16 @@ def delete_verb(env, name):
     return None
 
 
-def _run_point_post(env, doc, jid) -> dict:
-    """Per-point post tail: the same machinery, silent failures (zero
-    terminal lines — the index line records them under ``post_errors``);
+def _run_point_analysis(env, doc, jid) -> dict:
+    """Per-point analysis tail: the same machinery, silent failures (zero
+    terminal lines — the index line records them under ``analysis_errors``);
     no collective failure."""
     errors = {}
-    for name, entry in env.post_recipes.items():
+    for name, entry in env.analysis.items():
         if not (entry["code"] and entry["script"]):
             continue                      # placeholder / incomplete: skip
         try:
-            post.post_one(env, str(doc), name, entry, jid)
+            analysis.run_one(env, str(doc), name, entry, jid)
         except Exception as e:            # noqa: BLE001 — recorded, no collective failure
             errors[name] = f"{type(e).__name__}: {e}"
     return errors
@@ -224,9 +225,9 @@ def run_verb(env, model, name) -> "WorkerSweep":
             archive.inject_result(
                 doc, jid, env.client().stream_result(jid),
                 chain.state_for(cfgs[i - 1], 0, []))
-            errors = _run_point_post(env, doc, jid)
+            errors = _run_point_analysis(env, doc, jid)
             if errors:
-                row["post_errors"] = errors
+                row["analysis_errors"] = errors
         elif d["on_failure"] == "abort" and abort_error is None:
             # first bad point: cut the jobs that are still alive (this is
             # what as_completed makes possible), then keep collecting
@@ -243,51 +244,45 @@ def run_verb(env, model, name) -> "WorkerSweep":
 
 class WorkerSweep(Sweep):
     """The handle ``f.run_param_sweep`` returns: the pure read face plus
-    ``run_post_analyze(name=None)`` — re-runs the main document's
-    **current** complete recipes over every successful point (npz written
-    back into the point documents, same-name replacement = re-run) and
-    returns the outputs axis-lifted: scalars → axis-shaped arrays,
-    ndarrays → axes + original shape, str → object array (missing / failed
-    points NaN / None). Recipes are changed on ``f``, never here."""
+    ``run_analysis(name=None)`` — re-runs the main document's
+    **current** complete recipes over every successful point
+    (``analysis/<name>.h5`` written back into the point documents,
+    same-name replacement = re-run) and returns the outputs axis-lifted:
+    scalars → axis-shaped arrays, arrays → axes + original shape (missing /
+    failed points NaN). Recipes are changed on ``f``, never here."""
 
     def __init__(self, env, dir):
         super().__init__(dir)
         self._env = env
 
-    def run_analysis(self, name=None):
-        """Q25 name for the per-point analysis rerun."""
-        return self.run_post_analyze(name)
-
     def get_result(self, name=None):
         """Q25 name for the swept result cube."""
         return self.get_freq(name)
 
-    def run_post_analyze(self, name=None):
+    def run_analysis(self, name=None):
         env = self._env
         if name is None:
-            complete = {k: v for k, v in env.post_recipes.items()
+            complete = {k: v for k, v in env.analysis.items()
                         if v["code"] and v["script"]}
             if not complete:
                 raise RuntimeError(
-                    "no complete post_analyze recipes — add_post_analyze, "
-                    "update_post_analyze(code file), run_post_analyze(name, "
-                    "script)")
-            return {each: self._run_one(each, env.post_recipes[each])
+                    "no complete analysis recipes — add_analysis, import "
+                    "the code, then run_analysis(name, call)")
+            return {each: self._run_one(each, env.analysis[each])
                     for each in complete}
-        if name not in env.post_recipes:
+        if name not in env.analysis:
             raise RuntimeError(
-                f"no post_analyze named {name!r} — add_post_analyze(name) "
+                f"no analysis named {name!r} — add_analysis(name) "
                 f"first")
-        entry = env.post_recipes[name]
+        entry = env.analysis[name]
         if not (entry["code"] and entry["script"]):
             raise RuntimeError(
-                f"post_analyze {name!r} is incomplete — "
-                f"update_post_analyze(name, code file) + "
-                f"run_post_analyze(name, script) first")
+                f"analysis {name!r} is incomplete — import its code, then "
+                f"run_analysis(name, call) first")
         return self._run_one(name, entry)
 
     def _run_one(self, name, entry) -> dict:
-        outs = {}                         # i -> output dict (successful points)
+        outs = {}                         # i -> {field: value} (successful points)
         failed = False
         for i in sorted(self.jobs):
             row = self.jobs[i]
@@ -295,17 +290,17 @@ class WorkerSweep(Sweep):
                 continue                  # failed point → NaN slot
             doc = str(self.dir / doc_name(i))
             try:
-                out, blob = post.post_out(self._env, doc, name, entry,
-                                          row["job_id"])
-                archive.inject_post(doc, name, blob)
-                outs[i] = out
+                ds, blob = analysis.exec_recipe(self._env, doc, name, entry,
+                                                row["job_id"])
+                archive.inject_analysis(doc, name, blob)
+                outs[i] = ds.fields
             except Exception as e:        # noqa: BLE001 — this point fails, others run on
-                row.setdefault("post_errors", {})[name] = \
+                row.setdefault("analysis_errors", {})[name] = \
                     f"{type(e).__name__}: {e}"
                 failed = True
         if not outs:
             raise RuntimeError(
-                f"post_analyze {name!r} produced no output — no "
+                f"analysis {name!r} produced no output — no "
                 f"successful point to run against")
         if failed:                        # re-run failures update the account
             write_index(self.dir, self.index)
@@ -313,22 +308,16 @@ class WorkerSweep(Sweep):
         return {key: self._lift(key, outs) for key in keys}
 
     def _lift(self, key, outs) -> np.ndarray:
-        """Axis-lift one output key across the successful points."""
+        """Axis-lift one output field across the successful points."""
         vals = {i: out[key] for i, out in outs.items() if key in out}
         sample = next(iter(vals.values()))
-        if isinstance(sample, str):
-            arr = np.empty(self.grid, dtype=object)
-            arr[:] = None
-            for i, v in vals.items():
-                arr[self._pos(i)] = v
-            return arr
         if isinstance(sample, np.ndarray):
             for i, v in vals.items():     # shapes must agree — refuse to guess
                 if np.shape(v) != np.shape(sample):
                     raise RuntimeError(
-                        f"post output {key!r} shape {np.shape(v)} at point "
-                        f"{i} differs from {np.shape(sample)} — outputs "
-                        f"must agree across points")
+                        f"analysis output {key!r} shape {np.shape(v)} at "
+                        f"point {i} differs from {np.shape(sample)} — "
+                        f"outputs must agree across points")
             dtype = np.result_type(*(v.dtype for v in vals.values()))
             if len(vals) < self.n_points and not (
                     np.issubdtype(dtype, np.floating)

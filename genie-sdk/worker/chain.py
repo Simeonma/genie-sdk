@@ -42,12 +42,12 @@ _POLL_S = 1.0
 _FORMAT = 3
 
 # The five terminal lines (the single copy; the fifth is emitted only when
-# post fails, zero lines on success)
+# the analysis tail fails, zero lines on success)
 ROW_SUBMIT_ONE = "submitted job {id}"
 ROW_DONE = "done job {id}: result saved"
 ROW_FAILED = "failed job {id}: {detail}"
 ROW_CANCELED = "canceled job {id}"
-ROW_POST_FAILED = "post failed {name} job {id}: {detail}"
+ROW_ANALYSIS_FAILED = "analysis failed {name} job {id}: {detail}"
 
 
 def _normalize(model, cfg_or_cfgs):
@@ -123,13 +123,13 @@ def stage(env, model, ids, *, doc=None, cfg=None) -> str:
     if cfg is None:
         cfg = model.to_document()
     allocator = model.last_id if doc is None else 0
-    recipes = env.post_recipes if doc is None else None
+    recipes = env.analysis if doc is None else None
     sweeps = env.sweeps if doc is None else None
     structures = getattr(env, "structures", None) if doc is None else None
     archive.save(doc if doc is not None else env.doc_path,
                  simconfig=cfg,
                  state=state_for(cfg, allocator, ids),
-                 post_recipes=recipes, sweeps=sweeps,
+                 analysis=recipes, sweeps=sweeps,
                  structures=structures)
     return cfg
 

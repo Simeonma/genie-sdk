@@ -48,7 +48,7 @@ _POLL_S = 0.1
 _TIMEOUT_S = 600.0
 
 #: Ring ``out`` kinds that are GUI projections, not terminal text.
-_STRUCTURED = frozenset({"progress", "meta", "series", "plot"})
+_STRUCTURED = frozenset({"progress"})
 
 #: Tail cap: an agent needs the end of the output, not the whole scrollback.
 _TAIL_LINES = 400

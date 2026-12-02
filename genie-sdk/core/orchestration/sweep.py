@@ -72,7 +72,7 @@ def write_index(dir, index: dict) -> None:
 class Sweep:
     """Read face over one sweep directory. Built by the worker driver
     (``f.run_param_sweep`` returns a subclass that also carries
-    ``run_post_analyze``); this pure base exists so the cube semantics
+    ``run_analysis``); this pure base exists so the cube semantics
     are testable with fabricated point documents — no subprocess needed.
     ``jobs`` = ``{i: row}``; a row = an index line (``i / job_id / doc /
     state / ok / error? / cfg``)."""

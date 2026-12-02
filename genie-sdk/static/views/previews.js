@@ -52,6 +52,9 @@ export const ICON_SRC = {
   "file_save_as": "/static/assets/icons/file_save_as.png",
   "file_workspace": "/static/assets/icons/file_workspace.png",
   "play": "/static/assets/icons/play.png",
+  /* 结果态按钮（2026-12-03）：从结果视图回到设置 = 朝左实心三角。
+   * 与 play 是同一枚零件的镜像，成对使用。 */
+  "switch_back": "/static/assets/icons/switch_back.png",
   "build": "/static/assets/icons/build.png",
   "edit_mode": "/static/assets/icons/edit_mode.png",
   "mesh": "/static/assets/icons/mesh.png",

@@ -28,23 +28,20 @@ import h5py
 import numpy as np
 
 from .. import archive
+from .dataset import (ANALYSIS_DOMAIN, H5_FORMAT_PREFIX, Dataset, _DataBase,
+                      dataset_h5_bytes, make_dataset, to_dataset)
 
 __all__ = ["H5_FORMAT_PREFIX", "SimData", "TimeResult", "FreqResult",
-           "IndexResult", "ModeResult", "ModeExpansionResult",
+           "IndexResult", "ModeResult", "ModeExpansionResult", "Dataset",
+           "make_dataset", "dataset_h5_bytes", "to_dataset", "read_dataset",
            "ensure_supported_format", "read_monitor", "read_modes",
            "read_expansion", "modes_manifest", "open_result", "open_member"]
-
-#: Result-file format contract prefix (the kernel driver writes root attrs ``format`` =
-#: ``"genie-results-h5/<minor>"``). SDK read-verb entry points validate the prefix — a
-#: format-family upgrade is reported loudly instead of silently misreading an old layout;
-#: missing attrs are rejected the same way (real artifacts always carry them).
-H5_FORMAT_PREFIX = "genie-results-h5/"
 
 #: Positional axis dataset names (these keys are axes; field keys are never read as axes).
 _AXES = ("x", "y", "z")
 
 #: Domain letter → word (for error wording; parsing keys keep the kernel's f/t/i).
-_DOMAIN_WORDS = {"t": "time", "f": "freq", "i": "index"}
+_DOMAIN_WORDS = {"t": "time", "f": "freq", "i": "index", "a": "analysis"}
 
 
 def _decode_str(v) -> str:
@@ -117,37 +114,6 @@ def _n_positions(fields: dict) -> int:
 
 
 # ── the three Result classes (return shapes of f.get_*; pure data containers, zero computation)────────────────
-
-class _DataBase:
-    """Common read-only shell: ``.fields`` + convenience surface (keys/dict/[])."""
-
-    fields: dict[str, np.ndarray]
-    name: str
-    shape: str
-
-    def comps(self) -> list[str]:
-        return list(self.fields)
-
-    def keys(self) -> list[str]:
-        return self.comps()
-
-    def dict(self) -> dict[str, np.ndarray]:
-        return dict(self.fields)
-
-    def __contains__(self, key: str) -> bool:
-        return key in self.fields
-
-    def __getitem__(self, key: str) -> np.ndarray:
-        """``r['Ey']`` ≡ ``r.fields['Ey']``."""
-        return self.fields[key]
-
-    def __repr__(self) -> str:
-        inner = ", ".join(
-            f"{k}: {v.shape}" + (" complex" if np.iscomplexobj(v) else "")
-            for k, v in self.fields.items())
-        return (f"<{type(self).__name__} {self.name!r} "
-                f"{self.shape}: {inner or '(empty)'}>")
-
 
 class TimeResult(_DataBase):
     """Time-domain monitor result (SI): ``.time`` in seconds; ``.fields``
@@ -431,6 +397,56 @@ def read_monitor(h5, domain: str, name: str | None = None):
                           coords=comp_axes, units=units, **nominal)
     return IndexResult(name, fields, shape_hint=hint,
                        dims=dims_map, units=units, **shared)
+
+
+def read_dataset(h5, name: str | None = None) -> Dataset:
+    """analysis 输出件 → ``Dataset``（**同一份 /3 布局**，组 domain = ``a``）。
+
+    唯一组 = 该 recipe 的输出组；字段的 ``dims`` 住根 manifest（缺 = 旧件 /
+    异族，明报）；坐标逐字段住 ``axes/<字段>/<轴>``；单位住组 attrs。
+    """
+    ensure_supported_format(h5)
+    groups = [k for k in h5.keys() if isinstance(h5[k], h5py.Group)]
+    if name is not None and name in groups:
+        groups = [name]
+    if len(groups) != 1:
+        raise RuntimeError(
+            f"analysis result must carry exactly one output group, found "
+            f"{len(groups)} ({', '.join(groups) or 'none'})")
+    group = groups[0]
+    man = monitors_manifest(h5).get(group, {})
+    if "dims" not in man:
+        raise RuntimeError(
+            f"analysis output {group!r} carries no dims — old or foreign "
+            f"file; re-run the recipe to regenerate it in "
+            f"genie-results-h5/3")
+    grp = h5[group]
+    fields: dict = {}
+    for key in grp.keys():
+        obj = grp[key]
+        if isinstance(obj, h5py.Group):          # axes/<field>/… handled below
+            continue
+        fields[key] = np.asarray(obj[()])
+    dims_map = {k: list(v) for k, v in (man.get("dims") or {}).items()}
+    comp_axes: dict = {}
+    axes_grp = grp.get("axes")
+    if isinstance(axes_grp, h5py.Group):
+        for comp in axes_grp.keys():
+            g = axes_grp[comp]
+            comp_axes[str(comp)] = {ax: np.asarray(g[ax][()])
+                                    for ax in g.keys()}
+    units: dict = {}
+    raw_units = grp.attrs.get("units")
+    if raw_units is not None:
+        raw_units = (_decode_str(raw_units)
+                     if isinstance(raw_units, (bytes, np.bytes_))
+                     else raw_units)
+        try:
+            parsed = json.loads(raw_units)
+            units = parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            units = {}
+    return Dataset(fields, dims_map, comp_axes, units, name=str(group))
 
 
 def _read_plane_group(g) -> "ModePlane":
@@ -757,8 +773,8 @@ def open_result(path, *, job_id: str = "", scratch=None) -> SimData:
 
 def open_member(doc_path, job_id, scratch=None) -> SimData:
     """``.gensim`` result member → SimData — **the single member-opening
-    machine** (Q54 收口：api.get 的结果成员 / GUI 桥 `_results` / post 配方
-    执行 / sweep cube 全部委托此处，各自不再手写 extract→open→close 舞步)。
+    machine** (Q54 收口：api.get 的结果成员 / post 配方执行 / sweep cube
+    全部委托此处，各自不再手写 extract→open→close 舞步)。
 
     ``scratch=None`` = 开一个私有读缓存目录，**所有权归返回对象**（close
     即清）；调用方传入目录 = 共享缓存（sweep 批量逐点同目录），close 不清、

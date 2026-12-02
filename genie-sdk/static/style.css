@@ -1658,13 +1658,28 @@ body.auth-locked #v2-conn { background: transparent; }
  * Run 实际一直吃 .run-btn 基类的 39px，把组名顶出基线——规格落到真容器。 */
 #tb-fdtd-run-btns .run-btn,
 #tb-mode-run-btns .run-btn {
-  height: 34px; min-width: 0; padding: 0 12px; gap: 5px;
+  height: 34px; min-width: 0; padding: 0 8px; gap: 6px;
   font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.3px;
+  /* 2026-12-03 站长拍：不要实心蓝底——Run 和旁边 Build 一样是裸按钮，
+   * 蓝色只留给图标素材本身。 */
+  background: none; color: var(--text-secondary);
+  border: 1px solid transparent; border-radius: var(--radius-sm);
 }
+#tb-fdtd-run-btns .run-btn:hover,
+#tb-mode-run-btns .run-btn:hover { background: var(--bg-hover); }
+#tb-fdtd-run-btns .run-btn:active,
+#tb-mode-run-btns .run-btn:active { background: var(--bg-active); }
 #tb-fdtd-run-btns .run-btn .pv-img,
-#tb-mode-run-btns .run-btn .pv-img { width: 18px; height: 18px; }
-/* 结果态 = Switch to setting（无「运行」语义）：藏 play 图标，只留文案 */
-body.result-mode #submit .pv-img { display: none; }
+#tb-mode-run-btns .run-btn .pv-img { width: var(--icon-tb); height: var(--icon-tb); }
+/* Run 钮的图标 = 白线稿三角（2026-12-03 站长实机：play.png 蓝色渲染件在
+ * 实心蓝底上糊成一块蓝影）；svg 吃 currentColor（.run-btn 白字）。
+ * 主行动钮用实心三角（描边 1.2px 在蓝底上太细，实心读作播放键）。 */
+#tb-fdtd-run-btns .run-btn svg,
+#tb-mode-run-btns .run-btn svg { width: 20px; height: 20px; flex: none; }
+#tb-fdtd-run-btns .run-btn svg path,
+#tb-mode-run-btns .run-btn svg path { fill: currentColor; }
+/* 结果态 = Switch to setting（无「运行」语义）：2026-12-03 起不再藏图标，
+ * 改成换素材（play ▶▶ ⇄ switch_back ◀），见 toolbar.js 的 runBtnRefresh()。 */
 @keyframes spin { to { transform: rotate(360deg); } }
 #obj-tree { flex: 1; overflow-y: auto; padding: 6px 0 10px; }   /* 通栏：色带顶到面板边界 */
 .tree-item.active {

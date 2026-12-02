@@ -57,8 +57,10 @@ export function renderTree() {
    * Models。组行无图标、只折叠；组内第一层才是旧顶级（键沿用，开合态不丢）。═ */
   folder("Models", "models", 0);
   if (open("models")) {
-    /* Parameters = 叶子：参数页在检查器，树里没有子项（无下拉按钮）。 */
-    leaf("params", null, "Parameters", 1, null, "params");
+    /* Parameters = 叶子：参数页在检查器，树里没有子项（无下拉按钮）。
+     * 2026-12-03：图标换 Study 族素材（key "parameters"——旧 "params"
+     * 只会命中内联 SVG 线稿，站长实机指出）。 */
+    leaf("params", null, "Parameters", 1, null, "parameters");
     const matSp = folder(TREE_META.materials[1], "setup", 1, "materials");
     matSp.hasKids = ((cfg && cfg.materials) || []).length > 0;
     if (open("setup")) {
@@ -173,7 +175,9 @@ export function renderTree() {
     swSp.hasKids = swNames.length > 0;
     if (open("sweeps")) {
       swNames.forEach((nm, i) => {
-        const sp = leaf("sweep", i, nm, 2);
+        /* pv "sweep"：Study 族素材（缺省会走 treePreviewKey 的几何回退
+         * → box，站长实机指出）。 */
+        const sp = leaf("sweep", i, nm, 2, "sweep");
         sp.addr = "sweep." + nm;
       });
     }

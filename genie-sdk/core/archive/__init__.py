@@ -26,21 +26,25 @@ import zipfile
 from pathlib import Path
 from typing import Iterable
 
-__all__ = ["STATE_KEYS", "Writer", "save", "inject_result", "read_config",
+__all__ = ["STATE_KEYS", "LegacyDocumentError", "Writer", "save",
+           "inject_result", "read_config",
            "read_state", "result_jobs", "extract_result", "read_recipes",
-           "write_recipes", "read_sweeps", "write_sweeps", "inject_post",
-           "remove_post", "post_names", "read_post",
+           "write_recipes", "read_sweeps", "write_sweeps", "inject_analysis",
+           "remove_analysis", "analysis_names", "read_analysis",
            "read_structures", "write_structures"]
 
 _CONFIG_MEMBER = "simconfig.json"
 _STATE_MEMBER = "state.json"
 _RESULT_PREFIX = "results/"
 _RESULT_SUFFIX = ".h5"
-#: Post members (the document is the authoritative copy): the recipe
-#: member at the document root ``post_analyze.json`` (named entries
-#: ``{name: {code, script}}``) plus ``post/<name>.npz`` output members
-#: (the name is the key — one output member per name).
-_RECIPE_MEMBER = "post_analyze.json"
+#: Analysis members (the document is the authoritative copy): the recipe
+#: member at the document root ``analysis.json`` (named entries
+#: ``{name: {code, script}}``) plus ``analysis/<name>.h5`` output members
+#: (the name is the key — one output member per name; Q67: the old
+#: ``post_analyze.json`` / ``post/<name>.npz`` family is retired).
+_RECIPE_MEMBER = "analysis.json"
+#: The retired member names — read loudly, never migrated (Q67 断代).
+_LEGACY_RECIPE_MEMBER = "post_analyze.json"
 #: Named sweep definitions (Q10): ``sweeps.json`` at the document root —
 #: ``{name: {parameters, mode, n_gpu, on_failure}}``; the authoritative
 #: copy lives in the main document (never sent over the wire).
@@ -50,8 +54,11 @@ _SWEEPS_MEMBER = "sweeps.json"
 #: the main document (products are ordinary model components, carried by
 #: simconfig; never sent over the wire).
 _STRUCTURES_MEMBER = "structures.json"
-_POST_PREFIX = "post/"
-_POST_SUFFIX = ".npz"
+_ANALYSIS_PREFIX = "analysis/"
+_ANALYSIS_SUFFIX = ".h5"
+#: The retired output member family (loud one-liner on read, no migration).
+_LEGACY_ANALYSIS_PREFIX = "post/"
+_LEGACY_ANALYSIS_SUFFIX = ".npz"
 _COPY_CHUNK = 1 << 20                      # streaming copy chunk size (used when carrying over result members)
 
 #: state.json key set: format = format version (key absent = v1 legacy
@@ -61,6 +68,12 @@ _COPY_CHUNK = 1 << 20                      # streaming copy chunk size (used whe
 #: a successful terminal state, kept on failure / cancel). The job binding
 #: does not go in here — the results/ member's entry name is the binding.
 STATE_KEYS = ("format", "allocator", "digest", "inflight")
+
+
+class LegacyDocumentError(RuntimeError):
+    """A document (or one member of it) predates a format 断代 — stated
+    loudly instead of silently treated as absent (Q67: the retired
+    post_analyze.json / post/<name>.npz family)."""
 
 
 def _check_state(state: dict) -> dict:
@@ -144,7 +157,7 @@ class Writer:
                           compress_type=zipfile.ZIP_DEFLATED)
 
     def write_recipes(self, recipes: dict) -> None:
-        """``post_analyze.json`` (small member at the document root,
+        """``analysis.json`` (small member at the document root,
         DEFLATED) — the named recipe set ``{name: {code, script}}``;
         content is opaque; written only when there is >= 1 entry (empty =
         the member is not written = clear semantics)."""
@@ -183,12 +196,12 @@ class Writer:
         self._result_names.add(name)
 
     def carry_result(self, source) -> None:
-        """Carry over **all** result members + `post/*.npz` output members
-        from an existing `.gensim` (regular save: the model changed, the
-        results did not — the current batch is carried over; post outputs
-        are carried over the same way as results). No matching members in
-        the source = a silent no-op. Copied as a stream, no whole-payload
-        buffering."""
+        """Carry over **all** result members + `analysis/*.h5` output
+        members from an existing `.gensim` (regular save: the model
+        changed, the results did not — the current batch is carried over;
+        analysis outputs are carried over the same way as results). No
+        matching members in the source = a silent no-op. Copied as a
+        stream, no whole-payload buffering."""
         src = Path(source)
         if not src.exists():
             return
@@ -196,9 +209,9 @@ class Writer:
             for name in z.namelist():
                 is_result = (name.startswith(_RESULT_PREFIX)
                              and name.endswith(_RESULT_SUFFIX))
-                is_post = (name.startswith(_POST_PREFIX)
-                           and name.endswith(_POST_SUFFIX))
-                if not (is_result or is_post):
+                is_analysis = (name.startswith(_ANALYSIS_PREFIX)
+                               and name.endswith(_ANALYSIS_SUFFIX))
+                if not (is_result or is_analysis):
                     continue
                 self._claim_result(name)
                 with z.open(name) as r, self._zf.open(name, "w") as w:
@@ -211,18 +224,18 @@ class Writer:
 
 
 def save(path, *, simconfig: dict, state: dict,
-         carry_result_from=None, result=None, post_recipes=None,
+         carry_result_from=None, result=None, analysis=None,
          sweeps=None, structures=None) -> None:
     """One-step save (a composition shell over Writer; staging = this
     function called without result arguments). ``result =
     (job_id, chunks)`` writes a new result (streamed);
-    ``carry_result_from = path`` carries over old results (post outputs
-    included); ``post_recipes = {name: {code, script}}`` writes the recipe
-    member (None / empty = not written = clear semantics; the current
-    in-memory value is passed in by the caller); ``sweeps = {name: def}``
-    writes the sweep-definitions member the same way; ``structures =
-    {name: {script, inputs}}`` writes the structure-definitions member
-    (Q12) the same way; result and carry are
+    ``carry_result_from = path`` carries over old results (analysis
+    outputs included); ``analysis = {name: {code, script}}`` writes the
+    recipe member (None / empty = not written = clear semantics; the
+    current in-memory value is passed in by the caller); ``sweeps =
+    {name: def}`` writes the sweep-definitions member the same way;
+    ``structures = {name: {script, inputs}}`` writes the
+    structure-definitions member (Q12) the same way; result and carry are
     mutually exclusive (a usage-shape rule, not a member cap — multiple
     members are achieved through repeated ``stream_result`` /
     ``inject_result`` calls on Writer)."""
@@ -233,8 +246,8 @@ def save(path, *, simconfig: dict, state: dict,
     with Writer(path) as w:
         w.write_config(simconfig)
         w.write_state(state)
-        if post_recipes:
-            w.write_recipes(post_recipes)
+        if analysis:
+            w.write_recipes(analysis)
         if sweeps:
             w.write_sweeps(sweeps)
         if structures:
@@ -274,10 +287,20 @@ def result_jobs(path) -> "list[str]":
 
 
 def read_recipes(path) -> dict:
-    """``post_analyze.json`` → ``{name: {code, script}}``; member absent
-    → ``{}`` (content is opaque, restoration belongs to worker)."""
+    """``analysis.json`` → ``{name: {code, script}}``; member absent
+    → ``{}`` (content is opaque, restoration belongs to worker). A document
+    still carrying the retired ``post_analyze.json`` member is stated
+    loudly (Q67 断代: recipes are not migrated — their code is still in
+    the file, re-import it and save)."""
     with zipfile.ZipFile(path) as z:
-        if _RECIPE_MEMBER not in z.namelist():
+        names = z.namelist()
+        if _RECIPE_MEMBER not in names:
+            if _LEGACY_RECIPE_MEMBER in names:
+                raise LegacyDocumentError(
+                    f"document carries the retired "
+                    f"{_LEGACY_RECIPE_MEMBER} member (pre-Q67) — analysis "
+                    f"recipes are not migrated; their code is still in the "
+                    f"file (unzip it), re-import it and save")
             return {}
         return json.loads(z.read(_RECIPE_MEMBER).decode("utf-8"))
 
@@ -301,27 +324,36 @@ def read_structures(path) -> dict:
         return json.loads(z.read(_STRUCTURES_MEMBER).decode("utf-8"))
 
 
-def post_names(path) -> "list[str]":
-    """Recipe names of all post/ output members (sorted) — the name is the
-    key (the opening for the GUI to read npz directly; no read verb in
-    v1)."""
+def analysis_names(path) -> "list[str]":
+    """Recipe names of all ``analysis/`` output members (sorted) — the name
+    is the key (one output member per name)."""
     with zipfile.ZipFile(path) as z:
         names = [n for n in z.namelist()
-                 if n.startswith(_POST_PREFIX) and n.endswith(_POST_SUFFIX)]
-    return sorted(n[len(_POST_PREFIX):-len(_POST_SUFFIX)] for n in names)
+                 if n.startswith(_ANALYSIS_PREFIX)
+                 and n.endswith(_ANALYSIS_SUFFIX)]
+    return sorted(n[len(_ANALYSIS_PREFIX):-len(_ANALYSIS_SUFFIX)]
+                  for n in names)
 
 
-def read_post(path, name: str) -> bytes:
-    """``post/<name>.npz`` member → its raw bytes (the ``get`` read path
+def read_analysis(path, name: str) -> bytes:
+    """``analysis/<name>.h5`` member → its raw bytes (the ``get`` read path
     for an analysis object's output; member absent → ValueError with the
-    existing names)."""
+    existing names; the retired npz family → a loud 断代 line)."""
     with zipfile.ZipFile(path) as z:
-        member = _POST_PREFIX + name + _POST_SUFFIX
-        if member not in z.namelist():
-            existing = ", ".join(post_names(path)) or "none"
+        names = z.namelist()
+        member = _ANALYSIS_PREFIX + name + _ANALYSIS_SUFFIX
+        if member not in names:
+            legacy = _LEGACY_ANALYSIS_PREFIX + name + _LEGACY_ANALYSIS_SUFFIX
+            if legacy in names:
+                raise LegacyDocumentError(
+                    f"analysis output {name!r} is the retired "
+                    f"{legacy} member (pre-Q67) — old npz outputs are not "
+                    f"back-read by design; re-run the recipe to regenerate "
+                    f"it in {_ANALYSIS_PREFIX}<name>.h5")
+            existing = ", ".join(analysis_names(path)) or "none"
             raise ValueError(
-                f"no post output named {name!r} in this .gensim (existing: "
-                f"{existing})")
+                f"no analysis output named {name!r} in this .gensim "
+                f"(existing: {existing})")
         return z.read(member)
 
 
@@ -395,15 +427,15 @@ def inject_result(path, job_id: str, chunks: Iterable[bytes],
         raise
 
 
-def inject_post(path, name: str, data: bytes) -> None:
-    """Inject / replace one ``post/<name>.npz`` member in an existing
+def inject_analysis(path, name: str, data: bytes) -> None:
+    """Inject / replace one ``analysis/<name>.h5`` member in an existing
     `.gensim` — a single atomic step (temp + rename; state untouched,
     simconfig and existing members carried over unchanged;
     **same-name replacement** = re-run semantics). Mid-way failure = the
-    original document is byte-for-byte intact, temp cleaned up. npz is
-    already compressed content → STORED."""
+    original document is byte-for-byte intact, temp cleaned up. h5 member
+    bytes are opaque here → STORED (same discipline as result members)."""
     path = Path(path)
-    member = _POST_PREFIX + name + _POST_SUFFIX
+    member = _ANALYSIS_PREFIX + name + _ANALYSIS_SUFFIX
     fd, tmp = tempfile.mkstemp(dir=str(path.parent),
                                prefix=path.name + ".", suffix=".tmp")
     os.close(fd)
@@ -414,7 +446,7 @@ def inject_post(path, name: str, data: bytes) -> None:
                 if info.filename == member:
                     continue                 # same-name replacement (re-run)
                 if info.filename.startswith(_RESULT_PREFIX) \
-                        or info.filename.startswith(_POST_PREFIX):
+                        or info.filename.startswith(_ANALYSIS_PREFIX):
                     with src.open(info) as r, dst.open(info.filename, "w") as w:
                         while True:          # large member: streamed carry-over (STORED)
                             buf = r.read(_COPY_CHUNK)
@@ -435,8 +467,9 @@ def inject_post(path, name: str, data: bytes) -> None:
 def _rewrite_small(path, member: str, obj) -> None:
     """Atomically replace one small JSON member in an existing `.gensim`
     (**replaces only** that member; an empty / falsy ``obj`` removes it).
-    All other members (model / state / results / post outputs) are carried
-    over unchanged. Shared by the recipe set and the sweep definitions."""
+    All other members (model / state / results / analysis outputs) are
+    carried over unchanged. Shared by the recipe set and the sweep
+    definitions."""
     path = Path(path)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent),
                                prefix=path.name + ".", suffix=".tmp")
@@ -448,7 +481,7 @@ def _rewrite_small(path, member: str, obj) -> None:
                 if info.filename == member:
                     continue                 # target member replaced
                 if info.filename.startswith(_RESULT_PREFIX) \
-                        or info.filename.startswith(_POST_PREFIX):
+                        or info.filename.startswith(_ANALYSIS_PREFIX):
                     with src.open(info) as r, dst.open(info.filename, "w") as w:
                         while True:          # large member: streamed carry-over (STORED)
                             buf = r.read(_COPY_CHUNK)
@@ -471,9 +504,9 @@ def _rewrite_small(path, member: str, obj) -> None:
 
 def write_recipes(path, recipes: dict) -> None:
     """Atomically write the recipe set into an existing `.gensim`
-    (**replaces only** the ``post_analyze.json`` member;
-    ``f.update_post_analyze`` writes into the document immediately).
-    An empty dict removes the member."""
+    (**replaces only** the ``analysis.json`` member; the analysis verbs
+    write into the document immediately). An empty dict removes the
+    member."""
     _rewrite_small(path, _RECIPE_MEMBER, recipes)
 
 
@@ -493,12 +526,12 @@ def write_structures(path, structures: dict) -> None:
     _rewrite_small(path, _STRUCTURES_MEMBER, structures)
 
 
-def remove_post(path, name: str) -> None:
-    """Remove a ``post/<name>.npz`` member from an existing `.gensim` — a
-    single atomic step (member absent = no-op). All other members are
+def remove_analysis(path, name: str) -> None:
+    """Remove one ``analysis/<name>.h5`` member from an existing `.gensim`
+    — a single atomic step (member absent = no-op). All other members are
     carried over unchanged."""
     path = Path(path)
-    member = _POST_PREFIX + name + _POST_SUFFIX
+    member = _ANALYSIS_PREFIX + name + _ANALYSIS_SUFFIX
     with zipfile.ZipFile(path) as z:
         if member not in z.namelist():
             return
@@ -512,7 +545,7 @@ def remove_post(path, name: str) -> None:
                 if info.filename == member:
                     continue                 # removal target
                 if info.filename.startswith(_RESULT_PREFIX) \
-                        or info.filename.startswith(_POST_PREFIX):
+                        or info.filename.startswith(_ANALYSIS_PREFIX):
                     with src.open(info) as r, dst.open(info.filename, "w") as w:
                         while True:          # large member: streamed carry-over (STORED)
                             buf = r.read(_COPY_CHUNK)

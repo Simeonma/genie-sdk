@@ -72,7 +72,7 @@ def main(read_lines=None, emit=None, env=None) -> None:
     )
     # 配方 / 扫参 / 结构组只在 open 时随档恢复；启动不读文件（同一理由：
     # 默认不载入）
-    ctx.post_recipes = {}
+    ctx.analysis = {}
     ctx.sweeps = {}
     ctx.structures = {}
 

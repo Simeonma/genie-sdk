@@ -59,7 +59,7 @@ class ExecContext:
         self.worker_token = worker_token
         self.doc_path = doc_path
         self.inflight: set = set()          # in-flight jobs of this genie (used by _cancel(None))
-        self.post_recipes: dict = {}        # named recipes {name: {code, script}}
+        self.analysis: dict = {}            # named recipes {name: {code, script}}
         self.sweeps: dict = {}              # named sweep definitions {name: {parameters, mode, n_gpu, on_failure}}
         self.structures: dict = {}          # Q12 named structures {name: {script, inputs}}
         self.structure_status: dict = {}    # Q12 last build outcome {name: {ok, error, products}}
@@ -101,7 +101,7 @@ class ExecContext:
             {"name": n,
              "script": (rec or {}).get("code") or "",
              "call": (rec or {}).get("script") or None}
-            for n, rec in getattr(self, "post_recipes", {}).items()]
+            for n, rec in getattr(self, "analysis", {}).items()]
         snap["structures"] = [
             {"name": n, "script": (rec or {}).get("script") or "",
              "body": self._structure_body(n, rec),
@@ -193,9 +193,9 @@ class ExecContext:
         # 原子的（2026-12-01，bench7 重跑实测）。
         stash = None
         if fresh:
-            stash = (self.post_recipes, self.sweeps, self.structures,
+            stash = (self.analysis, self.sweeps, self.structures,
                      self.structure_status, self.structure_log)
-            self.post_recipes, self.sweeps, self.structures = {}, {}, {}
+            self.analysis, self.sweeps, self.structures = {}, {}, {}
             self.structure_status, self.structure_log = {}, {}
 
         saved_out, saved_err = sys.stdout, sys.stderr
@@ -207,7 +207,7 @@ class ExecContext:
         except Exception as e:               # noqa: BLE001 — a user-code failure goes back as done
             # failure: neither namespace nor model moves (the fresh copy is simply discarded)
             if stash is not None:
-                (self.post_recipes, self.sweeps, self.structures,
+                (self.analysis, self.sweeps, self.structures,
                  self.structure_status, self.structure_log) = stash
             return False, f"{type(e).__name__}: {e}"
         finally:

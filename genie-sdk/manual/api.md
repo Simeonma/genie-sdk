@@ -282,18 +282,34 @@ genie.add_analysis(name="Q")
 genie.set("analysis.Q", script="recipes/Q.py")      # a .py path (read
                                                     # wholesale) or text
 genie.set("analysis.Q", call="calc_q(L=2e-6)")      # the call line
-out = genie.run_analysis("Q")     # runs it; stores post/Q.npz
+out = genie.run_analysis("Q")     # runs it; stores analysis/Q.h5
 out = genie.run_analysis()        # every complete recipe → {name: out}
-genie.get("analysis.Q", "output") # read the stored output back
+genie.get("analysis.Q", "output") # read the stored output back (Dataset)
 ```
 
 Inside recipe code, `d` is the current results (`d.tr.Ex`,
-`d.get_freq("tr")`), and `genie.get` is the only genie call allowed —
-the gate refuses anything else at import time. The call must return a
-dict of scalars / arrays / strings. The call line is recorded before
-running (kept even on failure). After a successful `run_fdtd` every
-complete recipe runs automatically — one failing recipe prints one
-`post failed …` line and never blocks the run.
+`d.get_freq("tr")`); two genie calls are allowed — `genie.get` (the one
+read verb) and `genie.dataset` (the output constructor); the gate
+refuses anything else at import time. **The call must return a
+`genie.dataset(...)` or a monitor result** (`return d.get_freq("tr")`
+passes it through unchanged); a bare dict is refused — the output is the
+same `/3` container monitor results use, so reading and plotting have
+exactly one shape:
+
+```python
+def spec():
+    r = d.get_freq("tr").fields["Ex"]          # true dims: (n_freq, …)
+    return genie.dataset({"R": abs(r) ** 2, "Q": 1234.5},
+                         axes={"freq": d.get_freq("tr").freqs},
+                         units={"freq": "Hz"})  # axes order = array order
+```
+
+`Dataset` exposes `.fields`, `.dims` (per-field ordered axis names),
+`.coords(field)` and `.units` — the same surface as a monitor result.
+The call line is recorded before running (kept even on failure). After a
+successful `run_fdtd` every complete recipe runs automatically — one
+failing recipe prints one `analysis failed …` line and never blocks the
+run.
 
 ### 4.4 Structures: parameterized geometry groups
 
@@ -488,7 +504,7 @@ global_source / global_monitor    document-level singletons
 |---|---|
 | monitor | `result` (whole object); `expansion` (if mode expansion was set); field components (`Ex`…`Hz`, `eps`, `mu`); axes (`freqs`, `time`, `x`, `y`, `z`); scalar facts (`n_freqs`, `n_samples`, `shape`) |
 | mode solver | `modes` → the ModeSweepResult container |
-| analysis | `output` → the dict stored in `post/<name>.npz` |
+| analysis | `output` → the Dataset stored in `analysis/<name>.h5` (the same `/3` container as monitor results) |
 
 Config fields answer first; a miss on both tables lists both menus.
 
@@ -496,13 +512,13 @@ Config fields answer first; a miss on both tables lists both menus.
 
 | object (returned by) | fields |
 |---|---|
-| freq result (`get(mon, "result")`) | `.freqs`, `.fields {component: complex array}`, `.x/.y/.z`, `.shape` ("point"/"line"/"surface"/"volume"), `.n_freqs`, `.n_positions` |
-| time result | `.time` (s), `.fields`, `.n_samples`, `.x/.y/.z`, `.shape` |
+| freq result (`get(mon, "result")`) | `.freqs`, `.fields {component: **true dims** `(n_f, *spatial)`}`, `.dims {component: [axis, ...]}`, `.coords(comp) {axis: exact Yee values}`, `.units`, `.x/.y/.z` (nominal, first component), `.shape` ("point"/"line"/"surface"/"volume"), `.n_freqs`, `.n_positions` |
+| time result | `.time` (s), `.fields` (true dims `(n_t, *spatial)`), `.dims`, `.coords(comp)`, `.units`, `.n_samples`, `.x/.y/.z`, `.shape` |
 | index result | `.eps`, `.mu` (per-cell), `.x/.y/.z` per-cell coordinates, `.comps()` |
 | `ModeSweepResult` (`get(mode, "modes")`) | `.wavelengths`, `.n_lambdas`, `.sorted_by`, `len`/`[i]`/iterate → per-λ entries |
 | per-λ mode entry | `.neff (n,)`, `.fields {component: (n, N1, N2)}` (delivery frame, unit-power), `.coords`, `.wavelength`, `.modes[i]` (one mode: `.neff` scalar, `.fields`), `.delivery` / `.cross_section` (frames with edges + transform) |
 | `ModeExpansionResult` (`get(mon, "expansion")`) | `.freqs`, `.wavelengths`, `.neff`, `.amplitudes`, `.powers`, `.fractions`, `.residual`, `.flux`, `.source_norm`, `.attrs` |
-| analysis output (`get(analysis, "output")`) | your stored dict, arrays / scalars / strings |
+| analysis output (`get(analysis, "output")`) | the `Dataset`: `.fields {quantity: array}`, `.dims {quantity: [axis, ...]}`, `.coords(quantity) {axis: values}`, `.units` — the same surface as a monitor result |
 
 ### 5.5 Pole constructors
 
@@ -520,6 +536,7 @@ genie.Rational(num=(a0, a1, a2), den=(b0, b1), axis=None)   # with zeros
 | `<solver>.add_source / add_monitor / add_mesh` | create solver children |
 | `set(addr, **fields)` / `set(addr, node)` | the only write (node: materials only) |
 | `get(addr[, field])` | the only read — config fields and result members |
+| `dataset(fields, *, axes=None, dims=None, units=None)` | build an analysis output (the `/3` container); axes order = array order |
 | `remove(addr)` | delete (idempotent) |
 | `fit_material(name)` | fit a library material now (also lazy on run) |
 | `auto_grid(solver)` | one-shot spacing tables (kernel planner) |
@@ -533,7 +550,7 @@ genie.Rational(num=(a0, a1, a2), den=(b0, b1), axis=None)   # with zeros
 
 Terminal output is exactly five lines, ever: `submitted job {id}`,
 `done job {id}: result saved`, `failed job {id}: {detail}`,
-`canceled job {id}`, `post failed {name} job {id}: {detail}`. Failed or
+`canceled job {id}`, `analysis failed {name} job {id}: {detail}`. Failed or
 canceled runs raise `GenieJobError` — one English fact sentence plus
 the log tail.
 

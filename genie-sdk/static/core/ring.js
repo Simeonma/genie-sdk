@@ -28,10 +28,9 @@ export function snapshot(batch) {
     const ev = evs[i], seq = base + i;
     if (ev.ev === "out") {
       const kind = ev.kind || null;
-      /* L-35 拔线：meta/series/matfit/matlib/plot 都是已拔读桥的回程
-       * 事件——静默丢弃（重接对应模块时恢复分发）。 */
-      if (kind === "meta" || kind === "series" || kind === "matfit" ||
-          kind === "matlib" || kind === "plot") {
+      /* L-35 拔线：matfit/matlib 是已拔读桥的回程事件——静默丢弃
+       * （重接材料对话框时恢复分发）。 */
+      if (kind === "matfit" || kind === "matlib") {
         continue;
       }
       if (kind === "progress") {
@@ -40,7 +39,6 @@ export function snapshot(batch) {
                      data: lastProgress });
         continue;
       }
-      if (kind === "plot") continue;
       if (kind === "error") {
         lines.push({ seq, kind: "stderr", text: nl(ev.text) });
         continue;

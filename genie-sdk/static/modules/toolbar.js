@@ -1,6 +1,7 @@
 import { $ } from "./util.js";
 import { exec } from "../core/bus.js";
-import { previewEl } from "../views/previews.js";
+import { ICON_SRC, previewEl } from "../views/previews.js";
+import { iconEl } from "../icons.js";
 import { cfg } from "./state.js";
 import { exitResult, resultMode } from "./result.js";
 import { runBuild, runMode, runModel } from "./term.js";
@@ -272,6 +273,9 @@ export function buildToolbar() {
     const run = document.createElement("button");
     run.className = "run-btn";
     run.id = "submit";
+    /* 白线稿三角（currentColor = .run-btn 的白字色）：play.png 是白底用的
+     * 蓝色玻璃渲染件，落在实心蓝钮上糊成一块蓝影（2026-12-03 站长实机）——
+     * 主行动钮用素材（play.png 的 ▶▶ 键帽）。 */
     run.appendChild(previewEl("play"));
     const span = document.createElement("span");
     span.id = "submit-label";
@@ -344,6 +348,18 @@ export function buildToolbar() {
         { echo: true }).catch(() => {});
     });
     studyBtns.appendChild(s);
+
+    /* PSO（2026-12-03 站长拍进 Study 工具栏）：动词还没落地（L-24 挂账），
+     * 与树里 PSO 占位行同语义——渲染入口但禁用 + title 说明，落地后摘
+     * disabled 接 add_param_optimization。 */
+    const p = document.createElement("button");
+    p.type = "button";
+    p.className = "tb-btn tb-add";
+    p.disabled = true;
+    p.title = "PSO optimiser lands with L-24 (genie.add_param_optimization)";
+    p.appendChild(previewEl("pso"));
+    p.appendChild(document.createTextNode("PSO"));
+    studyBtns.appendChild(p);
   }
 
   /* VIEW 页的 3D 显示开关镜像：真身仍是 3D 浮条上的 #btn-*。 */  const viewBtns = $("tb-view-btns");
@@ -405,4 +421,11 @@ export function runBtnRefresh() {
   if (b) b.title = resultMode
     ? "返回编辑模式（不提交）——解锁表单继续调整"
     : "提交当前 fdtd 模型（genie.run_fdtd()；进度滚在终端）";
+  /* 图标随模式换（2026-12-03）：Run ▶▶ ⇄ Switch to setting ◀。
+   * 用的是同一套 3D 素材（play.png / switch_back.png），换的是 <img> 的 src。 */
+  const img = b && b.querySelector("img.pv-img");
+  const want = resultMode ? "switch_back" : "play";
+  if (img && ICON_SRC[want] && img.getAttribute("src") !== ICON_SRC[want]) {
+    img.src = ICON_SRC[want];
+  }
 }
