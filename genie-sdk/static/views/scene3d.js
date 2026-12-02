@@ -3,6 +3,31 @@ import { fdtdConfig } from "../modules/util.js";
 import { SCENE_PALETTE } from "./scene_palette.js";
 "use strict";
 
+/* ── 符号标记的屏幕夹取（Q64 ④，2026-12-02 站长拍）──
+ * 箭头 / 光晕 / 点监视器小框 / 注入面薄片厚度是"图标"，不是尺寸：世界尺寸只是
+ * 中间量，画出来多大按**屏幕像素**双向夹到 [MIN, MAX]——拉远不会小到看不见，
+ * 拉近不会大到糊住结构。真实范围（域盒 / PML 壳 / 监视面 / mesh 范围盒 / 软源
+ * 贴片）不走这里，它们画的就是尺寸。 */
+const PX_CLAMP = { MIN: 12, MAX: 48 };
+
+/* 世界单位 / 像素（屏高 h）：正交按视锥高 ÷ zoom；透视按视距 × 视场角。
+ * 平移（ViewControl._pan）与符号夹取（_pxPerWorld）共用这一个换算。 */
+function _worldPerPx(cam, dist, h) {
+  return cam.isPerspectiveCamera
+    ? (2 * dist * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2)) / h
+    : (cam.top - cam.bottom) / cam.zoom / h;
+}
+
+/* 刻度读数（Q64 ⑤ / L-88，2026-12-02 站长拍 A）：固定 µm、3 位有效数字，
+ * 不用 e 记数法。小数位 = 2 − ⌊log₁₀|µm|⌋（下限 0）→ 1.00 / 0.200 / 0.0250 /
+ * 100 / 1000；旧版固定两位小数在 < 100 nm 的域只剩 1 位有效数字。
+ * log10 里加 1e-9：半域 1 µm 算成 0.9999999999999999 时不掉到 3 位小数。 */
+function _fmtUm(um) {
+  const a = Math.abs(um);
+  if (a < 1e-9) return "0";
+  return um.toFixed(Math.max(0, 2 - Math.floor(Math.log10(a) + 1e-9)));
+}
+
 /* ══ ViewControl：自由旋转（trackball）相机控制（2026-11-30 站长拍）══════
  * 为什么不用 OrbitControls：它把球坐标的 phi 夹在 [0, π]，绕到俯/仰视就
  * 停住、再拖也不动（"转到极点就碰壁"）。这里要的是"鼠标转圈，视图跟着一
@@ -80,10 +105,7 @@ class ViewControl {
     const m = this.object.matrixWorld;
     const right = new THREE.Vector3().setFromMatrixColumn(m, 0);
     const up = new THREE.Vector3().setFromMatrixColumn(m, 1);
-    const perPx = this.object.isPerspectiveCamera
-      ? (2 * this.dist
-         * Math.tan(THREE.MathUtils.degToRad(this.object.fov) / 2)) / h
-      : (this.object.top - this.object.bottom) / this.object.zoom / h;
+    const perPx = _worldPerPx(this.object, this.dist, h);
     this.target.addScaledVector(right, -dx * perPx)
                .addScaledVector(up, dy * perPx);
   }
@@ -166,6 +188,7 @@ export class Scene3D {
     this._capPlaneGeo = null;    /* 自建的盖板平面几何（共享，重建时释放） */
     this._sel = null;            /* 当前选中 {kind, index} → 3D 高亮 */
     this._srcGroups = {}; this._monGroups = {};   /* 源/监视器的对象组（高亮用） */
+    this._pxClamped = [];       /* 已注册屏幕夹取的符号标记（Q64 ④，重建时清） */
     /* 能力表（G39）：scene.js 依此决定浮条按钮可用性，2D 降级是它的补集 */
     this.capabilities = {
       rulers: true, xray: true, projection: true,
@@ -214,8 +237,7 @@ export class Scene3D {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = null;   // 透明, CSS 渐变透出
-    this.scene.fog = new THREE.Fog(SCENE_PALETTE.BG.FOG, 1e-4, 2e-3);
+    this.scene.background = null;   // 透明, CSS 渐变透出（无雾：Q64 ②，深度感交给透视 + 灯光）
     /* 影棚环境贴图（2026-10-21）：无 envMap 的 MeshStandard/Physical 只有直射光
      * 贡献，实体读作「没上材质的灰块」。用一张 Canvas 渐变天空（上白下冷灰 +
      * 柔光斑）经 PMREM 卷积成环境贴图——零外部资源，和浅色工作台同一光位，
@@ -384,6 +406,34 @@ export class Scene3D {
 
   /* 主入口：直接吃 service 配置 JSON（{domain, mesh, geometry, source, monitor}）。
    * updateCount：重渲调用计数（UI 同步批 1——e2e 断言 3D 投影刷新的场景标志）。 */
+  /* ── 符号标记按屏幕夹取（Q64 ④）：注册 + 每帧套用 ──
+   * 注册时记下几何"按多大世界尺寸造的"（size）和当时的 scale；套用时把
+   * size 换成该对象所在深度的像素数，夹到 [PX_CLAMP.MIN, PX_CLAMP.MAX]，
+   * 再按比例改 scale（不重建几何）。axes = null 整体缩放；给了世界轴下标
+   * 就只缩那几根轴（薄片厚度：横向尺寸是真实范围，不能跟着变）。 */
+  _pxClampRegister(o, size, axes) {
+    o.userData.pxClamp = { size, axes: axes || null, base: o.scale.clone() };
+    this._pxClamped.push(o);
+    return o;
+  }
+  _pxPerWorld(o) {
+    const cam = this.camera, h = this.renderer.domElement.clientHeight || 1;
+    const p = o.getWorldPosition(new THREE.Vector3()).applyMatrix4(cam.matrixWorldInverse);
+    return 1 / _worldPerPx(cam, Math.max(-p.z, 1e-30), h);
+  }
+  _applyPxClamp() {
+    for (const o of this._pxClamped) {
+      const c = o.userData.pxClamp;
+      if (!c) continue;
+      const px = c.size * this._pxPerWorld(o);
+      if (!(px > 0)) continue;
+      const s = THREE.MathUtils.clamp(px, PX_CLAMP.MIN, PX_CLAMP.MAX) / px;
+      o.scale.copy(c.base);
+      if (c.axes) for (const a of c.axes) o.scale.setComponent(a, c.base.getComponent(a) * s);
+      else o.scale.multiplyScalar(s);
+    }
+  }
+
   /* ── 发光晕（径向渐变 sprite + 叠加混合）──
    * 2026-10-21：旧做法是套一层低透明球壳，读作"第二个灰球"而不是光。径向
    * 渐变贴图 + AdditiveBlending 在浅底上给出真正的外溢光，且不依赖后处理。 */
@@ -410,7 +460,7 @@ export class Scene3D {
       blending: THREE.AdditiveBlending,
     }));
     sp.scale.set(size, size, 1);
-    return sp;
+    return this._pxClampRegister(sp, size);   /* 光晕是图标：按屏幕夹取 */
   }
 
   /* 材料名 → 画布色：显式 color > 自动两段制（见 matAutoColor） */
@@ -427,9 +477,13 @@ export class Scene3D {
   /* ── 盒边：12 条棱一个 LineSegments（屏幕固定 1px）──
    * 2026-12-02 站长拍：边界线宽和几何边线同一条路——不随缩放变粗变细。
    * 旧版用 12 根按域尺度定粗的杆（"×0.0034 ≈ 1.2px @600px"是按首帧取景
-   * 估的，一缩放就失真），msaa 开着（renderer antialias）1px 线不糊。 */
+   * 估的，一缩放就失真），msaa 开着（renderer antialias）1px 线不糊。
+   * 造边必走 _edgesOf（Q64 ①）：EdgesGeometry 对 µm 盒按 4 位小数并点 →
+   * 空几何（实测 2e-6 → 0 条），归一化后才有 24 个顶点。 */
   _edgeBars(cx, cy, cz, sx, sy, sz, color, opacity) {
-    const geo = new THREE.EdgesGeometry(new THREE.BoxGeometry(sx, sy, sz));
+    const box = new THREE.BoxGeometry(sx, sy, sz);
+    const geo = this._edgesOf(box);
+    box.dispose();
     const line = new THREE.LineSegments(geo, new THREE.LineBasicMaterial(
       { color, transparent: true, opacity, depthWrite: false }));
     line.position.set(cx, cy, cz);
@@ -484,16 +538,15 @@ export class Scene3D {
         tickGeo.setAttribute("position",
           new THREE.Float32BufferAttribute(pts, 3));
         g.add(new THREE.LineSegments(tickGeo, tickMat));
-        /* 数值：两端各一个；只有最长那条轴再加一个中点读数（短轴上多一个牌
-         * 就会互压成糊字，7 个读数已经是这幅框的信息上限）。 */
+        /* 数值：两端各一个（Q64 ⑤ 锁现状）：多一块牌就互压成糊字，读作噪声；
+         * 单位只挂在最长轴的末端牌上。 */
         const isLongest = half[a] * 2 >= maxDim * 0.999;
-        const labelKs = [0, nDiv];   /* 两端读数即可：多点撞读数读作噪声 */
+        const labelKs = [0, nDiv];
         const labels = [];
         for (const k of labelKs) {
           const w = center[a] - half[a] + (2 * half[a]) * k / nDiv;
           const um = w * 1e6;
-          let txt = Math.abs(um) < 1e-9 ? "0"
-            : (Math.abs(um) >= 100 ? um.toFixed(0) : um.toFixed(2));
+          let txt = _fmtUm(um);
           if (k === nDiv && isLongest) txt += " µm";
           const el = document.createElement("span");
           el.className = "ruler-lbl";
@@ -606,6 +659,7 @@ export class Scene3D {
     this.clearGroup(this.markerGroup);
     this.clearGroup(this.meshGroup);
     this.structureMeshes = [];
+    this._pxClamped = [];            /* 符号标记随重建重新注册 */
 
     const conf = fdtdConfig(cfg);
     const dom = conf.domain || {};
@@ -1448,11 +1502,6 @@ export class Scene3D {
         center.x + viewDir.x * dist,
         center.y + viewDir.y * dist,
         center.z + viewDir.z * dist);
-      /* 雾化景深：按**相机距离**定（2026-11-23）——按场景尺寸定会把
-       * 相机放在 far 之外，整场全白。 */
-      this.scene.fog = new THREE.Fog(SCENE_PALETTE.BG.FOG,
-                                     dist - maxDim * 1.1,
-                                     dist + maxDim * 2.4);
     } else {
       const viewDist = maxDim * 3.2;
       /* 裁剪面按场景尺度收紧（2026-11-23）：near 曾经是 1e-9 → near/far
@@ -1465,9 +1514,6 @@ export class Scene3D {
         center.x + viewDir.x * viewDist,
         center.y + viewDir.y * viewDist,
         center.z + viewDir.z * viewDist);
-      this.scene.fog = new THREE.Fog(SCENE_PALETTE.BG.FOG,
-                                     viewDist - maxDim * 1.1,
-                                     viewDist + maxDim * 2.4);
     }
     this.camera.lookAt(center);
     this.camera.zoom = 1;
@@ -1686,15 +1732,12 @@ export class Scene3D {
 
   /* mesh 加密区范围盒（Q55 补充，2026-11-30 站长拍）：和 source/monitor
    * 同族的 3D 标记——一个半透明细框表示 zone 范围；不参与裁剪盖板，
-   * 也不在切面上画投影（密度在格线里）。 */
+   * 也不在切面上画投影（密度在格线里）。造边走 _edgesOf（Q64 ①：EdgesGeometry
+   * 对米制小几何按 4 位小数并点 → 空几何）。 */
   _meshRangeBox(c, s) {
-    /* EdgesGeometry 对米制小几何（1e-7 量级）按退化三角形丢边（内部
-     * 1e-10 阈值）→ 空几何、框不显示。归一化到"大数"造边再缩回，
-     * 同 _edgesOf 的处理。 */
-    const K = 1e7;
-    const geo = new THREE.EdgesGeometry(
-      new THREE.BoxGeometry(s[0] * K, s[1] * K, s[2] * K));
-    geo.scale(1 / K, 1 / K, 1 / K);
+    const solid = new THREE.BoxGeometry(s[0], s[1], s[2]);
+    const geo = this._edgesOf(solid);
+    solid.dispose();
     const mat = new THREE.LineBasicMaterial({
       color: SCENE_PALETTE.GRID.MESH_PREVIEW,
       transparent: true, opacity: 0.9,
@@ -1706,6 +1749,9 @@ export class Scene3D {
     return box;
   }
 
+  /* 全文件唯一的 EdgesGeometry 入口（Q64 ①）：three r128 的 EdgesGeometry 按
+   * 4 位小数合并顶点，米制小几何（盒 ≤ 100 µm）顶点全并成一点 → 空几何。
+   * 先按包围盒归一到单位尺度造边，再缩回。 */
   _edgesOf(geo, threshold) {
     if (!geo || !geo.attributes || !geo.attributes.position) return new THREE.BufferGeometry();
     const bb = new THREE.Box3().setFromBufferAttribute(geo.attributes.position);
@@ -1730,7 +1776,14 @@ export class Scene3D {
     const ndc = new THREE.Vector2(
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1);
-    if (!this._ray) this._ray = new THREE.Raycaster();
+    if (!this._ray) {
+      this._ray = new THREE.Raycaster();
+      /* 1px 线不是拾取靶（Q64 ③）：three 默认 Line.threshold = 1 个世界单位
+       * = 1 m，在 µm 场景里任何点击都"命中"结构棱线 / 面框——点空白处也选中
+       * geometry 0（2026-12-02 harness 实测）。归零后只有实体（结构体、
+       * 源/监视器的拾取替身、光晕）能被点中。 */
+      this._ray.params.Line.threshold = 0;
+    }
     this._ray.setFromCamera(ndc, this.camera);
     const hits = this._ray.intersectObjects(this.structureGroup.children, true);
     for (const h of hits) {
@@ -1934,8 +1987,8 @@ export class Scene3D {
   /* 箭头工厂：自建圆柱杆+圆锥头（弃用 THREE.ArrowHelper——本 vendor
    * r128 改版里杆长渲染恒 1e-4 与传入 length 无关, 世界坐标实测
    * 定位, 疑似 min-clamp 魔改且 matrixWorld 不随 scale 刷新;
-   * 2026-08-31av）。长度锚定域尺度（markerR=域2%）×系数, 任何配置
-   * 下视觉恒定。userData.arrow 供测试识别。 */
+   * 2026-08-31av）。长度以域尺度（markerR=域2%）×系数为**名义值**，画出来
+   * 多大由 _pxClampRegister 按屏幕像素夹取（Q64 ④）。userData.arrow 供测试识别。 */
   _arrow(dir, origin, L, col, headL, headW) {
     const g = new THREE.Group();
     const d = new THREE.Vector3(dir[0], dir[1], dir[2]).normalize();
@@ -1952,7 +2005,7 @@ export class Scene3D {
     cone.position.y = shaftLen + headL / 2;
     g.add(shaft);
     g.add(cone);
-    return g;
+    return this._pxClampRegister(g, L);
   }
 
   /* 源标记数值字段求值：center/size/radius/theta/phi/psi。size 的显式
@@ -2031,20 +2084,21 @@ export class Scene3D {
     if (planar) {
       const { axis, k, pos, t } = this._injectionPlane(src, d);
       /* 注入面（2026-10-21 第二次定案，用户：「只要有箭头就行了」）：
-       * 平面波与高斯束**同一套形状语言** —— 极淡的一片注入面 + 细边框 +
-       * 一支方向箭头。去掉的东西：往前的光柱圆柱（读作"实体"而不是"光"，
+       * 平面波与高斯束**同一套形状语言** —— 细边框 + 一支方向箭头（面片填充
+       * 2026-12-02 退役，Q64 ③：它不携带框和箭头之外的信息，只在结构上盖
+       * 一层雾）。去掉的东西：往前的光柱圆柱（读作"实体"而不是"光"，
        * 还挡住域内的结构）、高斯专用的束径圆环（与平面波长得不一样，
        * 反而要人去猜）。两者的差别回到语义上：名字、类型标签、孔径宽度。 */
       const dims = [0, 1, 2].map((i) => (i === axis ? radius * 0.16 : t[i]));
+      /* 薄片留着当拾取靶子（pickAt 对本组 raycast，组里只有 1px 线时点选
+       * 失准）：colorWrite:false 不画但可被 raycast。厚度按屏幕夹取，横向
+       * 尺寸是真实范围、不动。 */
       const slab = new THREE.Mesh(
         new THREE.BoxGeometry(dims[0], dims[1], dims[2]),
         new THREE.MeshBasicMaterial({
-          color: new THREE.Color(col).convertSRGBToLinear(),
-          transparent: true, opacity: 0.06,
-          side: THREE.DoubleSide, depthWrite: false,
-        }));
+          colorWrite: false, depthWrite: false, side: THREE.DoubleSide }));
       slab.position.set(pos[0], pos[1], pos[2]);
-      g.add(slab);
+      g.add(this._pxClampRegister(slab, dims[axis], [axis]));
       /* 注入面轮廓：单层矩形细框（_planeFrame），读作一片"孔径" */
       g.add(this._planeFrame(pos, dims, axis, col, 0.85));
 
@@ -2087,7 +2141,7 @@ export class Scene3D {
           roughness: 0.35, metalness: 0.0,
         }));
       core.position.set(c[0], c[1], c[2]);
-      g.add(core);
+      g.add(this._pxClampRegister(core, radius * 1.6));   /* 点源的核是图标 */
       const halo = this._glowSprite(radius * 7.0, col, 0.6);
       halo.position.set(c[0], c[1], c[2]);
       g.add(halo);
@@ -2150,7 +2204,7 @@ export class Scene3D {
 
   /* 监视器标记（2026-10-21 重刻）：监视器 = 「记录面」而不是发光体。
    * 旧值用 emissive 让它们自己发亮，观感与源混淆；现在统一为
-   * 「极淡的半透明面 + 1px 线描边框」：面读作采样面，框读作记录区边界，
+   * 「1px 线描边框」（面片填充 2026-12-02 退役，Q64 ③）：框读作记录区边界，
    * 颜色仍走 MONITOR 青（与源蓝、几何材料色三族分开）。 */
   _buildMonitorMarker(mon, index, radius, d) {
     mon = this._resolveMonitorNums(mon);
@@ -2159,36 +2213,35 @@ export class Scene3D {
     const sz = mon.size || [0, 0, 0];
     const spans = [d.xmax - d.xmin, d.ymax - d.ymin, d.zmax - d.zmin];
     const domMid = [(d.xmin + d.xmax) / 2, (d.ymin + d.ymax) / 2, (d.zmin + d.zmax) / 2];
-    let volume = false;
     const nSpan = sz.filter((s) => s > 0).length;      // 0=点 2=面 3=体
     const thin = radius * (nSpan === 0 ? 1.0 : 0.22);  // 点=方块边长; 面=法向厚
-    const dim = [0, 0, 0], pos = [c[0], c[1], c[2]];
+    const dim = [0, 0, 0], pos = [c[0], c[1], c[2]], thinAxes = [];   // thinAxes = 画出来的"薄"维（非用户尺寸）
     for (let i = 0; i < 3; i++) {
       const s = sz[i];
-      if (s == null) { dim[i] = spans[i]; pos[i] = domMid[i]; volume = true; }
-      else if (s > 0) { dim[i] = s; volume = true; }
-      else dim[i] = thin;
+      if (s == null) { dim[i] = spans[i]; pos[i] = domMid[i]; }
+      else if (s > 0) { dim[i] = s; }
+      else { dim[i] = thin; thinAxes.push(i); }
     }
-    const lcol = new THREE.Color(col).convertSRGBToLinear();
     /* 每个监视器装进自己的 Group：选中高亮要按对象取描边（2026-10-21） */
     const g = new THREE.Group();
     if (nSpan === 0) {
       /* 点监视器：小方框 + 中心 glow（一个探针点）；框是 1px 线（与其他
-       * 边界同一条路——旧版 22% 粗杆随尺寸失真）。 */
-      g.add(this._edgeBars(
-        pos[0], pos[1], pos[2], dim[0], dim[1], dim[2], col, 0.95));
+       * 边界同一条路——旧版 22% 粗杆随尺寸失真），边长按屏幕夹取。 */
+      g.add(this._pxClampRegister(this._edgeBars(
+        pos[0], pos[1], pos[2], dim[0], dim[1], dim[2], col, 0.95), dim[0]));
       const dot = this._glowSprite(dim[0] * 2.4, col, 0.5);
       dot.position.set(pos[0], pos[1], pos[2]);
       g.add(dot);
     } else {
+      /* 面/体监视器：盒子不画（Q64 ③），留着当拾取靶子（colorWrite:false，
+       * 可被 raycast）。只有"薄"的那几维按屏幕夹取——真实尺寸的维不动。 */
       const mesh = new THREE.Mesh(
         new THREE.BoxGeometry(dim[0], dim[1], dim[2]),
         new THREE.MeshBasicMaterial({
-          color: lcol, transparent: true, depthWrite: false,
-          opacity: volume ? 0.018 : 0.025, side: THREE.DoubleSide,
-        }));
+          colorWrite: false, depthWrite: false, side: THREE.DoubleSide }));
       mesh.position.set(pos[0], pos[1], pos[2]);
-      g.add(mesh);
+      g.add(thinAxes.length
+        ? this._pxClampRegister(mesh, thin, thinAxes) : mesh);
       g.add(this._edgeBars(
         pos[0], pos[1], pos[2], dim[0], dim[1], dim[2], col, 0.5));
     }
@@ -2202,6 +2255,10 @@ export class Scene3D {
   render() {
     this.controls.update();          /* 阻尼平滑：动 → change → markDirty → 下一帧画 */
     if (!this._dirty) return;        /* 按需渲染：场景无变化，零开销返回 */
+    /* 相机 / 画布一动就会走到这里：先把符号标记按当前相机夹一遍（只改 scale，
+     * 不重建几何，Q64 ④），再画。 */
+    this.camera.updateMatrixWorld();
+    this._applyPxClamp();
     this.renderer.render(this.scene, this.camera);
     /* 剖面盖板：一对象一 pass（清模板 → 该对象 +1/−1 → 上色），见
      * _rebuildSectionCaps 的头注。autoClear 关掉，避免每 pass 清画面。 */
@@ -2243,6 +2300,4 @@ export class Scene3D {
     this._updateRulers();
     this.markDirty();
   }
-
-  /* 世界单位/像素：正交按视锥高度，透视按到框心的距离 × 视场角 */
 }

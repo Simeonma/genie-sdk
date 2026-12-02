@@ -71,9 +71,8 @@ export const SCENE_PALETTE = {
     DOT: 0x14181D,        /* 角点（已随 BC 面退役，保留常量以免 2D 侧引用断） */
   },
 
-  /* ── 背景 / 雾 / 标签（3D 透明底色, 露 #scene-panel CSS 渐变）── */
+  /* ── 背景 / 标签（3D 透明底色, 露 #scene-panel CSS 渐变；无雾，Q64 ②）── */
   BG: {
-    FOG: 0xCFD8E4,
     /* 2D 降级画布底色：不透明深海军蓝近黑（旧示波器风格线框自绘底，
      * 线框/网格亮色按此底调过——勿与 3D 透明浅底并值，勿并入 CSS token） */
     CANVAS_2D: 0x0A0E14,
