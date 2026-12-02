@@ -1,4 +1,4 @@
-﻿
+
 /* 对象 / 文件 / 控制 / 视图 图标（2026-11-24 定型 34 枚）。
  *
  * 两路来源，同一个入口 previewEl():
@@ -40,6 +40,12 @@ export const ICON_SRC = {
   "polygon_z": "/static/assets/icons/polygon_z.png",
   "polygon_swept": "/static/assets/icons/polygon_swept.png",
   "structure": "/static/assets/icons/structure.png",
+  /* Study 族（2026-12-03）：抽象流程对象，石墨灰玻璃 + 品牌蓝发光——
+   * 不占色相，与四族有色对象靠"无彩 + 形状"区分（DECISIONS Q66）。 */
+  "analysis": "/static/assets/icons/analysis.png",
+  "sweep": "/static/assets/icons/sweep.png",
+  "parameters": "/static/assets/icons/parameters.png",
+  "pso": "/static/assets/icons/pso.png",
   "file_new": "/static/assets/icons/file_new.png",
   "file_open": "/static/assets/icons/file_open.png",
   "file_save": "/static/assets/icons/file_save.png",

@@ -317,7 +317,7 @@ export function buildToolbar() {
     b.type = "button";
     b.className = "tb-btn tb-add";
     b.title = "New post-processing recipe (genie.add_analysis(name)): read-only consumer of monitor results";
-    b.appendChild(previewEl("structure"));
+    b.appendChild(previewEl("analysis"));
     b.appendChild(document.createTextNode("Analysis"));
     b.addEventListener("click", () => {
       const taken = new Set(((cfg && cfg.analysis) || []).map((r) => r.name));

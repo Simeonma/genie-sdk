@@ -2,7 +2,7 @@ import { $, fdtdConfig } from "./util.js";
 import { exec } from "../core/bus.js";
 import { iconEl } from "../icons.js";
 import { selectObj } from "./inspector.js";
-import { GEO_TYPE_LABEL, previewEl } from "../views/previews.js";
+import { GEO_TYPE_LABEL, ICON_SRC, PREVIEW_PATHS, previewEl } from "../views/previews.js";
 import { matAutoColor } from "../views/scene3d.js";
 import { TREE_META, cfg, displayCfg, treeGroupOpen, treePreviewKey, treeSel } from "./state.js";
 /* modules/tree.js — 左树（普通树：一行一渲染器，2026-11-24 站长拍）
@@ -158,7 +158,7 @@ export function renderTree() {
    * 先给节点不造假入口。 */
   folder("Study", "study", 0);
   if (open("study")) {
-    const anaSp = folder(TREE_META.analysis[1], "analysis", 1, "results");
+    const anaSp = folder(TREE_META.analysis[1], "analysis", 1, "analysis");
     anaSp.hasKids = ((cfg && cfg.analysis) || []).length > 0;
     if (open("analysis")) {
       ((cfg && cfg.analysis) || []).forEach((rec, i) => {
@@ -177,7 +177,7 @@ export function renderTree() {
         sp.addr = "sweep." + nm;
       });
     }
-    const pso = leaf(null, null, "PSO", 1, null, "menu");
+    const pso = leaf(null, null, "PSO", 1, "pso", null);
     pso.placeholder = "PSO optimiser lands with L-24";
   }
 
@@ -322,11 +322,13 @@ export function renderTree() {
     ic.className = "tree-ic";
     ic.setAttribute("aria-hidden", "true");
     let hasIcon = true;
+    /* 有素材就出素材（PNG/回退 SVG），没有才退 16px 线稿——一个判据，
+     * 折叠行与对象行同一条（2026-12-03：Study 四枚有了素材，旧的
+     * "这些 key 走 iconEl" 名单就是第二个真相，删掉）。 */
+    const hasAsset = (k) => !!(ICON_SRC[k] || PREVIEW_PATHS[k]);
     if (sp.folder) {
       const key = sp.iconKey || "";
-      if (key.startsWith("solver_") || key === "materials"
-          || key === "structure" || key === "mesh") {
-        /* 3D 渲染件（2026-11-29 站长：与工具栏同套预览图） */
+      if (key && hasAsset(key)) {
         ic.classList.add("tree-pv");
         ic.appendChild(previewEl(key));
       } else if (key) {
@@ -335,17 +337,14 @@ export function renderTree() {
         hasIcon = false;          /* 组行无图标：不占图标槽（2026-11-29 站长拍） */
       }
     } else {
-      /* 对象行 = 3D 渲染件（previews 同工具栏）；无 3D 资产的
-       * （分析配方 / 参数 / 扫参 / PSO）用扁平线稿。 */
       const key = sp.pv || sp.ic
-        || (sp.kind === "analysis" ? "results" : treePreviewKey(sp.kind, sp.i));
+        || (sp.kind === "analysis" ? "analysis" : treePreviewKey(sp.kind, sp.i));
       if (TREE_META[sp.kind]) ic.classList.add(TREE_META[sp.kind][0]);
-      if (key === "results" || key === "params" || key === "sweep"
-          || key === "menu") {
-        ic.appendChild(iconEl(key));
-      } else {
+      if (hasAsset(key)) {
         ic.classList.add("tree-pv");
         ic.appendChild(previewEl(key));
+      } else {
+        ic.appendChild(iconEl(key));
       }
     }
     if (hasIcon) row.appendChild(ic);
