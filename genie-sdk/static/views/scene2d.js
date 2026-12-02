@@ -5,11 +5,11 @@ import { SCENE_PALETTE } from "./scene_palette.js";
  *
  * 当浏览器 WebGL 不可用（硬件加速关闭/显卡黑名单/远程桌面）时，
  * app.js 用本类顶替 Scene3D：同一套鸭子类型接口（init/updateScene/
- * setPmlVisible/setGridVisible/setWireframe/resetCamera/render/
- * takeScreenshot + showPml/showGrid/showWireframe 字段）。
+ * setPmlVisible/setWireframe/resetCamera/render/
+ * takeScreenshot + showPml/showWireframe 字段）。
  *
  * 能力与局限：等距线框（可拖拽绕 Y 旋转、滚轮缩放）——域框/BC 面边色/
- * PML 外框/结构线框/源与监视器标记/网格线抽稀；无光照无透明填充，
+ * PML 外框/结构线框/源与监视器标记；无光照无透明填充，
  * 视觉上就是旧示波器风格的技术线框图。Canvas 2D 处处可用。
  */
 "use strict";
@@ -17,7 +17,7 @@ import { SCENE_PALETTE } from "./scene_palette.js";
 export class Scene2D {
   constructor(containerId) {
     this.container = document.getElementById(containerId);
-    this.showPml = true; this.showGrid = false; this.showWireframe = true;
+    this.showPml = true; this.showWireframe = true;
     this.wireMode = "edges";
     /* 能力表（G39）：2D 降级只有等距投影 + 线框叠加，其余显示模式没有实现；
      * scene.js 依此把对应浮条按钮置灰，避免"能点但不生效"的假按钮。 */
@@ -228,33 +228,6 @@ export class Scene2D {
       ctx.stroke();
     }
 
-    // 网格线（三个远侧面，抽稀到 ≤48/轴；Q30 起基础格距住 domain）
-    if (this.showGrid) {
-      const dom = conf.domain || {};
-      const dx = dom.dx || 20e-9;
-      ctx.strokeStyle = this._cssRgba(SCENE_PALETTE.GRID.CANVAS_2D, 0.35);
-      ctx.lineWidth = 0.7;
-      for (const [lo, hi, step, fixedAxis] of [
-        [d.xmin, d.xmax, dom.dx || dx, "z"], [d.zmin, d.zmax, dom.dz || dx, "x"],
-      ]) {
-        const n = Math.floor((hi - lo) / step);
-        if (n < 1) continue;
-        const stride = Math.ceil(n / 48);
-        ctx.beginPath();
-        for (let i = 0; i <= n; i += stride) {
-          const t = lo + i * step;
-          let p1, p2;
-          if (fixedAxis === "z") {
-            p1 = this._proj([t, d.ymin, d.zmin]); p2 = this._proj([t, d.ymax, d.zmin]);
-          } else {
-            p1 = this._proj([d.xmin, d.ymin, t]); p2 = this._proj([d.xmin, d.ymax, t]);
-          }
-          ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]);
-        }
-        ctx.stroke();
-      }
-    }
-
     // 结构线框（材料色与 3D 同源：显式 color > const-eps 明度带 > 名字散列）
     for (const g of (cfg.geometry || [])) {
       const rec = ((cfg.materials || []).find(
@@ -348,7 +321,6 @@ export class Scene2D {
   }
 
   setPmlVisible(v) { this.showPml = v; this._dirty = true; }
-  setGridVisible(v) { this.showGrid = v; this._dirty = true; }
   setWireframe(v) { this.showWireframe = v; this._dirty = true; }
   setWireframeMode(m) {
     this.wireMode = m;

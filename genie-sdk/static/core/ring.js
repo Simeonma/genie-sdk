@@ -23,7 +23,7 @@ export function snapshot(batch) {
   const base = (batch.since || 0) - evs.length;
   const lines = [];
   let cfg = null, resolved = null, cfgSeq = (batch.since || 0),
-      lastProgress = null, gridAxes = null;
+      lastProgress = null;
   for (let i = 0; i < evs.length; i++) {
     const ev = evs[i], seq = base + i;
     if (ev.ev === "out") {
@@ -32,12 +32,6 @@ export function snapshot(batch) {
        * 事件——静默丢弃（重接对应模块时恢复分发）。 */
       if (kind === "meta" || kind === "series" || kind === "matfit" ||
           kind === "matlib" || kind === "plot") {
-        continue;
-      }
-      /* Q55：内核网格坐标（auto_grid 的回程）——不落终端，进快照交
-       * 3D 切面网格；只在事件出现时置位（快照缓存由消费方持有）。 */
-      if (kind === "gridaxes") {
-        gridAxes = ev.data || null;
         continue;
       }
       if (kind === "progress") {
@@ -69,7 +63,6 @@ export function snapshot(batch) {
     resolved,
     cfg_seq: cfg ? cfgSeq : (batch.since || 0),
     job_progress: lastProgress,
-    grid_axes: gridAxes,
   };
 }
 

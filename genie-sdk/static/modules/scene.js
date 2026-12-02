@@ -163,13 +163,6 @@ export function updateScene() {
   renderRibbonMeta();
 }
 
-/* Q55：内核网格坐标进 3D（切面网格/三面墙的唯一内容源）。快照缓存由
- * scene3d 自持——本函数只在事件到达时转发，2D 降级无此能力（静默）。 */
-export function setGridAxes(g) {
-  if (!scene || !scene.setGridAxes) return;
-  try { scene.setGridAxes(g); } catch { /* 同 updateScene 的容错口径 */ }
-}
-
 /* Ribbon 右端遥测（2026-10-21）：把模型的"仪器读数"写到工具条右端——
  * 域尺寸（µm）/ 对象数 / 材料数。纯显示，不接任何交互（pointer-events:none）。
  * 挂在 updateScene 上：脚本预览与表单改动都汇聚到这里，读数恒新。

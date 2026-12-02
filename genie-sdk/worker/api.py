@@ -1141,9 +1141,8 @@ class Surface:
         """Q55（DECISIONS，2026-11-30）：规划已迁内核——本动词退化为
         "提交 plan 型 build 预演 → 回填"：run.plan+build 作业让内核
         规划器（几何折影 + λ/(ppw·n)，常量 ppw=14/growth=1.2）生成三
-        轴段表，终态 digest 回传 grid.tables/grid.axes；本侧把 tables
-        写进该求解器 domain（清 dx——wire 互斥），axes 经 gridaxes 事
-        件发 GUI 画切面网格（坐标唯一真源 = 内核报告，文档永不存）。
+        轴段表，终态 digest 回传 grid.tables；本侧把它写进该求解器
+        domain（清 dx——wire 互斥）。
         fdtd 专属（mode 副本挂账 LEDGER L-62）；离线手填 dx/段表老路
         不变。返回 {axis: 段数} 便于终端回显。"""
         from ..core.model.handle import ModeEnvelope
@@ -1157,11 +1156,10 @@ class Surface:
         jid = self._run_solver(name, build=True, plan=True, expect="fdtd")
         grid = self._job_digest_grid(jid)
         tables = grid.get("tables")
-        axes = grid.get("axes")
-        if not tables or not axes:
+        if not tables:
             raise RuntimeError(
                 f"auto_grid: the build report for job {jid} carries no "
-                f"grid.tables/grid.axes — the server stack predates "
+                f"grid.tables — the server stack predates "
                 f"protocol 2.0.10 (upgrade the relay/cluster wheels and "
                 f"retry)")
         envlp = self._model.envelope(name)
@@ -1172,8 +1170,6 @@ class Surface:
         d.dx = None
         d.dy = None
         d.dz = None
-        #（gridaxes 已由 _run_solver 随该作业的 build 报告统一发出——
-        #  这里不再重复，坐标单一来源）
         return {a: len(tables[a]) for a in "xyz"}
 
     def _job_digest_grid(self, jid):
@@ -1233,16 +1229,6 @@ class Surface:
                                   env.client().stream_result(jid),
                                   chain.state_for(staged, self._model.last_id,
                                                   [], staged_digest))
-            # Q55：网格坐标随该作业的 build 报告回传（任何 build/run
-            # 都有——GUI 切面网格只吃它，文档不存坐标）。
-            grid = self._job_digest_grid(jid)
-            if grid.get("axes"):
-                env.emit(ipc.out(
-                    "grid axes: "
-                    + ", ".join(f"{a}={len(grid['axes'][a])}"
-                                for a in "xyz"),
-                    kind=ipc.OUT_KIND_GRIDAXES,
-                    data={"job_id": jid, "axes": grid["axes"]}))
             if not build:                       # 预演无物理结果，post 链不跑
                 post.run_post(env, jid)
             return jid

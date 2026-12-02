@@ -84,14 +84,9 @@ export const SCENE_PALETTE = {
      * 边框光晕仍取对象色（着色点/源/监视器色）作强调 */
   },
 
-  /* ── 网格线：三径各自按底色调色，画布自治 ── */
+  /* ── 叠加网格线（agent mesh_preview），画布自治 ── */
   GRID: {
-    MESH: 0xA6BCD0,         /* 3D 常规网格线（= --scene-grid; "COMSOL 浅底网格",
-                             * 浅画布上 alpha 0.65） */
     MESH_PREVIEW: 0x7DD3FC, /* 3D agent mesh_preview 叠加网格线（亮天蓝 alpha 0.8） */
-    CANVAS_2D: 0x1E90FF,    /* 2D 降级网格 dodger 蓝（深画布底上 alpha 0.35）。
-                             * 同语义判断为否：2D 底色深、3D 底色浅，网格色按底
-                             * 各自调过，故不并入 MESH/MESH_PREVIEW（P2-6 已审） */
   },
 
   /* ── 源 / 监视器 / 轴向标记（Round A 映射 --scene-* 画布等价）── */

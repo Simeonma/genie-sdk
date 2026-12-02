@@ -9,7 +9,7 @@ import { pollOnce } from "../core/ring.js";
 import { cancel, restart } from "./app.js";
 import { FormPanel } from "../views/form.js";
 import { renderInspector } from "./inspector.js";
-import { setGridAxes, updateScene } from "./scene.js";
+import { updateScene } from "./scene.js";
 import { cfg, setCfg, setDisplayCfg, toast } from "./state.js";
 import { runBtnRefresh } from "./toolbar.js";
 import { renderTree } from "./tree.js";
@@ -98,7 +98,6 @@ export const SessionSync = {
       }
       termAppend(l.text, kindClass(kind));
     }
-    if (j.grid_axes) setGridAxes(j.grid_axes);   /* Q55：内核网格坐标 → 3D */
     if (j.cfg && j.cfg_seq !== this.cfgSeq) {
       this.cfgSeq = j.cfg_seq;
       for (const fn of this._subs)
