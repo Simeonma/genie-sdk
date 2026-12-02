@@ -2,20 +2,23 @@ import { cfg, scene } from "./state.js";
 "use strict";
 
 export const Dock = (function () {
-  const STORAGE_KEY = "genie.dock.layout.v6";  /* v6（2026-11-25）：左半按内容定宽
-                                               * （≥700px），余下给 3D */
+  const STORAGE_KEY = "genie.dock.layout.v7";  /* v7（2026-12-03）：四面板
+                                               * （+Visualize，Q68）；旧三面板
+                                               * 存档作废，回默认布局 */
   const SAVED_KEY = "genie.dock.saved.v1";   /* 用户命名布局：{name: tree} */
   /* 结构｜属性工作面（2026-10 站长裁决）：tree/config 结构上合为
    * #struct-panel 一个原件（内部 42:58 + 拖拽分割），dock 只认它。 */
-  const PANEL_IDS = ["struct-panel", "scene-panel", "json-panel"];
+  const PANEL_IDS = ["struct-panel", "scene-panel", "json-panel",
+                     "visualize-panel"];
   const TITLE = { "struct-panel": "Objects",
-                  "scene-panel": "3D Scene", "json-panel": "Script" };
+                  "scene-panel": "3D Scene", "json-panel": "Script",
+                  "visualize-panel": "Visualize" };
 
   const DESKTOP_MIN = { "struct-panel": 310, "scene-panel": 200,
-                        "json-panel": 200 };
+                        "json-panel": 200, "visualize-panel": 320 };
   const MIN = DESKTOP_MIN;
   /* 默认布局 = 两列（2026-11-25 站长拍）：左半 = Objects（树+属性）与
-   * Script 合叶堆叠，右半 = 3D Scene；Terminal 通栏贴底。
+   * Script 合叶堆叠，右半 = 3D Scene / Visualize 合叶（Q68）；Terminal 贴底。
    * 依据：属性栏要装六面边界表，3D 只要一半就够看。 */
   const OBJECTS_SHARE = 0.55;   /* 宽屏按比例 */
   const OBJECTS_MIN = 700;      /* 窄屏按内容：700 让属性栏装得下六面边界表 */
@@ -27,7 +30,7 @@ export const Dock = (function () {
       Math.max(DESKTOP_MIN["struct-panel"], w - DESKTOP_MIN["scene-panel"] - 8));
     return norm({ dir: "row", sizes: [left, null], children: [
       { stack: ["struct-panel", "json-panel"], active: 0 },
-      "scene-panel",
+      { stack: ["scene-panel", "visualize-panel"], active: 0 },
     ] });
   }
   const isLeaf = (n) => !n.dir;   /* 叶子 = {stack:[...]}；内节点有 dir */
@@ -215,7 +218,7 @@ export const Dock = (function () {
       t.textContent = TITLE[id] || id;
       t.dataset.panel = id;
       let dragged = false, suppress = false;
-      const activate = () => { leafObj.active = i; save(); renderAll(); activateSideEffect(leafObj.stack[i]); };
+      const activate = () => { leafObj.active = i; save(); renderAll(); };
       t.addEventListener("pointerdown", (e) => {
         dragged = false;
         const onMove = (ev) => { if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) > 4) { dragged = true; suppress = true; cleanup(); beginDrag(ev, id, leafObj); } };
@@ -487,7 +490,6 @@ export const Dock = (function () {
     else { host.stack.push(id); host.active = host.stack.length - 1; }
     save();
     renderAll();
-    activateSideEffect(id);
     return true;
   }
 
@@ -611,8 +613,15 @@ export const Dock = (function () {
   function init() {
     const host = document.getElementById("main-layout");
     if (!host) return;
-    tree = load() || defaultTree();
+    /* v6 = 三面板旧布局（没有 Visualize），已退役：清掉死键，避免留一份
+     * 永远读不回的存档（2026-12-03 站长拍）。 */
+    try { localStorage.removeItem("genie.dock.layout.v6"); } catch {}
+    const saved = load();
+    tree = saved || defaultTree();
     render(tree, host);
+    /* 首次打开 = 四面板默认布局（左 Objects+Script / 右 3D+Visualize
+     * 同叶）当场落成 v7 默认存档——不是等用户拖一下才保存。 */
+    if (!saved) save();
     wireTermSplit();          /* render 之后才有真实高度 */
     window.addEventListener("beforeunload", save);
   }
@@ -628,7 +637,8 @@ export const Dock = (function () {
     wide3d() {
       const w = window.innerWidth;
       return norm({ dir: "row", sizes: [Math.round(w * 0.42), null], children: [
-        { stack: ["struct-panel", "json-panel"], active: 0 }, "scene-panel"] });
+        { stack: ["struct-panel", "json-panel"], active: 0 },
+        { stack: ["scene-panel", "visualize-panel"], active: 0 }] });
     },
   };
   function preset(name) {

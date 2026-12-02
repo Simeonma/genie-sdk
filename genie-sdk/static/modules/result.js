@@ -5,8 +5,8 @@ import { runBtnRefresh } from "./toolbar.js";
 import { sweepPaneProgress } from "./sweep.js";
 /* modules/result.js — 结果模式 + 进度 chip（L-35 拔线后 = 纯投影）
  *
- * Plot 多卡/折线/热图机器已删（站长拍 2026-11-23，随 L-43/M8 重接——
- * 取数腿 resultMeta/resultSeries 属拼码，且 ring 侧本就丢弃 plot 事件）。
+ * Plot 多卡/折线/热图机器已删（站长拍 2026-11-23）；Q68 重做为独立
+ * Visualize 面板（modules/visualize.js），本模块只留结果态与进度 chip。
  * 存活面：结果态进出与只读锁、lastJobId、进度/取消 chip、扫参进度。 */
 export let resultMode = false;
 
@@ -25,6 +25,8 @@ export function __lockConfigInputs() {
       el.disabled = true;
     });
     c.querySelectorAll("button").forEach(b => {
+      /* Plot 是只读动作（Q68）：结果态正是它该可用的时候，不锁。 */
+      if (b.closest(".plot-open-btn")) return;
       if (b.closest(".sweep-page")) return;
       b.disabled = true;
     });

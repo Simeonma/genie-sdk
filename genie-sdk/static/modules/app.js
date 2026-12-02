@@ -4,7 +4,7 @@ import { pollOnce } from "../core/ring.js";
  *
  * L-35 拔线（2026-11-23）：结果读桥（resultMeta/resultSeries）、扫参
  * （runSweep/expandAxes）、自动网格（autoGrid）全部移除，随各自模块
- * 重接（LEDGER L-37/L-38/L-43）。存活面 = 账号、脚本文档、取消/重启、
+ * 重接（LEDGER L-37/L-38；L-43 已由 Q68 落地）。存活面 = 账号、脚本文档、取消/重启、
  * 启动序列（脚本回填 + 首拍轮询）。
  */
 "use strict";

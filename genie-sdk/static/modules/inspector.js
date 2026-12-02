@@ -221,6 +221,7 @@ export function renderAnalysisPane(i) {
   const head = document.createElement("div");
   head.className = "sec-head";
   head.textContent = "Analysis · " + name;
+  head.appendChild(FormPanel._plotBtn("analysis", addr, name));
   body.appendChild(head);
   const hint = document.createElement("div");
   hint.className = "pane-empty";

@@ -220,6 +220,22 @@ export const KIT = {
     return card;
   },
 
+  /* 结果画图入口（Q68，卡片/节头右上角唯一一份）：点一下发 genie-plot，
+   * Visualize 面板接住并新建 plot。stopPropagation：节头本身是折叠按钮，
+   * 点 Plot 不该折叠卡片。 */
+  _plotBtn(kind, addr, name) {
+    const b = this._el("button", "mini plot-open-btn", "Plot");
+    b.type = "button";
+    b.title = "Plot the result of " + (name || addr) + " in Visualize";
+    b.setAttribute("aria-label", b.title);
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      window.dispatchEvent(new CustomEvent("genie-plot",
+        { detail: { kind, addr, name } }));
+    });
+    return b;
+  },
+
 
   /* ══════════════════ 各节（渲染进传入的 body 容器） ══════════════════ */
 

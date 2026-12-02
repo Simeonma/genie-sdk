@@ -932,6 +932,78 @@ class Surface:
         with h5py.File(io.BytesIO(blob), "r") as h5:
             return core_results.read_dataset(h5, t.name)
 
+    # ── GUI plot data (Q68: one internal bridge, one event kind) ────────
+    def plot_data(self, addr, *, rid=None, field=None, axes=None, slices=None,
+                  component="abs", output=None):
+        """Resolve one result source → one ``Dataset`` view event.
+
+        Sources: ``<solver>.<monitor>`` (its current result), ``analysis.<name>``
+        (its stored output), ``sweep.<name>`` (a sweep cube; ``output`` names
+        which per-point result to lift — without it the reply lists the
+        available outputs and the GUI asks again). **Never raises**: a
+        failure rides the same event as ``{ok: false, error}`` so the plot
+        card can show it without a terminal line.
+        """
+        payload = {"rid": rid, "addr": addr}
+        try:
+            ds, info = self._plot_dataset(addr, output=output)
+            if info is not None:
+                payload.update(info)
+            else:
+                view = core_results.dataset_view(
+                    ds, field=field, axes=axes, slices=slices,
+                    component=component,
+                    leading=addr.startswith("sweep."))
+                payload.update({"ok": True, "view": view})
+        except Exception as e:                  # noqa: BLE001 — the event is the error channel
+            payload.update({"ok": False,
+                            "error": f"{type(e).__name__}: {e}"})
+        self._env.emit(ipc.out("", kind=ipc.OUT_KIND_DATASET, data=payload))
+        return None
+
+    def _plot_dataset(self, addr, *, output=None):
+        """One address → ``(Dataset, None)`` or ``(None, needs_output info)``."""
+        if addr.startswith("sweep."):
+            name = addr[len("sweep."):]
+            folder = sweep_mod.sweep_dir(self._env, name)
+            if not folder.is_dir():
+                raise RuntimeError(
+                    f"sweep {name!r} has no results on disk — run the "
+                    f"sweep first")
+            sw = sweep_mod.WorkerSweep(self._env, folder)
+            if not output:
+                return None, {"ok": True, "needs_output": True,
+                              "outputs": self._sweep_outputs(sw)}
+            return sw.get(output), None
+        if addr.startswith("analysis."):
+            return self.get(addr, "output"), None
+        return core_results.to_dataset(self.get(addr, "result"),
+                                       name=addr), None
+
+    @staticmethod
+    def _sweep_outputs(sw) -> list:
+        """The first successful point's result names (analysis first, then
+        monitors) — what ``sw.get(addr)`` can read for this sweep."""
+        rows = sorted((r for r in sw.jobs.values() if r.get("ok")),
+                      key=lambda r: int(r["i"]))
+        if not rows:
+            raise RuntimeError(
+                f"all {sw.n_points} points of this sweep failed — no "
+                f"results to read (see index.json)")
+        row = rows[0]
+        doc = sw.dir / str(row["doc"])
+        data = core_results.open_member(doc, row["job_id"])
+        try:
+            monitors = list(data.monitors)
+        finally:
+            data.close()
+        analyses = archive.analysis_names(doc)
+        outputs = ["analysis." + n for n in analyses] + monitors
+        if not outputs:
+            raise RuntimeError(
+                f"sweep {sw.sweep!r} carries no monitor/analysis results")
+        return outputs
+
     def _get_parameter(self, t):
         return {"value": self._model.parameters[t.name]}
 

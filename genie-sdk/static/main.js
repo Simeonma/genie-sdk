@@ -20,4 +20,5 @@ import "./modules/script.js";
 import "./modules/term.js";
 import "./modules/result.js";
 import "./modules/dock.js";
+import "./modules/visualize.js";
 import "./modules/boot.js";

@@ -465,6 +465,15 @@ class Genie:
     def get(self, addr, field=None):
         return self._surface.get(addr, field)
 
+    def _plot_data(self, addr, *, rid=None, field=None, axes=None,
+                   slices=None, component="abs", output=None):
+        """GUI 画图取数桥（Q68）：一个来源地址 → 一条 ``dataset`` 环事件
+        （/3 Dataset 的已切片视图）。不是公开读面——脚本读结果仍只用
+        ``get``；失败也走事件（``ok: false``），不抛给 REPL。"""
+        return self._surface.plot_data(
+            addr, rid=rid, field=field, axes=axes, slices=slices,
+            component=component, output=output)
+
     def dataset(self, fields, *, axes=None, dims=None, units=None):
         """结果构造器（Q67，纯计算、零模型/文档访问）：裸 data + 轴 →
         结果容器（与 monitor 结果**同一副接口**：`.fields` / `.dims` /

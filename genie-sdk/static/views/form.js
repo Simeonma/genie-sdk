@@ -1763,6 +1763,7 @@ export const FormPanel = {
       this.renderPage(MONITOR_SCHEMA(this.cfg || {}, commit, m, addr), wrap);
       const head = this._objHead("mon_" + m.type,
         MON_TYPE_LABEL[m.type] || m.type);
+      head.push(this._plotBtn("monitor", addr, m.name));
       body.appendChild(this._dimIfOff(this._card(head, wrap), m));
     }
   },

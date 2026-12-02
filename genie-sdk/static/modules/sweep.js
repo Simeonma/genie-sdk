@@ -18,7 +18,7 @@ import { FormPanel } from "../views/form.js";
  *    result.js 的 jobProgress 转喂 sweepPaneProgress）。
  * 值口径（唯一）：逗号分隔的数字列表；`起始:结束:点数` 是**输入糖**，
  * 就地展开成列表再写——文档里永远只有列表（不制造第二种数据形态）。
- * 扫参曲线（按点取数画图）仍挂 L-43/M8。 */
+ * 扫参曲线（按点取数画图）已由 Q68 接上：卡片 Plot → Visualize 面板。 */
 
 export const sweepState = {
   sel: "",              // 当前编辑的扫参名（面板态，不落档）
@@ -128,6 +128,8 @@ export function renderSweepPane() {
   const head = document.createElement("div");
   head.className = "sec-head";
   head.textContent = cur ? "Sweep · " + sweepState.sel : "Sweep";
+  if (cur) head.appendChild(FormPanel._plotBtn(
+    "sweep", "sweep." + sweepState.sel, sweepState.sel));
   body.appendChild(head);
 
   if (!cur) {

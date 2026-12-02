@@ -22,6 +22,7 @@ export function snapshot(batch) {
   const evs = batch.events || [];
   const base = (batch.since || 0) - evs.length;
   const lines = [];
+  const datasets = [];
   let cfg = null, resolved = null, cfgSeq = (batch.since || 0),
       lastProgress = null;
   for (let i = 0; i < evs.length; i++) {
@@ -31,6 +32,11 @@ export function snapshot(batch) {
       /* L-35 拔线：matfit/matlib 是已拔读桥的回程事件——静默丢弃
        * （重接材料对话框时恢复分发）。 */
       if (kind === "matfit" || kind === "matlib") {
+        continue;
+      }
+      /* 画图取数（Q68）：结构化数据不走终端，只交给 Visualize 面板 */
+      if (kind === "dataset") {
+        datasets.push(ev.data || {});
         continue;
       }
       if (kind === "progress") {
@@ -61,6 +67,7 @@ export function snapshot(batch) {
     resolved,
     cfg_seq: cfg ? cfgSeq : (batch.since || 0),
     job_progress: lastProgress,
+    datasets,
   };
 }
 

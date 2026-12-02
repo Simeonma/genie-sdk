@@ -869,59 +869,79 @@ input::placeholder,textarea::placeholder {
   font-size: var(--fs-xs); line-height: 1.75; color: var(--text-muted);
   max-width: 42ch;
 }
-#plot-view {
-  position: absolute; inset: 0; overflow: auto;
-  padding: 16px 20px; background: var(--bg-secondary);
-  /* G148 轴分配表单（R24c）：表单 + 弹性画布的纵向布局 */
-  display: flex; flex-direction: column;
+/* ═══ Visualize（Q68 画图面）：页签条 + 控件 + 画布 ═══ */
+#visualize-panel {
+  display: flex; flex-direction: column; height: 100%; min-height: 0;
+  background: var(--bg-secondary); overflow: hidden;
 }
-.plot-head {
-  font-size: var(--fs-sm); font-weight: 600; color: var(--text-primary);
-  margin-bottom: 10px;
+.viz-tabs {
+  display: flex; gap: 2px; align-items: stretch; flex: 0 0 auto;
+  min-height: 30px; padding: 4px 6px 0; overflow-x: auto;
+  border-bottom: 1px solid var(--border); background: var(--bg-tertiary);
 }
-.plot-canvas {
-  flex: 1 1 auto; width: 100%; height: auto; min-height: 220px;
+.viz-tab {
+  display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
+  max-width: 180px; height: 26px; padding: 0 8px;
+  border: 1px solid transparent; border-bottom: none;
+  border-radius: 6px 6px 0 0; background: transparent;
+  color: var(--text-secondary); font-size: var(--fs-xs); cursor: pointer;
+}
+.viz-tab:hover { background: var(--bg-hover); color: var(--text-primary); }
+.viz-tab.active {
+  background: var(--bg-secondary); border-color: var(--border);
+  color: var(--text-primary); font-weight: 600;
+}
+.viz-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viz-tab-x { color: var(--text-muted); font-size: 13px; line-height: 1; }
+.viz-tab-x:hover { color: var(--danger); }
+.viz-body { flex: 1 1 auto; min-height: 0; display: flex; overflow: hidden; }
+.viz-plot {
+  flex: 1 1 auto; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; padding: 8px 10px; gap: 6px;
+}
+.viz-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.viz-title { font-size: var(--fs-sm); font-weight: 600; color: var(--text-primary); }
+.viz-source { font-size: var(--fs-xs); color: var(--text-secondary); }
+.viz-hint { font-size: var(--fs-2xs); color: var(--text-muted); }
+.viz-refresh { margin-left: auto; height: 24px; }
+.viz-controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  padding: 4px 0; border-top: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border-soft);
+}
+.viz-field-label { font-size: var(--fs-2xs); color: var(--text-muted); }
+.viz-sel {
+  height: 24px; padding: 0 6px; font-size: var(--fs-xs);
+  border: 1px solid var(--border-soft); border-radius: 6px;
+  background: var(--bg-secondary); color: var(--text-primary);
+}
+.viz-sel:focus-visible { outline: 2px solid #1f6feb33; border-color: #1f6feb; }
+.viz-slices { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.viz-slice { display: inline-flex; align-items: center; gap: 6px; }
+.viz-range { flex: 0 1 120px; accent-color: #1f6feb; }
+.viz-peak { height: 22px; padding: 0 6px; font-size: var(--fs-2xs); }
+.viz-canvas-wrap { flex: 1 1 auto; min-height: 140px; display: flex; }
+.viz-canvas {
+  width: 100%; height: 100%; display: block;
   border: 1px solid var(--border-soft); border-radius: var(--radius);
   background: #fff;
 }
-/* G148 批 3：Plot 交互控件 → 轴分配表单（R24c 走查后重做，站长定：
- * 列出全部变量轴、每行指派角色、切片给滑块；画布吃剩余高度。
- * 布局主规则住上方 #plot-view / .plot-canvas 基块，此处只放表单件） */
-.plot-form {
-  display: flex; flex-wrap: wrap; align-items: center;
-  gap: 4px 18px; margin-bottom: 10px; padding: 8px 12px;
-  background: var(--bg-secondary); border: 1px solid var(--border-soft);
-  border-radius: 8px;
+.viz-loading { font-size: var(--fs-xs); color: var(--text-muted); padding: 12px 0; }
+.viz-error {
+  font-size: var(--fs-xs); color: var(--danger);
+  background: var(--danger-soft); border: 1px solid var(--danger-line);
+  border-radius: 6px; padding: 6px 8px; white-space: pre-wrap;
 }
-.form-cap {
-  flex-basis: 100%; font-size: var(--fs-xs, 11px);
-  color: var(--text-secondary);
-  border-bottom: 1px dashed var(--border-soft); padding-bottom: 2px;
+.viz-foot {
+  display: flex; flex-wrap: wrap; gap: 4px 14px;
+  font-size: var(--fs-2xs); color: var(--text-muted);
 }
-.axis-row { display: flex; align-items: center; gap: 6px; min-width: 240px; }
-.ax-name { font-size: var(--fs-xs, 11px); font-weight: 600; color: var(--text-primary); }
-.ax-len { font-size: 10px; color: var(--text-secondary); }
-.ax-manual {
-  font-size: var(--fs-xs, 11px); color: var(--text-secondary);
-  display: inline-flex; align-items: center; gap: 3px;
+/* 卡片/节头右上角的 Plot 按钮（Q68）：一个入口，哪种面都长一样 */
+.plot-open-btn {
+  flex: 0 0 auto; margin-left: auto; height: 24px; padding: 0 10px;
+  font-size: var(--fs-xs);
 }
-.ax-slider { flex: 0 1 120px; accent-color: #1f6feb; }
-.ax-idx { font-size: 10px; color: var(--text-secondary); min-width: 48px; }
-.plot-ctl-lab {
-  font-size: var(--fs-xs, 11px); color: var(--text-secondary);
-}
-.plot-sel {
-  font-size: var(--fs-xs, 11px); padding: 2px 6px;
-  border: 1px solid var(--border-soft); border-radius: 6px;
-  background: var(--bg-primary, #fff); color: var(--text-primary);
-}
-.plot-sel:focus-visible { outline: 2px solid #1f6feb33; border-color: #1f6feb; }
-.plot-cta {
-  margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--border-soft);
-  display: flex; align-items: center; gap: 8px;
-}
-.plot-cta-hint { font-size: var(--fs-xs); color: var(--text-muted); }
-/* ══ Col 3「文件」标签卡（B3/B4 工作区文件面板）：与 plot-view 同款
+/* ══ Col 3「文件」标签卡（B3/B4 工作区文件面板）：与面板同款
  * 覆盖式容器 + 表格/预览最小样式，配色走既有 token。 ══ */
 #files-view {
   position: absolute; inset: 0; overflow: auto;
@@ -2276,7 +2296,7 @@ body.result-mode #config-content input,body.result-mode #config-content select,b
   pointer-events: none;
   opacity: 0.55;
 }
-body.result-mode #config-content button:not(.plot-cta-btn) {
+body.result-mode #config-content button:not(.plot-open-btn) {
   pointer-events: none;
   opacity: 0.45;
 }
@@ -2600,10 +2620,6 @@ input:focus-visible,textarea:focus-visible { outline: none; }
   min-height: 1em; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; flex: 1 1 auto; min-width: 0;
 }
-.sweep-plot-row {
-  display: flex; align-items: center; gap: 8px; margin-top: 10px;
-}
-.sweep-plot-row .sweep-mon { min-width: 120px; }
 
 /* ── 扫参账（v2：GUI 表格直读 parameter_sweep_<名>/index.json）── */
 .sweep-accounts {

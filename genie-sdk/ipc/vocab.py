@@ -16,7 +16,7 @@ __all__ = [
     # words
     "OP_EXEC", "EV_READY", "EV_OUT", "EV_CFG", "EV_DONE",
     "OUT_KIND_ERROR", "OUT_KIND_PROGRESS",
-    "OUT_KIND_MATFIT", "OUT_KIND_MATLIB",
+    "OUT_KIND_MATFIT", "OUT_KIND_MATLIB", "OUT_KIND_DATASET",
     "OUT_KINDS",
     # constructors (one per message)
     "exec", "ready", "out", "cfg", "done",
@@ -50,8 +50,15 @@ OUT_KIND_MATFIT = "matfit"
 # Material-library name list (emitter = f.material_library; consumer = the
 # GUI's material dialog picker). Data = {materials: [name, ...]}.
 OUT_KIND_MATLIB = "matlib"
+# Plot data (emitter = f._plot_data, the internal GUI bridge; consumer =
+# the Visualize panel). Data = {rid, ok, view? | error? | needs_output?,
+# outputs?} — ``view`` is one JSON-safe 1-D/2-D slice of a /3 Dataset
+# (core.results.dataset_view); ``rid`` correlates the reply with the plot
+# that asked. Never a terminal line (text is empty).
+OUT_KIND_DATASET = "dataset"
 OUT_KINDS = frozenset({OUT_KIND_ERROR, OUT_KIND_PROGRESS,
-                       OUT_KIND_MATFIT, OUT_KIND_MATLIB})
+                       OUT_KIND_MATFIT, OUT_KIND_MATLIB,
+                       OUT_KIND_DATASET})
 
 
 # ── op (host → worker; built by session)──────────────────────────────

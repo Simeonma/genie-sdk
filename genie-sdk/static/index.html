@@ -202,7 +202,7 @@
       </main>
     </div>
 
-    <!-- Col 3: 3D 场景（2026-11-25 起独占右列：Visualize 空模块已摘除） -->
+    <!-- Col 3: 3D 场景（与 Visualize 同叶页签；Q68 重建画图面） -->
     <div id="scene-panel">
       <div id="scene-stage">
         <div id="three-container"></div>
@@ -234,9 +234,14 @@
       </div><!-- /scene-stage -->
     </div><!-- /scene-panel -->
 
-    <!-- Visualize/Plot 面（2026-11-25 摘除）：空模块占 58% 宽度且空态指向已删的
-         「新建 Plot」（inspector.js:47）。M8/L-43 重建时按面板页签形态加回，
-         不要复活空态教程。作业进度 chip 改住 Terminal 头（dock 收养）。 -->
+    <!-- Visualize：结果画图面（Q68 重建）。与 3D 同叶页签（默认不抢前台），
+         卡片右上 Plot 按钮 → Dock.activatePanel 顶起本面板并新建 plot。
+         空态即空，没有教程文案。 -->
+    <div id="visualize-panel">
+      <div id="viz-tabs" class="viz-tabs hidden" role="tablist"
+           aria-label="Plots"></div>
+      <div id="viz-body" class="viz-body"></div>
+    </div>
 
     <!-- 工作区文件面板已删（2026-11-24 清理）：上传/列表是 v1 遗产，
          Import 随 L-11（API 动词先行）重做 -->

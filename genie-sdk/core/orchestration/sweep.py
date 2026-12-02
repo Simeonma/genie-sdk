@@ -55,6 +55,26 @@ def _container(data, domain: str, name: str):
     return getattr(data, _GETTER[domain])(name)
 
 
+def _lead_names(names, per_dims) -> list:
+    """Sweep-axis names made distinct from a field's own dims.
+
+    A sweep parameter may share a name with a per-point axis (the test
+    sweep ``x`` over a monitor whose field also has an ``x`` axis). The
+    leading sweep axis is renamed ``<name> [sweep]`` for that field so
+    ``dims`` / ``coords`` stay one-to-one — without this the cube would
+    silently drop one of the two coordinates. Unique names are untouched.
+    """
+    used = set(per_dims)
+    out = []
+    for name in names:
+        label = name
+        while label in used:
+            label += " [sweep]"
+        used.add(label)
+        out.append(label)
+    return out
+
+
 def _first_domain(data, name: str):
     """Resolve a monitor's domain from the document itself (no guessing
     across the file): the first family that knows the name wins; none →
@@ -248,8 +268,10 @@ class Sweep:
         coords: dict = {}
         for key in fields:
             per_dims = list((getattr(first, "dims", {}) or {}).get(key) or [])
-            dims[key] = list(self.axis_names) + per_dims
-            c = dict(sweep)
+            lead = _lead_names(self.axis_names, per_dims)
+            dims[key] = lead + per_dims
+            c = {new: sweep[old] for old, new in zip(self.axis_names, lead)
+                 if old in sweep}
             c.update(core_results.axes_of(first, key))
             coords[key] = c
         return core_results.Dataset(

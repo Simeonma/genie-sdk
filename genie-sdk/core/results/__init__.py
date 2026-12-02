@@ -30,11 +30,12 @@ import numpy as np
 from .. import archive
 from .dataset import (ANALYSIS_DOMAIN, H5_FORMAT_PREFIX, Dataset, _DataBase,
                       axes_of, dataset_h5_bytes, make_dataset, to_dataset)
+from .view import dataset_view
 
 __all__ = ["H5_FORMAT_PREFIX", "SimData", "TimeResult", "FreqResult",
            "IndexResult", "ModeResult", "ModeExpansionResult", "Dataset",
            "make_dataset", "dataset_h5_bytes", "to_dataset", "axes_of",
-           "read_dataset_bytes",
+           "dataset_view", "read_dataset_bytes",
            "read_dataset",
            "ensure_supported_format", "read_monitor", "read_modes",
            "read_expansion", "modes_manifest", "open_result", "open_member"]
