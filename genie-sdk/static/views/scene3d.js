@@ -493,7 +493,7 @@ export class Scene3D {
     this._rulerLayer.textContent = "";
     this._rulerLabels = [];
     this._rulerPick = [-1, -1, -1];      /* 选棱迟滞记忆（新场景重来） */
-    const tickLen = maxDim * 0.022;
+    const tickLen = maxDim * 0.022;      /* 初值；_updateRulers 改成固定像素长 */
     const tickMat = new THREE.LineBasicMaterial({
       color: SCENE_PALETTE.DOMAIN.EDGE, transparent: true, opacity: 0.72,
       depthWrite: false,
@@ -509,58 +509,101 @@ export class Scene3D {
         mid[p2] += s2 * half[p2];
         const nDiv = 6;
         const pts = [];                    /* 7 根刻度线 = 7 个线段，1px 屏幕固定 */
+        const tickBases = [];
         for (let k = 0; k <= nDiv; k++) {
           const p = mid.slice();
           p[a] = center[a] - half[a] + (2 * half[a]) * k / nDiv;
           const q = p.slice();
           q[p1] += s1 * tickLen;
           pts.push(p[0], p[1], p[2], q[0], q[1], q[2]);
+          tickBases.push(new THREE.Vector3(p[0], p[1], p[2]));
         }
         const tickGeo = new THREE.BufferGeometry();
         tickGeo.setAttribute("position",
           new THREE.Float32BufferAttribute(pts, 3));
-        g.add(new THREE.LineSegments(tickGeo, tickMat));
+        const tickLine = new THREE.LineSegments(tickGeo, tickMat);
+        tickLine.frustumCulled = false;    /* 顶点每帧按屏幕长改写 */
+        g.add(tickLine);
         /* 读数（Q65，2026-12-02 站长拍）：每根 tick 一块数字牌，挂在自己的刻度
          * 外端、沿刻度方向外推——角上两条轴的牌各走各的方向，不再叠成一团；
          * 挤不下时按优先级让位（轴名 > 两端 > 离两端近的 tick）。轴名 + 单位
          * 是单独一块牌，挂棱中点、比数字靠外一排，所以永远不会压到数字。 */
         const tickDir = [0, 0, 0];
         tickDir[p1] = s1;                 /* 刻度朝向 = 这条棱所在盒面的外法向 */
+        const tickDirV = new THREE.Vector3(tickDir[0], tickDir[1], tickDir[2]);
         const labels = [];
-        const mkLabel = (cls, build, w, prio) => {
+        const tickLabels = [];
+        const mkLabel = (cls, build, base, prio) => {
           const el = document.createElement("span");
           el.className = "ruler-lbl" + (cls ? " " + cls : "");
           build(el);
           this._rulerLayer.appendChild(el);
-          const q = mid.slice();
-          q[a] = w;
-          q[p1] += s1 * tickLen;          /* 锚点 = 刻度外端 */
-          const item = { el, prio, anchor: new THREE.Vector3(q[0], q[1], q[2]),
-                         dir: new THREE.Vector3(...tickDir) };
+          const item = { el, prio, base: base.clone(),
+                         anchor: new THREE.Vector3(), sdx: 0, sdy: 0 };
           labels.push(item);
           this._rulerLabels.push(item);
+          return item;
         };
         for (let k = 0; k <= nDiv; k++) {
           const w = center[a] - half[a] + (2 * half[a]) * k / nDiv;
           const end = (k === 0 || k === nDiv);
-          mkLabel(null, (el) => { el.textContent = _fmtUm(w * 1e6); },
-                  w, end ? 1 : 2 + Math.min(k, nDiv - k));
+          tickLabels.push(mkLabel(null, (el) => {
+            el.textContent = _fmtUm(w * 1e6);
+          }, tickBases[k], end ? 1 : 2 + Math.min(k, nDiv - k)));
         }
-        mkLabel("axis", (el) => {
+        const axisBase = mid.slice();
+        axisBase[a] = center[a];
+        const axisLabel = mkLabel("axis", (el) => {
           const ax = document.createElement("i");
           ax.textContent = "xyz"[a];
           el.appendChild(ax);
           el.appendChild(document.createTextNode(" (µm)"));
-        }, center[a], 0);
-        this._rulerTickLen = tickLen;
+        }, new THREE.Vector3(axisBase[0], axisBase[1], axisBase[2]), 0);
         this.domainGroup.add(g);
-        variants.push({ group: g, labels,
-          mid: new THREE.Vector3(mid[0], mid[1], mid[2]) });
+        variants.push({ group: g, labels, mid: new THREE.Vector3(mid[0], mid[1], mid[2]),
+                        tickGeo, tickBases, tickDir: tickDirV, tickLabels,
+                        axisLabel });
       }
       sets.push(variants);
     }
     this._rulerSets = sets;
     this._updateRulers();
+  }
+
+  /* 刻度线长度 = 固定屏幕像素（与窗口成比例，不随缩放变）：每帧按这条棱
+   * 自己的相机投影把世界长度折算一次，7 根 tick 各自适配透视/正交。
+   * 标签锚点 = 当前刻度的屏幕外端，跟 tick 一起动。 */
+  _fitRulerTicks(v, toPx, W, H) {
+    const tickPx = Math.max(4, Math.min(8,
+      Math.round(Math.min(W, H) * 0.009)));
+    const pos = v.tickGeo.attributes.position;
+    const tmp = new THREE.Vector3();
+    const lenAt = (base) => {
+      const p = toPx(base);
+      const e = toPx(tmp.copy(base).add(v.tickDir));
+      const dx = e[0] - p[0], dy = e[1] - p[1];
+      const d = Math.hypot(dx, dy);
+      return { dx, dy, len: d > 0.01 ? tickPx / d : 0 };
+    };
+    let o = 0;
+    for (let i = 0; i < v.tickBases.length; i++) {
+      const base = v.tickBases[i];
+      const m = lenAt(base);
+      const q = base.clone().addScaledVector(v.tickDir, m.len);
+      pos.setXYZ(o++, base.x, base.y, base.z);
+      pos.setXYZ(o++, q.x, q.y, q.z);
+      const lb = v.tickLabels[i];
+      lb.anchor.copy(q);
+      lb.sdx = m.dx;
+      lb.sdy = m.dy;
+    }
+    const ab = v.axisLabel;
+    const am = lenAt(ab.base);
+    ab.anchor.copy(ab.base).addScaledVector(v.tickDir, am.len);
+    ab.sdx = am.dx;
+    ab.sdy = am.dy;
+    pos.needsUpdate = true;
+    v.tickGeo.computeBoundingSphere();
   }
 
   /* 相机一动（含窗口尺寸变化）：选棱 → 投影锚点 → 贴到覆盖层 → 版面避让。
@@ -602,13 +645,13 @@ export class Scene3D {
         v.group.visible = on;
         for (const lb of v.labels) lb.el.style.display = on ? "" : "none";
       });
-      shown.push(...variants[bestIdx].labels);
+      const v = variants[bestIdx];
+      this._fitRulerTicks(v, toPx, W, H);
+      shown.push(...v.labels);
     });
     /* 锚点 → 像素，沿**这条棱自己的刻度方向**外推：数字 14px、轴名 34px（两排，
      * 字母永不压数字）。刻度方向投影退化（正对相机）时退回"远离框心"。
      * 锚点跑到画布外的牌隐藏（24px 滞回带，贴边时不会闪）。 */
-    const L = this._rulerTickLen || 0;
-    const tmp = new THREE.Vector3();
     const cands = [];
     for (const lb of shown) {
       const p = toPx(lb.anchor);
@@ -616,8 +659,7 @@ export class Scene3D {
         lb.el.style.display = "none";
         continue;
       }
-      const q = toPx(tmp.copy(lb.anchor).addScaledVector(lb.dir, L * 0.5));
-      let dx = q[0] - p[0], dy = q[1] - p[1];
+      let dx = lb.sdx, dy = lb.sdy;
       if (Math.hypot(dx, dy) < 0.5) { dx = p[0] - cS[0]; dy = p[1] - cS[1]; }
       const len = Math.hypot(dx, dy) || 1;
       const push = lb.prio === 0 ? 34 : 14;

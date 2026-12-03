@@ -6,6 +6,7 @@ import { exec, post } from "../core/bus.js";
 import { jobProgress, refreshResultChip, resultStatus,
          setLastJobId } from "./result.js";
 import { ingestDatasets } from "./visualize.js";
+import { ingestMatlib } from "../views/material.js";
 
 import { $, py } from "./util.js";
 import { genieForgetUser } from "./api.js";
@@ -730,6 +731,7 @@ onBatch((snap, epochChanged) => {
   SessionSync.ingest(snap);
   if (snap.job_progress) feedJobProgress(snap.job_progress);
   if (snap.datasets && snap.datasets.length) ingestDatasets(snap.datasets);
+  if (snap.matlib) ingestMatlib(snap.matlib);
 });
 
 /* 窗口内刷新（2026-11-22）：Ctrl+R / F5 重载；Ctrl+N/O/S/Shift+S =

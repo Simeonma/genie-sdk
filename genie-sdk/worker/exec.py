@@ -130,6 +130,15 @@ class ExecContext:
         # 用当前 model 现绑一次再问，不吃 exec 段里的旧绑定。
         snap["doc"] = {"path": self.doc_path,
                        "dirty": bool(bind(self.model, self)._dirty())}
+        # 库材的拟合账（L-30）：库名 / 窗口 / 旋钮 / 上次质量报告。wire
+        # 不收 from_library，这层只进 GUI 快照——材料卡据此显示来源、
+        # 重拟合入口与结果（gui_snapshot 是视图，不是第二真源）。
+        mat_meta = (getattr(self, "api_state", None) or {}).get("mat_meta") or {}
+        if mat_meta:
+            for m in (snap.get("model") or {}).get("materials") or []:
+                mm = mat_meta.get((m or {}).get("name"))
+                if mm:
+                    m["meta"] = dict(mm)
         return _json_safe(snap)
 
     @staticmethod

@@ -11,6 +11,7 @@
 import { exec } from "../core/bus.js";
 import { Dock } from "./dock.js";
 import { py } from "./util.js";
+import { FormPanel } from "../views/form.js";
 
 const COMPONENTS = [["abs", "|value|"], ["real", "real"],
                     ["imag", "imag"], ["angle", "phase"]];
@@ -34,13 +35,17 @@ function activePlot() { return _plots.find((p) => p.id === _active) || null; }
 export function openPlot(src) {
   if (!src || !src.addr) return null;
   const id = "plot" + (++_seq);
-  const p = { id, name: "Plot " + _seq, src,
+  /* 页签名 = 数据源名字（monitor / analysis / sweep），不再叫 Plot N */
+  const base = src.name || src.addr;
+  let name = base, n = 1;
+  while (_plots.some((p) => p.name === name)) name = base + " (" + (++n) + ")";
+  const p = { id, name, src,
               output: src.output || null,
               outputs: src.outputs || null,
               view: null, error: "", loading: false,
               sel: { field: null, x: null, y: null, comp: "abs", log: false },
-              slices: {}, pending: false, queued: false, timer: 0,
-              queueTimer: 0 };
+              slices: {}, win: { x0: 0, x1: 1, y0: 0, y1: 1 },
+              pending: false, queued: false, timer: 0, queueTimer: 0 };
   _plots.push(p);
   _active = id;
   Dock.activatePanel("visualize-panel");
@@ -180,22 +185,34 @@ function renderTabs() {
   }
 }
 
-function _label(text) {
-  return el("span", "viz-field-label", text);
+/* 表格件：与 geometry / settings 卡同一套页面层（FormPanel._matrix），
+ * 不再自造第二条控件条。选择 = 下拉（mtx-sel），切片 = 滑块（mtx-range）。 */
+function _table(caption, cols, rows, min) {
+  const wrap = FormPanel._el("div", "tbl viz-tbl");
+  if (caption) wrap.appendChild(FormPanel._el("div", "mtx-cap", caption));
+  wrap.appendChild(FormPanel._matrix({ cols, rows, min }));
+  return wrap;
 }
 
-function _select(opts, val, onchange, aria) {
-  const s = el("select", "viz-sel");
+function _mtxSelect(opts, val, onchange, aria) {
+  const s = FormPanel._el("select", "mtx-sel");
   if (aria) s.setAttribute("aria-label", aria);
   for (const o of opts) {
-    const op = el("option", null, o[1]);
+    const op = document.createElement("option");
     op.value = o[0];
+    op.textContent = o[1];
     s.appendChild(op);
   }
   s.value = val == null ? "" : String(val);
   s.addEventListener("change", () => onchange(s.value));
   return s;
 }
+
+function _mtxText(text) {
+  return FormPanel._el("span", "mtx-txt", text);
+}
+
+function _resetWin(p) { p.win = { x0: 0, x1: 1, y0: 0, y1: 1 }; }
 
 function renderBody() {
   const host = document.getElementById("viz-body");
@@ -206,187 +223,185 @@ function renderBody() {
   const wrap = el("div", "viz-plot");
   host.appendChild(wrap);
 
-  /* 头：名字 + 来源 + Refresh（sweep 还有输出选择） */
-  const head = el("div", "viz-head");
-  head.appendChild(el("span", "viz-title", p.name));
-  head.appendChild(el("span", "viz-source", _sourceLabel(p)));
-  if (p.src.kind === "sweep") {
-    const outs = (p.outputs || p.src.outputs || []);
-    if (outs.length) {
-      const sel = _select(outs.map((o) => [o, o]), p.output,
-        (v) => {
-          p.output = v;
-          p.view = null;
-          p.sel = { field: null, x: null, y: null, comp: "abs", log: p.sel.log };
-          p.slices = {};
-          request(p);
-        }, "Sweep result to plot");
-      head.appendChild(_label("output"));
-      head.appendChild(sel);
-    } else {
-      head.appendChild(el("span", "viz-hint", "reading outputs…"));
-    }
-  }
+  /* 页签已经写了数据源名字，卡片里不再重复标题；只留 Refresh。 */
+  const actions = el("div", "viz-actions");
   const refresh = el("button", "mini viz-refresh", "Refresh");
   refresh.type = "button";
   refresh.title = "Re-read this result from the .gensim";
   refresh.addEventListener("click", () => request(p));
-  head.appendChild(refresh);
-  wrap.appendChild(head);
+  actions.appendChild(refresh);
+  wrap.appendChild(actions);
 
   if (p.error) wrap.appendChild(el("div", "viz-error", p.error));
 
   const v = p.view;
+  const tables = el("div", "viz-tables");
+  const cwrap = el("div", "viz-canvas-wrap");
+  const cv = el("canvas", "viz-canvas");
+  const foot = el("div", "viz-foot");
+  const zoomable = !!(v && v.dims.length);
+  const mount = () => {
+    if (tables.children.length) wrap.appendChild(tables);
+    cwrap.appendChild(cv);
+    if (zoomable) cwrap.appendChild(_zoomBar(p, cv));
+    wrap.appendChild(cwrap);
+    foot.appendChild(el("span", null, "field " + v.field
+      + (v.complex ? " · " + _compLabel(p.sel.comp) : "")));
+    const stride = Object.entries(v.stride || {});
+    if (stride.length)
+      foot.appendChild(el("span", null, "stride "
+        + stride.map(([a, s]) => a + "×" + s).join(", ")));
+    const range = _rangeText(v);
+    if (range) foot.appendChild(el("span", null, range));
+    if (v.values.some((x) => x == null))
+      foot.appendChild(el("span", null, "gray = no data"));
+    foot.appendChild(el("span", null, _shapeText(v)));
+    wrap.appendChild(foot);
+    if (zoomable) wireZoom(p, cv);
+    window.requestAnimationFrame(() => draw(p, cv));
+  };
+
   if (!v) {
     if (p.loading) wrap.appendChild(el("div", "viz-loading", "Loading…"));
     return;
   }
 
-  /* 标量输出（无轴）：只有字段/分量选择 + 一个数，没有 x/y/切片 */
+  /* 标量输出（无轴）：字段/分量 + 一个数，没有 x/y/切片 */
   if (!v.dims.length) {
-    if (v.fields.length > 1 || v.complex) {
-      const bar = el("div", "viz-controls");
-      if (v.fields.length > 1) {
-        bar.appendChild(_label("field"));
-        bar.appendChild(_select(v.fields.map((f) => [f.name, f.name]),
-          p.sel.field, (name) => {
-            p.sel.field = name;
-            p.sel.x = null;
-            p.sel.y = null;
-            p.slices = {};
-            request(p);
-          }, "Field"));
-      }
-      if (v.complex) {
-        bar.appendChild(_label("component"));
-        bar.appendChild(_select(COMPONENTS, p.sel.comp, (c) => {
-          p.sel.comp = c;
+    const cells = [];
+    const cols = [];
+    if (v.fields.length > 1) {
+      cols.push({ label: "field" });
+      cells.push(_mtxSelect(v.fields.map((f) => [f.name, f.name]),
+        p.sel.field, (name) => {
+          p.sel.field = name;
+          p.sel.x = null;
+          p.sel.y = null;
+          p.slices = {};
+          _resetWin(p);
           request(p);
-        }, "Complex component"));
-      }
-      wrap.appendChild(bar);
+        }, "Field"));
     }
-    const cwrap = el("div", "viz-canvas-wrap");
-    const cv = el("canvas", "viz-canvas");
-    cwrap.appendChild(cv);
-    wrap.appendChild(cwrap);
-    const foot = el("div", "viz-foot");
-    foot.appendChild(el("span", null, "field " + v.field
-      + (v.complex ? " · " + _compLabel(p.sel.comp) : "")));
-    wrap.appendChild(foot);
-    window.requestAnimationFrame(() => draw(p, cv));
+    if (v.complex) {
+      cols.push({ label: "component" });
+      cells.push(_mtxSelect(COMPONENTS, p.sel.comp, (c) => {
+        p.sel.comp = c;
+        _resetWin(p);
+        request(p);
+      }, "Complex component"));
+    }
+    if (cols.length) tables.appendChild(_table("Value", cols, [{ cells }]));
+    mount();
     return;
   }
 
-  /* 控件：字段 / x / y / 分量 / 标度 */
-  const bar = el("div", "viz-controls");
-  bar.appendChild(_label("field"));
-  bar.appendChild(_select(v.fields.map((f) => [f.name, f.name]), p.sel.field,
-    (name) => {
+  /* 扫参：输出选择（点档里的 analysis / monitor） */
+  if (p.src.kind === "sweep") {
+    const outs = (p.outputs || p.src.outputs || []);
+    if (outs.length) {
+      tables.appendChild(_table("Sweep result", [{ label: "output" }], [{
+        cells: [_mtxSelect(outs.map((o) => [o, o]), p.output, (out) => {
+          p.output = out;
+          p.view = null;
+          p.sel = { field: null, x: null, y: null, comp: "abs",
+                    log: p.sel.log };
+          p.slices = {};
+          _resetWin(p);
+          request(p);
+        }, "Sweep result to plot")],
+      }]));
+    } else {
+      tables.appendChild(el("div", "viz-hint", "reading outputs…"));
+    }
+  }
+
+  /* 轴表：field / x / y 一行（与 geometry 的 Position / Shape 同构） */
+  const fm = v.fields.find((f) => f.name === v.field) || {};
+  const fieldSel = _mtxSelect(v.fields.map((f) => [f.name, f.name]),
+    p.sel.field, (name) => {
       p.sel.field = name;
       p.sel.x = null;
       p.sel.y = null;
       p.slices = {};
+      _resetWin(p);
       request(p);
-    }, "Field"));
-  bar.appendChild(_label("x"));
-  bar.appendChild(_select(v.dims.map((a) => [a, a]), p.sel.x || "",
-    (a) => {
-      p.sel.x = a || null;
-      if (p.sel.y === a) p.sel.y = null;
-      if (a) delete p.slices[a];
-      request(p);
-    }, "X axis"));
+    }, "Field");
+  const xSel = _mtxSelect(v.dims.map((a) => [a, a]), p.sel.x || "", (a) => {
+    p.sel.x = a || null;
+    if (p.sel.y === a) p.sel.y = null;
+    if (a) delete p.slices[a];
+    _resetWin(p);
+    request(p);
+  }, "X axis");
   const yOpts = [["", "(line)"]].concat(
     v.dims.filter((a) => a !== p.sel.x).map((a) => [a, a]));
-  bar.appendChild(_label("y"));
-  bar.appendChild(_select(yOpts, p.sel.y || "", (a) => {
+  const ySel = _mtxSelect(yOpts, p.sel.y || "", (a) => {
     p.sel.y = a || null;
     if (a) delete p.slices[a];
+    _resetWin(p);
     request(p);
-  }, "Y axis"));
-  const fm = v.fields.find((f) => f.name === v.field) || {};
+  }, "Y axis");
+  tables.appendChild(_table("Axes",
+    [{ label: "field" }, { label: "x" }, { label: "y" }],
+    [{ cells: [fieldSel, xSel, ySel] }]));
+
+  /* 显示表：分量 / 标度 */
+  const dcols = [], dcells = [];
   if (fm.complex) {
-    bar.appendChild(_label("component"));
-    bar.appendChild(_select(COMPONENTS, p.sel.comp, (c) => {
+    dcols.push({ label: "component" });
+    dcells.push(_mtxSelect(COMPONENTS, p.sel.comp, (c) => {
       p.sel.comp = c;
+      _resetWin(p);
       request(p);
     }, "Complex component"));
   }
-  bar.appendChild(_label("scale"));
-  bar.appendChild(_select([["linear", "linear"], ["log", "log10"]],
+  dcols.push({ label: "scale" });
+  dcells.push(_mtxSelect([["linear", "linear"], ["log", "log10"]],
     p.sel.log ? "log" : "linear", (s) => {
       p.sel.log = s === "log";
+      _resetWin(p);
       drawActive();
     }, "Value scale"));
-  wrap.appendChild(bar);
+  tables.appendChild(_table("Display", dcols, [{ cells: dcells }]));
 
-  /* 切片：未画成 x/y 的轴，缺省峰值、可手动拖 */
+  /* 切片表：未画成 x/y 的轴 = 行；滑块 + 当前值 + 回峰值 */
   const sliced = v.dims.filter((a) => a !== p.sel.x && a !== p.sel.y);
   if (sliced.length) {
-    const sl = el("div", "viz-slices");
-    for (const a of sliced) {
+    const rows = sliced.map((a) => {
       const n = v.sizes[a] || 1;
       const cur = p.slices[a] != null ? p.slices[a] : (v.slices[a] || 0);
-      const row = el("span", "viz-slice");
-      row.appendChild(_label(a + " = " + _sliceText(v, a, cur, n)));
-      if (n > 1) {
-        const r = el("input", "viz-range");
-        r.type = "range";
-        r.min = "0";
-        r.max = String(n - 1);
-        r.step = "1";
-        r.value = String(cur);
-        r.setAttribute("aria-label", "Slice " + a);
-        const val = row.firstChild;
-        r.addEventListener("input", () => {
-          val.textContent = a + " = " + _sliceText(v, a, +r.value, n);
-        });
-        r.addEventListener("change", () => {
-          p.slices[a] = +r.value;
-          request(p);
-        });
-        row.appendChild(r);
-        const peak = el("button", "mini viz-peak", "peak");
-        peak.type = "button";
-        peak.title = "Back to the peak slice";
-        peak.addEventListener("click", () => {
-          delete p.slices[a];
-          request(p);
-        });
-        row.appendChild(peak);
-      }
-      sl.appendChild(row);
-    }
-    wrap.appendChild(sl);
+      const val = _mtxText(_sliceText(v, a, cur, n));
+      if (n <= 1)
+        return { label: a, cells: [_mtxText("—"), val, _mtxText("")] };
+      const r = FormPanel._el("input", "mtx-range");
+      r.type = "range";
+      r.min = "0";
+      r.max = String(n - 1);
+      r.step = "1";
+      r.value = String(cur);
+      r.setAttribute("aria-label", "Slice " + a);
+      r.addEventListener("input", () => {
+        val.textContent = _sliceText(v, a, +r.value, n);
+      });
+      r.addEventListener("change", () => {
+        p.slices[a] = +r.value;
+        request(p);
+      });
+      const peak = FormPanel._el("button", "mini viz-peak", "peak");
+      peak.type = "button";
+      peak.title = "Back to the peak slice";
+      peak.addEventListener("click", () => {
+        delete p.slices[a];
+        request(p);
+      });
+      return { label: a, cells: [r, val, peak] };
+    });
+    const cols = [{ label: "position" }, { label: "value" },
+                  { label: "", w: 52 }];
+    tables.appendChild(_table("Slices", cols, rows));
   }
 
-  const cwrap = el("div", "viz-canvas-wrap");
-  const cv = el("canvas", "viz-canvas");
-  cwrap.appendChild(cv);
-  wrap.appendChild(cwrap);
-  const foot = el("div", "viz-foot");
-  foot.appendChild(el("span", null, "field " + v.field
-    + (v.complex ? " · " + _compLabel(p.sel.comp) : "")));
-  const stride = Object.entries(v.stride || {});
-  if (stride.length)
-    foot.appendChild(el("span", null, "stride "
-      + stride.map(([a, s]) => a + "×" + s).join(", ")));
-  const range = _rangeText(v);
-  if (range) foot.appendChild(el("span", null, range));
-  if (v.values.some((x) => x == null))
-    foot.appendChild(el("span", null, "gray = no data"));
-  foot.appendChild(el("span", null, _shapeText(v)));
-  wrap.appendChild(foot);
-  window.requestAnimationFrame(() => draw(p, cv));
-}
-
-function _sourceLabel(p) {
-  const s = p.src;
-  if (s.kind === "sweep")
-    return "Sweep " + s.name + (p.output ? " · " + p.output : "");
-  if (s.kind === "analysis") return "Analysis " + s.name;
-  return s.addr;
+  mount();
 }
 
 function _compLabel(c) {
@@ -427,6 +442,99 @@ function drawActive() {
   if (!p || !p.view) return;
   const cv = document.querySelector(".viz-canvas");
   if (cv) draw(p, cv);
+}
+
+/* 视图窗口 = 全量域的归一化子区间（0..1；y 的 0 在底）。
+ * 缩放/平移只改窗口，不重取样、不改数据；坐标刻度跟着窗口走。 */
+function _clampWin(w) {
+  const MIN = 0.002;
+  let xw = Math.min(1, Math.max(MIN, w.x1 - w.x0));
+  let yw = Math.min(1, Math.max(MIN, w.y1 - w.y0));
+  w.x0 = Math.min(Math.max(0, w.x0), 1 - xw);
+  w.x1 = w.x0 + xw;
+  w.y0 = Math.min(Math.max(0, w.y0), 1 - yw);
+  w.y1 = w.y0 + yw;
+  return w;
+}
+
+function _zoomAt(p, factor, fx, fy) {
+  const w = p.win;
+  const xw = w.x1 - w.x0, yw = w.y1 - w.y0;
+  const xc = w.x0 + xw * fx, yc = w.y0 + yw * fy;
+  const nxw = Math.min(1, Math.max(0.002, xw * factor));
+  const nyw = Math.min(1, Math.max(0.002, yw * factor));
+  w.x0 = xc - nxw * fx;
+  w.x1 = w.x0 + nxw;
+  w.y0 = yc - nyw * fy;
+  w.y1 = w.y0 + nyw;
+  _clampWin(w);
+}
+
+function _panWin(p, dx, dy) {
+  const w = p.win;
+  const xw = w.x1 - w.x0, yw = w.y1 - w.y0;
+  w.x0 -= dx * xw;
+  w.x1 -= dx * xw;
+  w.y0 += dy * yw;
+  w.y1 += dy * yw;
+  _clampWin(w);
+}
+
+function _zoomBar(p, cv) {
+  const bar = el("div", "viz-zoom");
+  const mk = (label, title, fn) => {
+    const b = el("button", "mini viz-zoom-btn", label);
+    b.type = "button";
+    b.title = title;
+    b.setAttribute("aria-label", title);
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      fn();
+      draw(p, cv);
+    });
+    bar.appendChild(b);
+  };
+  mk("+", "Zoom in", () => _zoomAt(p, 0.8, 0.5, 0.5));
+  mk("−", "Zoom out", () => _zoomAt(p, 1.25, 0.5, 0.5));
+  mk("⟲", "Reset view", () => _resetWin(p));
+  return bar;
+}
+
+function wireZoom(p, cv) {
+  cv.style.touchAction = "none";
+  cv.style.cursor = "grab";
+  cv.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = cv.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    const fx = (e.clientX - r.left) / r.width;
+    const fy = 1 - (e.clientY - r.top) / r.height;
+    _zoomAt(p, e.deltaY < 0 ? 0.82 : 1.22, fx, fy);
+    draw(p, cv);
+  }, { passive: false });
+  cv.addEventListener("dblclick", () => {
+    _resetWin(p);
+    draw(p, cv);
+  });
+  let drag = null;
+  cv.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    drag = { x: e.clientX, y: e.clientY, win: Object.assign({}, p.win) };
+    try { cv.setPointerCapture(e.pointerId); } catch { /* older WebView */ }
+    cv.style.cursor = "grabbing";
+  });
+  cv.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const r = cv.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    p.win = Object.assign({}, drag.win);
+    _panWin(p, (e.clientX - drag.x) / r.width,
+            (e.clientY - drag.y) / r.height);
+    draw(p, cv);
+  });
+  const end = () => { drag = null; cv.style.cursor = "grab"; };
+  cv.addEventListener("pointerup", end);
+  cv.addEventListener("pointercancel", end);
 }
 
 function draw(p, canvas) {
@@ -498,11 +606,19 @@ function _drawLine(ctx, v, p, M, pw, ph) {
   const vals = _vals(p, v);
   const [lo, hi] = _extent(vals);
   const pad = (hi - lo) * PAD;
-  const y0 = lo - pad, y1 = hi + pad;
+  const full0 = lo - pad, full1 = hi + pad;
+  const w = p.win;
+  const y0 = full0 + (full1 - full0) * w.y0;
+  const y1 = full0 + (full1 - full0) * w.y1;
   const n = vals.length;
-  const X = (i) => M.l + (n <= 1 ? pw / 2 : pw * i / (n - 1));
+  const xw = Math.max(1e-9, w.x1 - w.x0);
+  const X = (i) => M.l + (n <= 1 ? pw / 2 : ((i / (n - 1)) - w.x0) / xw * pw);
   const Y = (y) => M.t + ph - (y - y0) / (y1 - y0) * ph;
   _grid(ctx, M, pw, ph);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(M.l, M.t, pw, ph);
+  ctx.clip();
   ctx.strokeStyle = "#1f62b0";
   ctx.lineWidth = 1.6;
   ctx.lineJoin = "round";
@@ -515,8 +631,9 @@ function _drawLine(ctx, v, p, M, pw, ph) {
     else ctx.lineTo(px, py);
   }
   ctx.stroke();
-  _ticksValues(ctx, M, pw, ph, lo, hi, p);
-  _ticksCoords(ctx, v, v.axes[0], M, pw, ph, "x");
+  ctx.restore();
+  _ticksValues(ctx, M, pw, ph, y0, y1, p);
+  _ticksCoords(ctx, v, v.axes[0], M, pw, ph, "x", w);
 }
 
 function _drawMap(ctx, v, p, M, pw, ph) {
@@ -529,6 +646,11 @@ function _drawMap(ctx, v, p, M, pw, ph) {
     ctx.fillText("map shape mismatch", M.l, M.t + 16);
     return;
   }
+  const w = p.win;
+  const sx = Math.max(0, Math.min(nx - 1, Math.floor(w.x0 * nx)));
+  const sy = Math.max(0, Math.min(ny - 1, Math.floor(w.y0 * ny)));
+  const sw = Math.max(1, Math.min(nx - sx, Math.ceil((w.x1 - w.x0) * nx)));
+  const sh = Math.max(1, Math.min(ny - sy, Math.ceil((w.y1 - w.y0) * ny)));
   const [lo, hi] = _extent(vals);
   const off = document.createElement("canvas");
   off.width = nx; off.height = ny;
@@ -552,10 +674,10 @@ function _drawMap(ctx, v, p, M, pw, ph) {
   ctx.translate(M.l, M.t + ph);
   ctx.scale(1, -1);
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(off, 0, 0, pw, ph);
+  ctx.drawImage(off, sx, sy, sw, sh, 0, 0, pw, ph);
   ctx.restore();
-  _ticksCoords(ctx, v, v.axes[0], M, pw, ph, "x");
-  _ticksCoords(ctx, v, v.axes[1], M, pw, ph, "y");
+  _ticksCoords(ctx, v, v.axes[0], M, pw, ph, "x", w);
+  _ticksCoords(ctx, v, v.axes[1], M, pw, ph, "y", w);
 }
 
 function _ticksValues(ctx, M, pw, ph, lo, hi, p) {
@@ -571,28 +693,44 @@ function _ticksValues(ctx, M, pw, ph, lo, hi, p) {
   }
 }
 
-function _ticksCoords(ctx, v, axis, M, pw, ph, dir) {
+function _ticksCoords(ctx, v, axis, M, pw, ph, dir, win) {
   const xs = v.coords[axis] || [];
   if (!xs.length) return;
-  const [k, unit] = _axisScale(v, axis);
-  const step = xs.length <= 1 ? 0 : Math.min(4, xs.length - 1);
+  const [k] = _axisScale(v, axis);
+  const w = win || { x0: 0, x1: 1, y0: 0, y1: 1 };
+  const n = xs.length;
+  const at = (f) => {
+    if (n <= 1) return Number(xs[0]);
+    const u = Math.min(n - 1, Math.max(0, f * (n - 1)));
+    const i0 = Math.floor(u), i1 = Math.min(n - 1, i0 + 1);
+    return Number(xs[i0]) + (Number(xs[i1]) - Number(xs[i0])) * (u - i0);
+  };
   ctx.fillStyle = "#475569";
   ctx.font = "10px system-ui, sans-serif";
+  let last = null;
   if (dir === "x") {
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    for (let i = 0; i <= step; i++) {
-      const j = step ? Math.round((xs.length - 1) * i / step) : 0;
-      const x = M.l + (step ? pw * i / step : pw / 2);
-      ctx.fillText(_fmtNum(xs[j] * k), x, M.t + ph + 6);
+    for (let i = 0; i <= 4; i++) {
+      const f = w.x0 + (w.x1 - w.x0) * i / 4;
+      const val = at(f) * k;
+      const x = M.l + (n <= 1 ? pw / 2 : pw * i / 4);
+      const txt = _fmtNum(val);
+      if (txt === last) continue;
+      last = txt;
+      ctx.fillText(txt, x, M.t + ph + 6);
     }
   } else {
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    for (let i = 0; i <= step; i++) {
-      const j = step ? Math.round((xs.length - 1) * i / step) : 0;
-      const y = M.t + ph * (step ? 1 - i / step : 0.5);
-      ctx.fillText(_fmtNum(xs[j] * k), M.l - 6, y);
+    for (let i = 0; i <= 4; i++) {
+      const f = w.y0 + (w.y1 - w.y0) * i / 4;
+      const val = at(f) * k;
+      const y = M.t + ph * (n <= 1 ? 0.5 : 1 - i / 4);
+      const txt = _fmtNum(val);
+      if (txt === last) continue;
+      last = txt;
+      ctx.fillText(txt, M.l - 6, y);
     }
   }
 }

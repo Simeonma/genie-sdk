@@ -45,7 +45,7 @@ from pathlib import Path
 
 import numpy as np
 
-from genie import ipc
+from genie import ipc, paths
 from genie.core import archive
 from genie.core import material as core_material
 from genie.core import results as core_results
@@ -287,7 +287,8 @@ class Surface:
                 raise ValueError(
                     f"add_material(type='library') needs library=<name>, e.g. "
                     f"library='Si'")
-            if library not in core_material.list_library_materials():
+            if library not in core_material.list_library_materials(
+                    paths.library()):
                 raise ValueError(
                     f"library {library!r} is not in the local n-k library "
                     f"(use genie.list_library_materials())")
@@ -519,7 +520,8 @@ class Surface:
                                           "max_poles", "imaginary_weight",
                                           "make_passive"):
                 if k == "library":
-                    if v not in core_material.list_library_materials():
+                    if v not in core_material.list_library_materials(
+                            paths.library()):
                         raise ValueError(
                             f"{t.addr()}.library: {v!r} is not in the local "
                             f"n-k library")
@@ -1174,7 +1176,7 @@ class Surface:
                 f"material.{name}: no fit window — set band=(lo, hi) in "
                 f"metres, or add a simulation source first")
         lib = meta["library"]
-        tables = core_material._load_axes(lib)
+        tables = core_material._load_axes(lib, user_dir=paths.library())
         # Q39: three axes, one fit each — the same table object fits once
         # (iso); the report is the constant three-key dict {"x","y","z"}.
         fitted: dict = {}

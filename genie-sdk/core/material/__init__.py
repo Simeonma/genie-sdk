@@ -65,6 +65,19 @@ __all__ = ["fit_nk", "assemble_nk", "load_nk",
 _DATA_DIR = Path(__file__).resolve().parents[2] / "resources" / "materials"
 
 
+def _library_dirs(user_dir=None) -> list[Path]:
+    """Search order: **user library first** (the caller supplies its
+    location — core is environment-free by contract, so the worker passes
+    ``paths.library()``), then the bundled read-only library. A user file
+    shadows a bundled one of the same name (the user's own measurement
+    wins); the bundled files are never written."""
+    out: list[Path] = []
+    if user_dir is not None:
+        out.append(Path(user_dir))
+    out.append(_DATA_DIR)
+    return out
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Library loading (load_nk / list_library_materials)
 # ═══════════════════════════════════════════════════════════════════════════
@@ -80,13 +93,17 @@ def _check_material_name(name) -> None:
             f"separators), got {name!r}")
 
 
-def list_library_materials() -> list[str]:
-    """All library names in the locally bundled n-k library (sorted; works offline)."""
-    try:
-        files = list(_DATA_DIR.glob("*.yml"))
-    except OSError:
-        return []
-    return sorted(f.stem for f in files)
+def list_library_materials(user_dir=None) -> list[str]:
+    """All library names: the bundled n-k library **plus the caller's user
+    library** (merged, sorted, deduplicated; works offline). A user file
+    shadows a bundled one of the same name."""
+    names: set[str] = set()
+    for d in _library_dirs(user_dir):
+        try:
+            names.update(f.stem for f in d.glob("*.yml"))
+        except OSError:
+            continue
+    return sorted(names)
 
 
 def _scan_entries(raw_text: str, src: str = "") -> list[dict]:
@@ -260,7 +277,7 @@ def _parse_entry(entry: dict, src: str):
 _AXIS_KEYS = ("x", "y", "z")
 
 
-def _load_raw(name: str):
+def _load_raw(name: str, user_dir=None):
     """Library name → ``{axis: (wl_um, n, k)}``; **missing file =
     None, broken file = ValueError** (the two failures are reported
     separately). An iso material = a single key ``''`` (unlabeled
@@ -268,8 +285,13 @@ def _load_raw(name: str):
     (the o/e vocabulary was baked into axis labels at import,
     2026-11-22 — it lives only in the importer's curation)."""
     _check_material_name(name)
-    path = _DATA_DIR / (name + ".yml")
-    if not path.exists():
+    path = None
+    for d in _library_dirs(user_dir):
+        cand = d / (name + ".yml")
+        if cand.exists():
+            path = cand
+            break
+    if path is None:
         return None
     raw_text = path.read_text(encoding="utf-8")
     entries = _scan_entries(raw_text, src=str(path))
@@ -294,13 +316,13 @@ def _load_raw(name: str):
     return comps
 
 
-def _load_axes(name: str):
+def _load_axes(name: str, user_dir=None):
     """Library name → ``{axis: (wl_m, n, k)}`` for **all three axes**
     (the one address that knows how many distinct tables a material
     has). Iso = the same table object on x/y/z (no copies); an
     anisotropic file must cover all three axes or the error names the
     missing ones."""
-    comps = _load_raw(name)
+    comps = _load_raw(name, user_dir=user_dir)
     if comps is None:
         raise ValueError(
             f"library {name!r} not found in the local n-k library — "
@@ -324,7 +346,7 @@ def _to_m(arr):
             np.asarray(n, dtype=float), np.asarray(k, dtype=float))
 
 
-def load_nk(name, axis=None):
+def load_nk(name, axis=None, user_dir=None):
     """Library name → raw n-k data ``(wl_m, n, k)`` (**direct pick when
     unambiguous, otherwise error listing options**).
 
@@ -343,7 +365,7 @@ def load_nk(name, axis=None):
         not naming one on an anisotropic material, or naming a wrong
         one (options listed). Messages are always English.
     """
-    comps = _load_raw(name)
+    comps = _load_raw(name, user_dir=user_dir)
     if comps is None:
         raise ValueError(
             f"library {name!r} not found in the local n-k library — "

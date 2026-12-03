@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import os
 
-__all__ = ["home", "plate", "host_state", "cred", "studio_log"]
+__all__ = ["home", "plate", "host_state", "cred", "studio_log",
+           "library"]
 
 _DEFAULT_HOME = os.path.join("~", ".genie")
 
@@ -40,3 +41,12 @@ def cred() -> str:
 def studio_log() -> str:
     """`genie-studio`（无控制台入口）的日志：没有 stdout，启动信息与失败都落这里。"""
     return os.path.join(home(), "logs", "studio.log")
+
+
+def library() -> str:
+    """用户自己的 n-k 材料库（`GENIE_HOME/library/`，每份一个 `.yml`）。
+
+    与随包内置库（`resources/materials/`，只读）合并成一个库：同名时
+    用户库优先（用户的测量数据遮蔽内置版本）。Studio 的 Manage library
+    只增删这里，包内库永不被写。"""
+    return os.path.join(home(), "library")

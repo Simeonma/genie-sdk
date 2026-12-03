@@ -1591,6 +1591,95 @@ export const FormPanel = {
         const DEFAULT_POLE = { kind: "lorentz",
           omega_0: 1.8849555921538759e15, delta_eps: 1.0,
           gamma: 1.8849555921538759e13 };
+
+        /* 库材（2026-12-03 站长拍，L-30 解）：来源、拟合参数、结果都在
+         * 这张卡里。参数写腿 = set(addr, band/tolerance/max_poles/
+         * make_passive)（任何改动都作废上次质量）；Fit now = 重拟一次。 */
+        const libMeta = mt.meta || null;
+        if (libMeta && libMeta.library) {
+          const sec = this._msec("mat" + i + ":lib",
+            "Library · " + libMeta.library, false);
+          inner.appendChild(sec.head); inner.appendChild(sec.body);
+          const band = Array.isArray(libMeta.band) && libMeta.band.length === 2
+            ? libMeta.band : null;
+          const loNm = band ? band[0] * 1e9 : 400;
+          const hiNm = band ? band[1] * 1e9 : 800;
+          const commitMeta = (fields) => {
+            const parts = Object.entries(fields)
+              .map(([k, v]) => k + "=" + v).join(", ");
+            exec("genie.set(" + JSON.stringify(addr) + ", " + parts + ")",
+              { echo: false }).catch(() => {});
+          };
+          const commitBand = (lo, hi) => commitMeta({
+            band: "(" + (Number(lo) * 1e-9) + ", " + (Number(hi) * 1e-9) + ")",
+          });
+          const numCtrl = (value, onSet, aria) => ({
+            kind: "num", value, aria,
+            onSet: (v) => { if (typeof v === "number") onSet(v); },
+          });
+          this._item({}, {
+            type: "row", label: "Fit window (nm)",
+            controls: [
+              numCtrl(Number(loNm.toPrecision(6)),
+                (v) => commitBand(v, hiNm), "fit window start (nm)"),
+              numCtrl(Number(hiNm.toPrecision(6)),
+                (v) => commitBand(loNm, v), "fit window end (nm)"),
+            ],
+          }, sec.body);
+          for (const [label, key, hint] of [
+            ["Max poles", "max_poles", null],
+            ["Tolerance", "tolerance", null],
+          ]) {
+            this._item({}, {
+              type: "row", label,
+              controls: [numCtrl(Number(libMeta[key]),
+                (v) => commitMeta({ [key]: v }), label)],
+            }, sec.body);
+          }
+          const passiveOn = libMeta.make_passive === true;
+          const passiveCtrl = document.createElement("input");
+          passiveCtrl.type = "checkbox";
+          passiveCtrl.checked = passiveOn;
+          passiveCtrl.addEventListener("change", () => {
+            commitMeta({ make_passive: passiveCtrl.checked ? "True" : "False" });
+          });
+          sec.body.appendChild(this._row("Make passive", passiveCtrl));
+          this._item({}, {
+            type: "row", label: "Fit",
+            controls: [{ kind: "button", text: "Fit now",
+              title: "Fit this library material now (genie.fit_material)",
+              onClick: () => exec("genie.fit_material("
+                + JSON.stringify(mt.name) + ")", { echo: true }).catch(() => {}) }],
+          }, sec.body);
+          const q = libMeta.quality || null;
+          if (q) {
+            const groups = [];
+            for (const ax of ["x", "y", "z"]) {
+              const r = q[ax];
+              if (!r) continue;
+              const g = groups.find((x) =>
+                x.rms === r.rms && x.n_poles === r.n_poles
+                && x.passive === r.passive);
+              if (g) g.axes.push(ax);
+              else groups.push(Object.assign({ axes: [ax] }, r));
+            }
+            for (const g of groups) {
+              const line = "[" + g.axes.join("/") + "] " + g.n_poles
+                + " pole(s) · ε-RMS " + Number(g.rms).toPrecision(3)
+                + " · " + (g.passive ? "passive" : "NOT passive")
+                + " · coverage " + (Number(g.coverage) * 100).toFixed(0) + "%";
+              sec.body.appendChild(this._el("div", "note", line));
+              if (g.warnings && g.warnings.length) {
+                sec.body.appendChild(this._el("div", "note",
+                  "⚠ " + g.warnings.join(" · ")));
+              }
+            }
+          } else {
+            sec.body.appendChild(this._el("div", "note",
+              "Not fitted yet — press Fit now"));
+          }
+        }
+
         /* 每行一个 pole（2026-11-29 站长拍）：列 = kind / ω₀ / ω_p / Δε /
          * γ / ✕。lorentz 行填 ω₀+Δε、drude 行填 ω_p（另一组留空）。
          * 形态按轴分组：无 axis pole → 一张 iso 表；有 → x/y/z 三张表。 */

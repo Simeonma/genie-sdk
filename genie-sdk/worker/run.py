@@ -48,7 +48,7 @@ import numpy as np
 
 import genie as _genie_pkg
 
-from genie import ipc
+from genie import ipc, paths
 from genie.core import archive
 from genie.core import material as core_material
 from genie.core import results as core_results
@@ -308,7 +308,8 @@ class Genie:
         """Local n-k library → (wl_m, n, k) (iso taken directly;
         anisotropic materials must name the axis explicitly — single
         returns directly, multiple errors out)."""
-        return core_material.load_nk(name, axis=axis)
+        return core_material.load_nk(name, axis=axis,
+                                     user_dir=paths.library())
 
     def _fit_preview(self, name, band=None, max_poles=10, make_passive=False,
                     tolerance=0.1):
@@ -326,7 +327,7 @@ class Genie:
         three; the GUI draws one plot per entry. Same fit knobs for every
         table (no per-axis knobs — no consumer).
         """
-        tables = core_material._load_axes(name)
+        tables = core_material._load_axes(name, user_dir=paths.library())
         seen: dict = {}
         fits: list = []
         for ax in ("x", "y", "z"):
@@ -365,21 +366,47 @@ class Genie:
         return payload
 
     def _material_library(self):
-        """Local library names for the GUI picker → emits
-        ``out(kind="matlib")`` and returns the same list (script / agent).
+        """Local library rows for the GUI pickers → emits
+        ``out(kind="matlib")`` and returns the names (script / agent keep
+        the plain list).
 
+        Each row = ``{name, source}`` where source is ``user`` (lives in
+        ``GENIE_HOME/library/``) or ``builtin`` (shipped; read-only).
         Lives on the worker (not a host route): the host is barred from
         importing ``genie.core`` (test_host_purity), and the library is the
         one source of truth for names.
         """
-        names = list(core_material.list_library_materials())
+        from genie.core.material import userlib
+        names = list(core_material.list_library_materials(paths.library()))
+        rows = [{"name": n, "source": userlib.entry_source(n,
+                                                          user_dir=paths.library())}
+                for n in names]
         self._env.emit(ipc.out("material library", kind=ipc.OUT_KIND_MATLIB,
-                               data={"materials": names}))
+                               data={"materials": rows}))
         return names
 
+    def _library_import(self, path, name=None, unit="nm", sheet=None):
+        """Manage library → import an n-k file into the user library.
+
+        Emits a fresh ``matlib`` row list so open dialogs refresh; returns
+        the entry name (script / agent).
+        """
+        from genie.core.material import userlib
+        got = userlib.import_nk(path, name=name, unit=unit, sheet=sheet,
+                                user_dir=paths.library())
+        self._material_library()
+        return got
+
+    def _library_delete(self, name):
+        """Manage library → delete a **user** entry (built-ins refused)."""
+        from genie.core.material import userlib
+        got = userlib.remove_user_entry(name, user_dir=paths.library())
+        self._material_library()
+        return got
+
     def list_library_materials(self):
-        """Local library material names (sorted)."""
-        return core_material.list_library_materials()
+        """Local library material names (sorted; bundled + user library)."""
+        return core_material.list_library_materials(paths.library())
 
     # -- internal primitives (for driver orchestration, silent throughout)-------------------
 

@@ -898,33 +898,49 @@ input::placeholder,textarea::placeholder {
 .viz-plot {
   flex: 1 1 auto; min-width: 0; min-height: 0;
   display: flex; flex-direction: column; padding: 8px 10px; gap: 6px;
+  overflow: hidden;
 }
-.viz-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.viz-title { font-size: var(--fs-sm); font-weight: 600; color: var(--text-primary); }
-.viz-source { font-size: var(--fs-xs); color: var(--text-secondary); }
+.viz-actions { display: flex; justify-content: flex-end; flex: 0 0 auto; }
 .viz-hint { font-size: var(--fs-2xs); color: var(--text-muted); }
-.viz-refresh { margin-left: auto; height: 24px; }
-.viz-controls {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
-  padding: 4px 0; border-top: 1px solid var(--border-soft);
-  border-bottom: 1px solid var(--border-soft);
+.viz-refresh { height: 24px; }
+/* 控件 = 与 geometry 卡同一套表（caption + 完整格线），不再是一条自造控件带 */
+.viz-tables {
+  display: flex; flex-direction: column; gap: 8px; flex: 0 1 auto;
+  min-height: 0; max-height: 48%; overflow-y: auto; padding-right: 2px;
 }
-.viz-field-label { font-size: var(--fs-2xs); color: var(--text-muted); }
-.viz-sel {
-  height: 24px; padding: 0 6px; font-size: var(--fs-xs);
-  border: 1px solid var(--border-soft); border-radius: 6px;
-  background: var(--bg-secondary); color: var(--text-primary);
+.viz-tbl { margin: 0; }
+.mtx-range {
+  width: 100%; height: 28px; margin: 0; padding: 0;
+  accent-color: #1f6feb; cursor: pointer;
 }
-.viz-sel:focus-visible { outline: 2px solid #1f6feb33; border-color: #1f6feb; }
-.viz-slices { display: flex; flex-wrap: wrap; gap: 4px 14px; }
-.viz-slice { display: inline-flex; align-items: center; gap: 6px; }
-.viz-range { flex: 0 1 120px; accent-color: #1f6feb; }
-.viz-peak { height: 22px; padding: 0 6px; font-size: var(--fs-2xs); }
-.viz-canvas-wrap { flex: 1 1 auto; min-height: 140px; display: flex; }
+.mtx-txt {
+  font-size: var(--fs-xs); color: var(--text-primary);
+  text-align: center; padding: 0 6px; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.viz-peak { height: 24px; padding: 0 6px; font-size: var(--fs-2xs); }
+.viz-canvas-wrap {
+  flex: 1 1 auto; min-height: 160px; display: flex; position: relative;
+}
 .viz-canvas {
   width: 100%; height: 100%; display: block;
   border: 1px solid var(--border-soft); border-radius: var(--radius);
   background: #fff;
+}
+/* 图窗口控件（Q68 追加）：放大 / 缩小 / 复位；滚轮缩放、拖拽平移 */
+.viz-zoom {
+  position: absolute; top: 6px; right: 6px; display: flex; gap: 2px;
+  z-index: 3;
+}
+.viz-zoom-btn {
+  width: 24px; height: 24px; padding: 0; font-size: 13px; line-height: 1;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--border-soft); border-radius: 4px;
+  color: var(--text-secondary); cursor: pointer;
+}
+.viz-zoom-btn:hover {
+  background: var(--bg-hover); color: var(--text-primary);
+  border-color: var(--border-raise);
 }
 .viz-loading { font-size: var(--fs-xs); color: var(--text-muted); padding: 12px 0; }
 .viz-error {
@@ -1753,24 +1769,6 @@ body.auth-locked #v2-conn { background: transparent; }
   flex-shrink: 0; border-bottom: 1px solid var(--border);
   background: var(--bg-secondary);
 }
-/* Ribbon 右端遥测（2026-10-21）：等宽小字 + 浅墨 + 竖直居中，读作仪器读数。
- * pointer-events:none —— 它是显示器不是控件；窄窗隐藏避免压住 ribbon 组。 */
-.ribbon-meta {
-  position: absolute; right: 16px; bottom: 0; height: var(--ribbon-height);
-  display: flex; align-items: flex-end;
-  padding: 0 16px 6px;
-  border-left: 1px solid var(--border-soft);
-  font: 11px/1 var(--font-mono); letter-spacing: 0.06em;
-  color: var(--text-muted);
-  pointer-events: none; white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.ribbon-meta b {
-  font-weight: 600; color: var(--text-secondary);
-  margin-right: 5px; text-transform: uppercase;
-}
-.ribbon-meta i { font-style: normal; opacity: 0.45; margin: 0 10px; }
-@media (max-width: 1180px) { .ribbon-meta { display: none; } }
 /* ══ 功能区页签（2026-10-17 站长裁决：对齐 Lumerical 2025 R2 的
    FILE / VIEW / DESIGN / FDTD 四页签，独立一行；ribbon 随页签切换）══
    2026-10-21 重定基：页签带 = 灰带（--header-band），活动页签 = 白纸 + 2px

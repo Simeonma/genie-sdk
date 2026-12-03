@@ -1,4 +1,4 @@
-import { $, fdtdConfig } from "./util.js";
+import { $ } from "./util.js";
 import { Scene2D } from "../views/scene2d.js";
 import { Scene3D } from "../views/scene3d.js";
 import { cfg, displayCfg, scene, setScene } from "./state.js";
@@ -160,46 +160,6 @@ export function initScene() {
 export function updateScene() {
   if (!scene) return;
   try { scene.updateScene(displayCfg || cfg || { domain: {}, mesh: {} }); } catch { /* 渲染失败不拦主流程 */ }
-  renderRibbonMeta();
-}
-
-/* Ribbon 右端遥测（2026-10-21）：把模型的"仪器读数"写到工具条右端——
- * 域尺寸（µm）/ 对象数 / 材料数。纯显示，不接任何交互（pointer-events:none）。
- * 挂在 updateScene 上：脚本预览与表单改动都汇聚到这里，读数恒新。
- * 渲染纪律：逐节点拼装（零 innerHTML）。 */
-export function renderRibbonMeta() {
-  const el = $("ribbon-meta");
-  if (!el) return;
-  if (!cfg) { el.replaceChildren(); return; }
-  /* 派生读数吃 displayCfg（求值孪生）：表达式域的尺寸遥测也是数，不是字串 */
-  const conf = fdtdConfig(displayCfg || cfg);
-  const dom = conf.domain || {};
-  /* 放置词汇 v2（2.0.6a1）：域 = center + size（µm 遥测读三轴全幅） */
-  const sizeOf = (i) => {
-    const s = Array.isArray(dom.size) ? Number(dom.size[i]) : NaN;
-    return isFinite(s) && s > 0 ? s * 1e6 : null;
-  };
-  const dims = [sizeOf(0), sizeOf(1), sizeOf(2)]
-    .filter((v) => v != null);
-  /* 对象/材料计数已退役（2026-11-30 站长拍：没意义）——只留域尺寸遥测 */
-  const rows = [];
-  if (dims.length === 3) {
-    const fmt = (v) => (v >= 10 ? v.toFixed(1) : v.toFixed(2));
-    rows.push(["Domain", dims.map(fmt).join(" × ") + " µm"]);
-  }
-  const frag = document.createDocumentFragment();
-  rows.forEach(([label, value], i) => {
-    if (i) {
-      const sep = document.createElement("i");
-      sep.textContent = "·";
-      frag.appendChild(sep);
-    }
-    const b = document.createElement("b");
-    b.textContent = label;
-    frag.appendChild(b);
-    frag.appendChild(document.createTextNode(value));
-  });
-  el.replaceChildren(frag);
 }
 
 /* ══ 表单编辑通道（阶段 5b 单模式）═══════════════════════════

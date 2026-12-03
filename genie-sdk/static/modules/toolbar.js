@@ -5,6 +5,7 @@ import { cfg } from "./state.js";
 import { exitResult, resultMode } from "./result.js";
 import { runBuild, runMode, runModel } from "./term.js";
 import { selectObj } from "./inspector.js";
+import { openLibraryDialog, openManageDialog } from "../views/material.js";
 /* modules/toolbar.js — 工具条（M1 重接：按钮 → exec → 公开动词）
  *
  * 本批接回（Q44 白名单：add_solver / run_fdtd / build_fdtd / run_mode）：
@@ -148,6 +149,28 @@ export function buildToolbar() {
     };
     matBtns.appendChild(mkMatBtn("const", "Const"));
     matBtns.appendChild(mkMatBtn("lorentz", "Lorentz"));
+
+    /* 材料库（2026-12-03 站长拍）：From library = 表格选材 → 入模；
+     * Manage library = 浏览/导入/删除（用户库 GENIE_HOME/library/，
+     * 内置库只读）。弹窗住 views/material.js，数据 = worker 的
+     * matlib 事件（库文件唯一真相）。 */
+    const mkLibBtn = (key, label, title, fn) => {
+      const b = document.createElement("button");
+      b.className = "tb-btn tb-add";
+      b.type = "button";
+      b.title = title;
+      b.setAttribute("aria-label", label);
+      b.appendChild(previewEl(key));
+      b.appendChild(document.createTextNode(label));
+      b.addEventListener("click", fn);
+      return b;
+    };
+    matBtns.appendChild(mkLibBtn("lib_from", "From library",
+      "Add a material from the local n-k library",
+      () => openLibraryDialog()));
+    matBtns.appendChild(mkLibBtn("lib_manage", "Manage library",
+      "Browse, import or delete local library materials",
+      () => openManageDialog()));
   }
 
   /* DESIGN ▸ Structures：七型 primitive（genie.<fdtd>.add_<type>(name)）。

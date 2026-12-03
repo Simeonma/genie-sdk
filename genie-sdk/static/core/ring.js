@@ -24,14 +24,19 @@ export function snapshot(batch) {
   const lines = [];
   const datasets = [];
   let cfg = null, resolved = null, cfgSeq = (batch.since || 0),
-      lastProgress = null;
+      lastProgress = null, matlib = null;
   for (let i = 0; i < evs.length; i++) {
     const ev = evs[i], seq = base + i;
     if (ev.ev === "out") {
       const kind = ev.kind || null;
-      /* L-35 拔线：matfit/matlib 是已拔读桥的回程事件——静默丢弃
-       * （重接材料对话框时恢复分发）。 */
-      if (kind === "matfit" || kind === "matlib") {
+      /* 材料库（2026-12-03 重接）：matlib = 库名单 + 来源，材料面两份
+       * 弹窗（From library / Manage library）吃它。matfit（拟合曲线
+       * 预览）暂无人接——曲线面不在本轮（LEDGER 记着），静默丢弃。 */
+      if (kind === "matlib") {
+        matlib = ev.data || null;
+        continue;
+      }
+      if (kind === "matfit") {
         continue;
       }
       /* 画图取数（Q68）：结构化数据不走终端，只交给 Visualize 面板 */
@@ -68,6 +73,7 @@ export function snapshot(batch) {
     cfg_seq: cfg ? cfgSeq : (batch.since || 0),
     job_progress: lastProgress,
     datasets,
+    matlib,
   };
 }
 
