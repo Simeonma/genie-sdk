@@ -499,14 +499,37 @@ export const KIT = {
     const hasDel = !!t.deleteRow;
     const cols = (t.cols || []).slice();
     if (hasDel) cols.push({ label: "", w: 44, action: true });
+    /* 动作列图标：+（Add row）与 ✕（删除）用同一套 SVG（同 16 视框、
+     * 同 1.5 线宽、同 12px 尺寸）——字形不等高不均齐的问题不会再出现（Q117）。 */
+    const SVG_X = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" '
+      + 'stroke="currentColor" stroke-width="1.5" stroke-linecap="round">'
+      + '<path d="M3.5 3.5 L12.5 12.5 M12.5 3.5 L3.5 12.5"/></svg>';
+    const SVG_PLUS = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" '
+      + 'stroke="currentColor" stroke-width="1.5" stroke-linecap="round">'
+      + '<path d="M8 3 L8 13 M3 8 L13 8"/></svg>';
     const delCell = (i) => {
       const cell = this._el("div", "mtx-action");
       const max = t.deleteRow.max;
+      /* 末尾占位行（i >= max）：显示 +（Add row），否则 ✕（删除）——Q115。 */
+      if (max != null && i >= max && t.deleteRow.onInsert) {
+        const add = document.createElement("button");
+        add.className = "mini";
+        add.type = "button";
+        add.innerHTML = SVG_PLUS;
+        add.title = t.deleteRow.insertTitle || "Add row";
+        add.setAttribute("aria-label", t.deleteRow.insertTitle || "Add row");
+        add.addEventListener("click", (e) => {
+          e.stopPropagation();
+          t.deleteRow.onInsert();
+        });
+        cell.appendChild(add);
+        return cell;
+      }
       if (max == null || i < max) {
         const b = document.createElement("button");
         b.className = "mini";
         b.type = "button";
-        b.textContent = "✕";
+        b.innerHTML = SVG_X;
         b.title = (t.deleteRow.title || "Delete this row") + " (row " + (i + 1) + ")";
         b.setAttribute("aria-label", "Delete row " + (i + 1));
         b.addEventListener("click", (e) => {
@@ -518,7 +541,10 @@ export const KIT = {
       return cell;
     };
     const rows = (t.rows || []).map((r, i) => {
-      const built = (r.cells || []).map((c) => this._ctl(spec, c, true));
+      /* 单元格可以是 spec，也可以是现成 DOM（占位空格）；DOM 格无写腿。 */
+      const built = (r.cells || []).map((c) =>
+        (c && c.nodeType) ? { el: c, desc: { kind: "text" } }
+          : this._ctl(spec, c, true));
       if (r.onRow) this._bindRowChange(built, Object.assign({ unit: r.unit }, r));
       const cells = built.map((b) => b.el);
       if (hasDel) cells.push(delCell(i));
@@ -530,12 +556,19 @@ export const KIT = {
     }
     const mtx = this._matrix({ cols, rows, min: t.min });
     const hasActions = !!(t.actions && t.actions.length);
-    if (!t.caption && !hasActions && !hasDel) return mtx;
+    if (!t.caption && !t.captionHtml && !hasActions && !hasDel) return mtx;
     /* 一纸规矩（2026-11-29 站长拍，所有表共用）：
      *   题在上（每张表都有）→ 表格（删除列是它最后一列）→
      *   加行动作在表格下方左侧（无底色、mini 钮）。 */
     const wrap = this._el("div", "tbl");
-    if (t.caption) wrap.appendChild(this._el("div", "mtx-cap", t.caption));
+    if (t.captionHtml) {
+      /* 显式 HTML 表题（常量：如 ε<sub>∞</sub>），只此一路 */
+      const c = this._el("div", "mtx-cap");
+      c.innerHTML = t.captionHtml;
+      wrap.appendChild(c);
+    } else if (t.caption) {
+      wrap.appendChild(this._el("div", "mtx-cap", t.caption));
+    }
     wrap.appendChild(mtx);
     if (hasActions) {
       const bar = this._el("div", "tbl-actions");

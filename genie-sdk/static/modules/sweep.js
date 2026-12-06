@@ -14,8 +14,9 @@ import { FormPanel } from "../views/form.js";
  *    on_failure=…)`；新建归工具栏 Study ▸ Sweep、删除归树上 ✕
  *    ——一个动作一个入口，本卡开第二个就算重复。
  *  - 跑：Run 把「当前表里的值」+ 定义合成一条 exec
- *    → `genie.run_sweep(name)`，中途进度吃批汇总事件（kind=progress，
- *    result.js 的 jobProgress 转喂 sweepPaneProgress）。
+ *    → `genie.run_sweep(name)`。中途进度 = 右下运行浮窗的行长
+ *    （result.js runRows——一行一个作业，2026-12-06 起扫参不再有
+ *    本页自己的状态行）；本页状态行只留提交回执/错误。
  * 值口径（唯一）：逗号分隔的数字列表；`起始:结束:点数` 是**输入糖**，
  * 就地展开成列表再写——文档里永远只有列表（不制造第二种数据形态）。
  * 扫参曲线（按点取数画图）已由 Q68 接上：卡片 Plot → Visualize 面板。 */
@@ -23,7 +24,6 @@ import { FormPanel } from "../views/form.js";
 export const sweepState = {
   sel: "",              // 当前编辑的扫参名（面板态，不落档）
   status: "",
-  running: false,
   values: {},           // {name: "输入框里的值文本"} —— 录入即更，Run 的真相
   ghost: { param: "", text: "" },   // 表底新建行的两格草稿
   _statusEl: null,
@@ -32,21 +32,6 @@ export const sweepState = {
 export function sweepUpdateControls() {
   const st = sweepState._statusEl;
   if (st) st.textContent = sweepState.status || "";
-}
-
-/* 批汇总（kind=progress：{total, done, failed, jobs}）→ 扫参页状态行。
- * 一个事件一个消费者面：芯片走 result.js 自己的分支，本页只读同样的数。 */
-export function sweepPaneProgress(d) {
-  if (!d || typeof d !== "object") return;
-  if (!sweepState.running) return;   /* 只跟本页发起的扫参（单仿真批不入） */
-  const total = Number(d.total) || 0;
-  if (!total) return;
-  const done = Number(d.done) || 0;
-  const bad = Number(d.failed) || 0;
-  sweepState.running = done < total;
-  sweepState.status = (done < total ? "扫描中 " : "✓ 完成 ")
-    + done + "/" + total + (bad ? " · 失败 " + bad : "");
-  sweepUpdateControls();
 }
 
 /* ── 值文本 → 列表（唯一入口；`a:b:n` = 等分糖，就地展开）── */
@@ -311,11 +296,9 @@ function runSelected() {
     + py(def.parameters) + ", mode=" + py(def.mode)
     + ", on_failure=" + py(def.on_failure) + ")\n"
     + "genie.run_sweep(" + py(name) + ")";
-  sweepState.running = true;
   sweepState.status = "已提交…";
   sweepUpdateControls();
   exec(code, { echo: true }).catch((e) => {
-    sweepState.running = false;
     sweepState.status = "✗ " + String(e.message || e);
     sweepUpdateControls();
   });
@@ -367,15 +350,32 @@ export function _renderSweepAccounts(body, name) {
         cnt.className = "sweep-acc-cnt";
         cnt.textContent = sw.total + " 点 · ✓" + sw.done
           + (sw.failed ? " · ✗" + sw.failed : "");
-        const docs = document.createElement("span");
-        docs.className = "sweep-acc-docs";
-        const files = (sw.jobs || []).map((j) => j.doc).filter(Boolean);
-        docs.textContent = files.slice(0, 3).join(", ")
-          + (files.length > 3 ? " …" : "");
-        docs.title = files.join("\n");
+        /* 每点一格（状态住点档跑史，Q133）：✓ done · ✗ failed/killed ·
+         * – 未跑/在跑。失败格可点 = 重跑该点（run_sweep(name, points=[i])，
+         * 不是新动词）。 */
+        const pts = document.createElement("span");
+        pts.className = "sweep-acc-pts";
+        const jobs = (sw.jobs || []).slice().sort((a, b) => (a.i || 0) - (b.i || 0));
+        for (const j of jobs) {
+          const cell = document.createElement(j.state === "done" ? "span" : "button");
+          cell.className = "sweep-pt st-" + (j.state || "none");
+          cell.textContent = j.state === "done" ? "✓"
+            : (j.state === "failed" || j.state === "killed" || j.state === "canceled") ? "✗" : "–";
+          cell.title = "point " + j.i + " · " + (j.state || "not run")
+            + (j.state !== "done" ? "\nclick to re-run this point" : "");
+          if (cell.tagName === "BUTTON") {
+            cell.type = "button";
+            cell.addEventListener("click", () => {
+              const code = "genie.run_sweep(" + py(sw.name) + ", points=[" + (j.i) + "])";
+              exec(code, { echo: true }).catch((e) =>
+                toast("✗ " + String(e.message || e), "err"));
+            });
+          }
+          pts.appendChild(cell);
+        }
         row.appendChild(nm);
         row.appendChild(cnt);
-        row.appendChild(docs);
+        row.appendChild(pts);
         list.appendChild(row);
       }
     } catch (e) {

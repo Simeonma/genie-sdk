@@ -85,14 +85,6 @@ class Client:
             job_ids = json.loads(resp.read().decode("utf-8"))["job_ids"]
         return job_ids[0] if single else job_ids
 
-    def job_status(self, job_id: str) -> dict:
-        """Job status dict (the source of truth lives at the gateway;
-        terminal-state determination is not here; ``progress`` is
-        optional — display feed only, not part of terminal-state
-        determination)."""
-        with self._request("GET", f"/api/jobs/{job_id}") as resp:
-            return json.loads(resp.read().decode("utf-8"))
-
     def job_statuses(self, job_ids) -> list[dict]:
         """Batch status query (the per-second feed for the worker wait
         loop). Body ``{"job_ids": [...]}`` → ``{"jobs": [...]}``; each

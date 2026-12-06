@@ -62,7 +62,7 @@ def add_verb(env, name):
     env.structures[name] = {"script": "", "inputs": {},
                             "position": [0.0, 0.0, 0.0],
                             "enabled": None}
-    log = getattr(env, "structure_log", None)
+    log = env.structure_log
     if log is not None:
         log.pop(name, None)
     sync_structures(env)
@@ -136,7 +136,7 @@ def _offset_products(env, name, position) -> None:
 def _log(env, name, line: str) -> None:
     """Append one line to the structure's build log (the GUI's terminal-
     style output under the code). In-memory only, capped at 100 lines."""
-    log = getattr(env, "structure_log", None)
+    log = env.structure_log
     if log is None:
         log = env.structure_log = {}
     lines = log.setdefault(name, [])
@@ -160,7 +160,7 @@ def build(env, name) -> "list[str] | None":
         return _build(env, name, entry)
     except Exception as e:
         detail = f"{type(e).__name__}: {e}"
-        status = getattr(env, "structure_status", None)
+        status = env.structure_status
         if status is None:
             status = env.structure_status = {}
         status[name] = {"ok": False, "error": detail, "products": []}
@@ -227,7 +227,7 @@ def _build(env, name, entry) -> "list[str]":
                                     ("material", m._materials))
                 for it in coll
                 if getattr(it, "owner", None) == name]
-    status = getattr(env, "structure_status", None)
+    status = env.structure_status
     if status is None:
         status = env.structure_status = {}
     status[name] = {"ok": True, "error": None, "products": products}
@@ -242,7 +242,7 @@ def rebuild_all(env) -> "dict[str, list[str] | None]":
     本身合法（因），结构错误是果——记 status（GUI 结构卡红字可见），
     不把合法的参数写判死。返回 {结构名: 产物清单 | None(失败)}。"""
     out: "dict[str, list[str] | None]" = {}
-    for name in list(getattr(env, "structures", None) or {}):
+    for name in list(env.structures or {}):
         try:
             out[name] = build(env, name)
         except Exception:                   # noqa: BLE001 — status 已记
@@ -258,10 +258,10 @@ def delete_verb(env, name) -> None:
         return
     purge(env, name)
     env.structures.pop(name, None)
-    log = getattr(env, "structure_log", None)
+    log = env.structure_log
     if log is not None:
         log.pop(name, None)
-    status = getattr(env, "structure_status", None)
+    status = env.structure_status
     if status is not None:
         status.pop(name, None)
     doc = env.doc_path

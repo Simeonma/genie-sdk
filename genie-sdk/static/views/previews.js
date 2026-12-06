@@ -1,11 +1,11 @@
 
-/* 对象 / 文件 / 控制 / 视图 图标（2026-11-24 定型 34 枚）。
+/* 对象 / 文件 / 控制 / 视图 图标（2026-11-24 定型；后续 Study/视图族续补）。
  *
  * 两路来源，同一个入口 previewEl():
  *   1) PNG 素材：static/assets/icons/<key>.png（3D 渲染那套 = 对象族；
  *      2D 浅色那套 = 文件/控制/视图）——绝大多数 key 走这条；
- *   2) 内联 SVG 回退：还没有成品的 8 个 key（layout / params / domain /
- *      视图 proj·wire·ruler·grid·shot）继续用旧线条图，功能不丢。
+ *   2) 内联 SVG 回退：还没有成品的 7 个 key（layout / params / domain /
+ *      视图 proj·wire·ruler·shot）继续用旧线条图，功能不丢。
  *
  * 全部素材统一用界面 accent #1F62B0；控制与视图是"裸记号、无卡片底"
  * （遵 style.css「按钮不带盒」）。语义由按钮 aria-label / 相邻文本承担，
@@ -24,6 +24,7 @@ export const ICON_SRC = {
   "materials": "/static/assets/icons/materials.png",
   "mat_const": "/static/assets/icons/mat_const.png",
   "mat_lorentz": "/static/assets/icons/mat_lorentz.png",
+  "mat_library": "/static/assets/icons/mat_library.png",
   "mon_time": "/static/assets/icons/mon_time.png",
   "mon_freq": "/static/assets/icons/mon_freq.png",
   "mon_index": "/static/assets/icons/mon_index.png",
@@ -53,7 +54,8 @@ export const ICON_SRC = {
   "file_workspace": "/static/assets/icons/file_workspace.png",
   "play": "/static/assets/icons/play.png",
   /* 结果态按钮（2026-12-03）：从结果视图回到设置 = 朝左实心三角。
-   * 与 play 是同一枚零件的镜像，成对使用。 */
+   * 与 play 是同一枚零件的镜像，成对使用。2026-12-05 Q127：结果态的
+   * 工具栏 Run 与脚本头 Run 都换成这枚 Edit，按回编辑后恢复 Run。 */
   "switch_back": "/static/assets/icons/switch_back.png",
   "build": "/static/assets/icons/build.png",
   "edit_mode": "/static/assets/icons/edit_mode.png",
@@ -66,11 +68,8 @@ export const ICON_SRC = {
   "ellipse_z": "/static/assets/icons/cylinder.png",
 };
 
-/* 还没有成品素材、继续用内联 SVG 的 key */
+/* 还没有成品素材、继续用内联 SVG 的 7 个 key */
 export const PREVIEW_PATHS = {
-  /* 材料库两钮（2026-12-03）：内联 SVG 回退——PNG 素材未画（L-46 增缺口）。 */
-  lib_from: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="28" height="28"><rect x="5.5" y="6" width="5" height="12" rx="1" fill="#1f62b0" fill-opacity="0.14" stroke="#4e5f75" stroke-width="1.4"/><rect x="13" y="6" width="5" height="12" rx="1" fill="#1f62b0" fill-opacity="0.14" stroke="#4e5f75" stroke-width="1.4"/><rect x="20.5" y="6" width="5" height="12" rx="1" fill="#1f62b0" fill-opacity="0.14" stroke="#4e5f75" stroke-width="1.4"/><path d="M16 20 L16 26.5 M12.5 23 L16 26.5 L19.5 23" fill="none" stroke="#1f62b0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  lib_manage: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="28" height="28"><rect x="5.5" y="5" width="5" height="11" rx="1" fill="#1f62b0" fill-opacity="0.14" stroke="#4e5f75" stroke-width="1.4"/><rect x="13" y="5" width="5" height="11" rx="1" fill="#1f62b0" fill-opacity="0.14" stroke="#4e5f75" stroke-width="1.4"/><rect x="20.5" y="5" width="5" height="11" rx="1" fill="#1f62b0" fill-opacity="0.14" stroke="#4e5f75" stroke-width="1.4"/><circle cx="23" cy="22" r="4" fill="none" stroke="#1f62b0" stroke-width="1.8"/><path d="M23 16.5 L23 18.3 M23 25.7 L23 27.5 M17.5 22 L19.3 22 M26.7 22 L28.5 22" fill="none" stroke="#1f62b0" stroke-width="1.5" stroke-linecap="round"/><circle cx="23" cy="22" r="1.4" fill="#1f62b0"/></svg>',
   layout: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="28" height="28"><defs></defs><path d="M21.60 6.40 L26.40 6.40 L26.40 25.60 L21.60 25.60 Z" fill="#1f62b0"/><path d="M5.60 7.20 L26.40 7.20 L26.40 24.80 L5.60 24.80 Z" fill="none" stroke="#4e5f75" stroke-width="2.0" stroke-linejoin="round"/><path d="M12.00 7.20 L12.00 24.80" fill="none" stroke="#4e5f75" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M21.60 7.20 L21.60 24.80" fill="none" stroke="#4e5f75" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   params: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="28" height="28"><defs></defs><path d="M5.60 10.40 L26.40 10.40" fill="none" stroke="#8e9fb4" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M5.60 21.60 L26.40 21.60" fill="none" stroke="#8e9fb4" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12.0" cy="10.4" r="3.2" fill="#1f62b0"/><circle cx="21.6" cy="21.6" r="3.2" fill="#4e5f75"/></svg>',
   domain: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="28" height="28"><defs></defs><path d="M16.00 5.40 L26.00 10.60 L16.00 15.80 L6.00 10.60 Z" fill="#1f62b0" fill-opacity="0.08"/><path d="M16.00 5.40 L16.00 14.80 L6.00 20.00 M16.00 14.80 L26.00 20.00" fill="none" stroke="#36465a" stroke-opacity="0.24" stroke-width="1.3" stroke-linejoin="round"/><path d="M16.00 5.40 L26.00 10.60 L26.00 20.00 L16.00 25.20 L6.00 20.00 L6.00 10.60 Z" fill="none" stroke="#36465a" stroke-opacity="0.68" stroke-width="1.6" stroke-linejoin="round"/><path d="M6.00 10.60 L16.00 15.80" fill="none" stroke="#36465a" stroke-opacity="0.52" stroke-width="1.3" stroke-linejoin="round"/><path d="M16.00 15.80 L26.00 10.60" fill="none" stroke="#36465a" stroke-opacity="0.52" stroke-width="1.3" stroke-linejoin="round"/><path d="M16.00 15.80 L16.00 25.20" fill="none" stroke="#36465a" stroke-opacity="0.52" stroke-width="1.3" stroke-linejoin="round"/><path d="M8.31 9.40 L6.00 10.60 L6.00 13.20 M23.69 9.40 L26.00 10.60 L26.00 13.20 M6.00 17.40 L6.00 20.00 L8.31 21.20 M26.00 17.40 L26.00 20.00 L23.69 21.20" fill="none" stroke="#1f62b0" stroke-opacity="0.95" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',

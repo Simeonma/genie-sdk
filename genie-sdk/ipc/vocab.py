@@ -16,7 +16,8 @@ __all__ = [
     # words
     "OP_EXEC", "EV_READY", "EV_OUT", "EV_CFG", "EV_DONE",
     "OUT_KIND_ERROR", "OUT_KIND_PROGRESS",
-    "OUT_KIND_MATFIT", "OUT_KIND_MATLIB", "OUT_KIND_DATASET",
+    "OUT_KIND_MATFIT", "OUT_KIND_MATPOINTS", "OUT_KIND_MATLIB",
+    "OUT_KIND_DATASET",
     "OUT_KINDS",
     # constructors (one per message)
     "exec", "ready", "out", "cfg", "done",
@@ -40,15 +41,20 @@ OUT_KIND_ERROR = "error"     # red error line; the text is the payload
 # contract in the optics repo docs/DIGEST.md; statuses carry it, SDK
 # passes it through untouched); a single run is a batch of length 1
 OUT_KIND_PROGRESS = "progress"
-# Material fit preview (emitter = f.fit_preview; consumer = the GUI's
-# material-fit dialog). Read-only: it fits a library name and reports the
-# curves, it does not touch the model:
-# data = {name, band:[lo,hi], n_poles, summary, quality, warnings,
-#         wl:[], n:[], k:[],               ← raw data inside the band
-#         wl_fit:[], n_fit:[], k_fit:[]}   ← the fit on a dense grid
+# Material fit (emitter = f.fit_material — the model's fit — and the
+# read-only f._fit_preview; consumer = the material card's plot). Same
+# payload from both so one plot renders either way:
+# data = {name, params: {band, tolerance, max_poles, make_passive},
+#         fits: [{axes, band, n_poles, tolerance, summary, quality,
+#                 warnings, wl:[], n:[], k:[], wl_fit:[], n_fit:[],
+#                 k_fit:[]}]}
 OUT_KIND_MATFIT = "matfit"
+# Material-library raw data (emitter = f._material_points; consumer = the
+# material card before the first fit — scatter only, no curve):
+# data = {name, axes: [{axes, wl:[], n:[], k:[]}]}
+OUT_KIND_MATPOINTS = "matpoints"
 # Material-library name list (emitter = f.material_library; consumer = the
-# GUI's material dialog picker). Data = {materials: [name, ...]}.
+# GUI's material dialog picker). Data = {materials: [{name, source}, ...]}.
 OUT_KIND_MATLIB = "matlib"
 # Plot data (emitter = f._plot_data, the internal GUI bridge; consumer =
 # the Visualize panel). Data = {rid, ok, view? | error? | needs_output?,
@@ -57,8 +63,8 @@ OUT_KIND_MATLIB = "matlib"
 # that asked. Never a terminal line (text is empty).
 OUT_KIND_DATASET = "dataset"
 OUT_KINDS = frozenset({OUT_KIND_ERROR, OUT_KIND_PROGRESS,
-                       OUT_KIND_MATFIT, OUT_KIND_MATLIB,
-                       OUT_KIND_DATASET})
+                       OUT_KIND_MATFIT, OUT_KIND_MATPOINTS,
+                       OUT_KIND_MATLIB, OUT_KIND_DATASET})
 
 
 # ── op (host → worker; built by session)──────────────────────────────

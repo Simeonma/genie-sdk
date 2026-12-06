@@ -198,7 +198,9 @@ export function PARAM_SCHEMA(names, params, setValue, removeParam,
         rows,
         deleteRow: { title: "Delete parameter (expressions using it need separate handling)",
           max: names.length,
-          onClick: (i) => { if (names[i]) removeParam(names[i]); } },
+          insertTitle: "Add parameter",
+          onClick: (i) => { if (names[i]) removeParam(names[i]); },
+          onInsert: () => createParam("", 1) },
       },
     ] }] };
 }

@@ -6,4 +6,4 @@ model entry points**.
 """
 
 #: Kept in sync with the root pyproject.toml in both places (release discipline).
-__version__ = "2.1.0a11"
+__version__ = "2.1.0a12"

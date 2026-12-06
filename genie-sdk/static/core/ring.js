@@ -1,7 +1,7 @@
 /* core/ring.js — 环投影（2026-11-23 从 app.js 下沉）
  *
  * 只做两件事：按 since 拉 /events；把一批事件归一化成
- * {lines, cfg, cfg_seq, job_progress, busy, epochChanged}。
+ * {lines, cfg, cfg_seq, job_progress, busy, result, epochChanged}。
  * **零显示层依赖**——拿到批次后交给注册的回调（boot 里注册），
  * 由回调喂终端/表单/树/3D。没有 origin/回声抑制（纯投影后不需要）。
  */
@@ -24,19 +24,23 @@ export function snapshot(batch) {
   const lines = [];
   const datasets = [];
   let cfg = null, resolved = null, cfgSeq = (batch.since || 0),
-      lastProgress = null, matlib = null;
+      lastProgress = null, matlib = null, matfit = null, matpoints = null;
   for (let i = 0; i < evs.length; i++) {
     const ev = evs[i], seq = base + i;
     if (ev.ev === "out") {
       const kind = ev.kind || null;
-      /* 材料库（2026-12-03 重接）：matlib = 库名单 + 来源，材料面两份
-       * 弹窗（From library / Manage library）吃它。matfit（拟合曲线
-       * 预览）暂无人接——曲线面不在本轮（LEDGER 记着），静默丢弃。 */
+      /* 材料面事件（Q70/Q71）：matlib = 库行，matpoints = 拟合前的原始
+       * 数据点，matfit = 拟合结果（数据点 + 拟合线）。三者都进材料卡。 */
       if (kind === "matlib") {
         matlib = ev.data || null;
         continue;
       }
       if (kind === "matfit") {
+        matfit = ev.data || null;
+        continue;
+      }
+      if (kind === "matpoints") {
+        matpoints = ev.data || null;
         continue;
       }
       /* 画图取数（Q68）：结构化数据不走终端，只交给 Visualize 面板 */
@@ -68,12 +72,15 @@ export function snapshot(batch) {
   return {
     lines,
     busy: !!batch.busy,
+    result: !!batch.result,   /* 结果态 = host 的事实（Q131），每拍随 busy 一起投影 */
     cfg,
     resolved,
     cfg_seq: cfg ? cfgSeq : (batch.since || 0),
     job_progress: lastProgress,
     datasets,
     matlib,
+    matfit,
+    matpoints,
   };
 }
 

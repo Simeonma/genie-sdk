@@ -15,22 +15,24 @@ The loop is the submit chain, batched (Q10):
 3. one batch ``chain.submit`` (single POST, the wire format is already
    batch-shaped);
 4. stage each point (the same staging machine, doc = the point document:
-   allocator=0, inflight=[that job], no recipe member — the authoritative
-   recipe copy stays in the main document);
+   allocator=0, runs=[that job], no recipe member — the authoritative
+   recipe copy stays in the main document); **write the index once, before
+   submit** — it is a point manifest (axes + document names + point
+   parameters); each point's state lives in its own document's run history
+   (Q133 / L-100 ⑦: cancel / re-run never write the index back);
 5. collect **as each job finishes** (``chain.as_completed`` — completion
    order): inject the result into the point document → run the same
-   analysis tail hook against it (silent failures, recorded as
-   ``analysis_errors`` in the index line) → rewrite the index atomically
-   (one write per job);
-6. return the ``WorkerSweep`` handle.
+   analysis tail hook against it (failures: one terminal line per point);
+6. return the ``WorkerSweep`` handle. ``points=[i, …]`` re-runs selected
+   points from their own documents instead (the manifest is untouched).
 
 One exec, blocks until the whole batch is terminal (busy-rejects
 everything else; ``genie._cancel`` stays the only out-of-band door — canceled
 jobs ride the bad-point path). Zero terminal lines: progress rides the
 wait loop's rollup (one card for the whole batch); ``on_failure``
-``abort`` cancels the still-live jobs at the first bad point and raises
-``GenieJobError`` (the same exception / wording as ``genie.fdtd.run``); the
-account stays on disk.
+``abort`` cancels the still-live jobs at the first **failed** point and
+raises ``GenieJobError`` (the same exception / wording as ``genie.fdtd.run``);
+a user's cancel is not a failure and does not trigger it (Q133).
 
 Definitions are data, not code — ``add`` takes the whole definition in
 one call (no add/update split: that split exists for analysis because code
@@ -46,12 +48,15 @@ from pathlib import Path
 
 import numpy as np
 
+from genie import ipc
 from genie.core import archive
+from genie.core.model import Model
 from genie.core import results as core_results
-from genie.net import TERMINAL_OK, GenieJobError
+from genie.net import (TERMINAL_OK, TERMINAL_FAILED, GenieJobError)
 from genie.core.orchestration import expand
 from genie.core.orchestration.sweep import (INDEX_VERSION, Sweep,
-                                            doc_name, write_index)
+                                            doc_name, read_index,
+                                            write_index)
 
 from . import chain
 
@@ -150,26 +155,32 @@ def delete_verb(env, name):
     return None
 
 
-def _store_point(env, doc, jid, cfg) -> dict:
+def _store_point(env, doc, jid) -> dict:
     """Store one point's results into its document — **through
     ``chain.store_result``**, the one place where "results stored ⇒
     analyses run" lives (so the per-point tail cannot drift from the
-    single-run one). Failures come back as ``{recipe: detail}`` and ride
-    the index row's ``analysis_errors`` (zero terminal lines)."""
-    return chain.store_result(env, str(doc), jid,
-                              state=chain.state_for(cfg, 0, []))
+    single-run one; the terminal write-back of the run entry rides the
+    same atomic step). Failures come back as ``{recipe: detail}`` for the
+    driver to report in one terminal line."""
+    return chain.store_result(env, str(doc), jid)
 
 
-def run_verb(env, model, name) -> "WorkerSweep":
-    """Run one named sweep; blocks until the whole batch is terminal.
-    Returns the ``WorkerSweep`` handle (``abort`` raises
-    ``GenieJobError``; the account stays on disk)."""
+def run_verb(env, model, name, points=None) -> "WorkerSweep":
+    """Run one named sweep; blocks until the batch is terminal. Returns the
+    ``WorkerSweep`` handle (``abort`` raises ``GenieJobError``; the manifest
+    stays on disk). ``points=[i, …]`` = (re)run only those points, from
+    their own point documents' configs — the batch's other points are not
+    touched (a point re-run is not a new verb, Q133 verb surface)."""
     d = env.sweeps.get(name)
     if d is None:
         known = f" (known: {sorted(env.sweeps)})" if env.sweeps else ""
         raise RuntimeError(
             f"no param_sweep named {name!r} — add_param_sweep first"
             f"{known}")
+    folder = sweep_dir(env, name)
+    if points:
+        return _run_points(env, name, folder, points, d)
+
     base = model.to_config()
     spec = expand.SweepSpec(              # axis/zip/512 rules raise here
         parameters=[expand.SweepAxisSpec(name=k, values=v)
@@ -178,60 +189,112 @@ def run_verb(env, model, name) -> "WorkerSweep":
     cfgs = expand.validate_sweep_config(spec, base)
     n = len(cfgs)
 
-    folder = sweep_dir(env, name)
     if folder.exists():
         shutil.rmtree(folder)             # re-run = clear and re-stage
     folder.mkdir(parents=True)
-
     jids = chain.submit(env, model, cfgs, n_gpu=d["n_gpu"])
     jid_to_i = {jid: i + 1 for i, jid in enumerate(jids)}
-    rows: list = [None] * n
+    # Q133 / L-100 ⑦：index = 点清单，提交前一次写定（轴 + 点档名 + 点参数）。
+    # 每点状态住点档自己的跑史——取消 / 重跑都不回写 index（一本账）。
     index = {"version": INDEX_VERSION,
              "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
              "sweep": name, "mode": d["mode"],
-             # L-79：轴值入账（第三列）——"R vs theta"不用再回定义重算；
-             # 旧 index（两列）读侧照读（Sweep.axis_values 退 None）
+             # L-79：轴值入账（第三列）——"R vs theta"不用再回定义重算
              "axes": [[k, len(v), list(v)]
                       for k, v in d["parameters"].items()],
-             "jobs": []}
+             "points": [{"i": i, "doc": doc_name(i),
+                         "parameters": _point_params(cfgs[i - 1], base)}
+                        for i in range(1, n + 1)]}
     for i, (cfg, jid) in enumerate(zip(cfgs, jids), start=1):
-        # Q38: point documents are slot-shaped (openable like the main
-        # document); the point's payload config rides as the single slot.
-        kind = cfg.get("solver") or "fdtd"
-        doc_cfg = {"model": cfg.get("model") or {},
-                   "solvers": [{"name": kind, "kind": kind, "id": 1,
-                                "config": cfg.get("config") or {}}]}
-        chain.stage(env, model, [jid], doc=str(folder / doc_name(i)),
-                    cfg=doc_cfg)
+        _stage_point(env, model, cfg, jid, folder / doc_name(i))
     write_index(folder, index)
+    _collect(env, name, d, folder, jids, jid_to_i)
+    return WorkerSweep(env, folder)
 
+
+def _stage_point(env, model, cfg, jid, doc):
+    """Q38: a point document is slot-shaped (openable like the main
+    document); the point's payload config rides as the single slot."""
+    kind = cfg.get("solver") or "fdtd"
+    doc_cfg = {"model": cfg.get("model") or {},
+               "solvers": [{"name": kind, "kind": kind, "id": 1,
+                            "config": cfg.get("config") or {}}]}
+    chain.stage(env, model, [jid], doc=str(doc), cfg=doc_cfg)
+
+
+def _point_params(cfg: dict, base: dict) -> dict:
+    """The values a point carries that differ from the sweep base — the
+    leading-dims coordinates' provenance (small; the full cfg stays in the
+    point document's simconfig)."""
+    try:
+        return {k: v for k, v in (cfg.get("parameters") or {}).items()
+                if (base.get("parameters") or {}).get(k) != v}
+    except Exception:                     # noqa: BLE001 — provenance only
+        return {}
+
+
+def _collect(env, name, d, folder, jids, jid_to_i, cfgs=None):
+    """Collect as each job finishes; store successes; abort on the first
+    **failed** point (a user's cancel is not a failure — Q133)."""
     abort_error = None
     done: set = set()
-    for out in chain.as_completed(env, jids):
+    kinds = {}
+    for jid, i in jid_to_i.items():           # each point's kind lives in its own document
+        for r in chain.current_runs(folder / doc_name(i)):
+            if r["job_id"] == jid:
+                kinds[jid] = r.get("kind", "run")
+    for out in chain.as_completed(env, jids, kinds):
         jid = out["job_id"]
         i = jid_to_i[jid]
         done.add(jid)
-        row = {"i": i, "job_id": jid, "doc": doc_name(i),
-               "state": out["state"], "ok": out["state"] in TERMINAL_OK,
-               "cfg": cfgs[i - 1]}
-        if out.get("error"):
-            row["error"] = out["error"]
-        if row["ok"]:
-            doc = folder / doc_name(i)
-            errors = _store_point(env, doc, jid, cfgs[i - 1])
-            if errors:
-                row["analysis_errors"] = errors
-        elif d["on_failure"] == "abort" and abort_error is None:
-            # first bad point: cut the jobs that are still alive (this is
-            # what as_completed makes possible), then keep collecting
+        if out["state"] in TERMINAL_OK:
+            errors = _store_point(env, folder / doc_name(i), jid)
+            if errors:                    # 静默记账 → 终端一行
+                env.emit(ipc.out(
+                    f"analysis failed for sweep {name} point {i}: "
+                    + "; ".join(f"{k}: {v}" for k, v in errors.items())))
+        else:
+            # Q133：非成功终态回写跑史（与单跑的 settle 同一条路）
+            chain.settle(env, str(folder / doc_name(i)), jid, out["state"],
+                         out.get("error"))
+        if out["state"] in TERMINAL_FAILED and d["on_failure"] == "abort" \
+                and abort_error is None:
+            # first FAILED point: cut the jobs that are still alive (this is
+            # what as_completed makes possible), then **keep collecting** so
+            # every cut point's run entry is written back (Q133: the account
+            # must not be left claiming `running` for jobs we killed).
             abort_error = GenieJobError(jid, out["state"],
                                         error=out.get("error"))
             chain.cancel(env, [j for j in jids if j not in done])
-        rows[i - 1] = row
-        index["jobs"] = [r for r in rows if r is not None]
-        write_index(folder, index)        # one atomic write per job
     if abort_error is not None:
         raise abort_error
+
+
+def _run_points(env, name, folder, points, d):
+    """(Re)run selected points from their own point documents (the
+    manifest gives the document; the document gives the config)."""
+    idx = read_index(folder)
+    # v3 manifest: points; a v2 index carried the same {i, doc} in jobs
+    docs = {int(r["i"]): r["doc"]
+            for r in (idx.get("points") or idx.get("jobs") or [])}
+    missing = [i for i in points if i not in docs]
+    if missing:
+        raise RuntimeError(
+            f"run_sweep({name!r}, points=…): no point {missing} in this "
+            f"sweep (points: {sorted(docs)})")
+    # A point document is an ordinary Q38 slot document: open it as a model
+    # and promote its first solver to the payload — exactly what "open the
+    # point document and press Run" does (no hand-assembled config).
+    cfgs, jids = [], []
+    for i in points:
+        doc = folder / docs[i]
+        pm = Model.from_config(archive.read_config(doc))
+        cfgs.append(pm.to_config(next(iter(pm._solvers))))
+    jids = chain.submit(env, env.model, cfgs)
+    jid_to_i = {jid: i for i, jid in zip(points, jids)}
+    for i, cfg, jid in zip(points, cfgs, jids):
+        _stage_point(env, env.model, cfg, jid, folder / docs[i])
+    _collect(env, name, d, folder, jids, jid_to_i)
     return WorkerSweep(env, folder)
 
 

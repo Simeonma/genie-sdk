@@ -226,6 +226,7 @@ export function renderTree() {
     const startEdit = (e) => {
       e.stopPropagation();
       e.preventDefault();
+      if (document.body.classList.contains("run-lock")) return;  /* Q125 */
       const cur = target();
       if (!cur || !cur.name) return;
       el.contentEditable = "true";
@@ -374,8 +375,165 @@ export function renderTree() {
       const dot = document.createElement("span");
       dot.className = "tree-swatch";
       dot.style.background = hex;
-      dot.title = "Material display colour " + hex.toUpperCase();
+      dot.title = "Click to pick a display colour (double-click = Auto)";
       dot.setAttribute("aria-hidden", "true");
+      /* 2026-12-05（Q106）：点色块直接取色写材料；双击回落自动色。 */
+      /* 2026-12-05（Q109）：色块旁小取色层（预设色 + hex + 吸管 + Auto）。
+       * 吸管 = EyeDropper API（Chromium / WebView2），可拾屏幕上任意颜色。 */
+      const swName = mt.name;
+      let swPop = null;
+      const setColor = (c) => {
+        exec("genie.set(" + JSON.stringify("material." + swName)
+          + ", color=" + JSON.stringify(c) + ")").catch(() => {});
+      };
+      const closeSw = () => {
+        if (swPop && swPop.parentNode) swPop.parentNode.removeChild(swPop);
+        swPop = null;
+      };
+      dot.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeSw();
+        const r = dot.getBoundingClientRect();
+        const pop = document.createElement("div");
+        pop.className = "swatch-pop";
+        pop.style.position = "fixed";
+        pop.style.left = Math.max(8, Math.min(r.left - 40,
+          window.innerWidth - 200)) + "px";
+        pop.style.top = (r.bottom + 6) + "px";
+        /* 连续色板（Q110/Q111）：色相条（带指示器、可拖动）+ 饱和度×明度
+         * 画布（带光标圈）。 */
+        const hsv2hex = (h, sat, val) => {
+          const c = val * sat;
+          const x = c * (1 - Math.abs((h / 60) % 2 - 1));
+          const m = val - c;
+          let r = 0, g = 0, b = 0;
+          if (h < 60) { r = c; g = x; }
+          else if (h < 120) { r = x; g = c; }
+          else if (h < 180) { g = c; b = x; }
+          else if (h < 240) { g = x; b = c; }
+          else if (h < 300) { r = x; b = c; }
+          else { r = c; b = x; }
+          const to = (u) => Math.round((u + m) * 255)
+            .toString(16).padStart(2, "0");
+          return "#" + to(r) + to(g) + to(b);
+        };
+        let hue = 210;
+        let svX = 0.8, svY = 0.2;
+        const hueBar = document.createElement("canvas");
+        hueBar.className = "swatch-hue";
+        hueBar.width = 156;
+        hueBar.height = 12;
+        const sv = document.createElement("canvas");
+        sv.className = "swatch-sv";
+        sv.width = 156;
+        sv.height = 80;
+        const drawHue = () => {
+          const g = hueBar.getContext("2d");
+          for (let x = 0; x < hueBar.width; x++) {
+            g.fillStyle = "hsl(" + (x / hueBar.width * 360) + ",100%,50%)";
+            g.fillRect(x, 0, 1, hueBar.height);
+          }
+          /* 当前色相指示器（让人看出这条可以选/拖）。 */
+          const hx = Math.round(hue / 360 * (hueBar.width - 1));
+          g.fillStyle = "#fff";
+          g.fillRect(hx - 2, 0, 4, hueBar.height);
+          g.strokeStyle = "rgba(0,0,0,.5)";
+          g.lineWidth = 1;
+          g.strokeRect(hx - 2.5, 0.5, 5, hueBar.height - 1);
+        };
+        const drawSv = () => {
+          const g = sv.getContext("2d");
+          const img = g.createImageData(sv.width, sv.height);
+          for (let y = 0; y < sv.height; y++) {
+            for (let x = 0; x < sv.width; x++) {
+              const v = hsv2hex(hue, x / sv.width, 1 - y / sv.height);
+              const i = (y * sv.width + x) * 4;
+              img.data[i] = parseInt(v.slice(1, 3), 16);
+              img.data[i + 1] = parseInt(v.slice(3, 5), 16);
+              img.data[i + 2] = parseInt(v.slice(5, 7), 16);
+              img.data[i + 3] = 255;
+            }
+          }
+          g.putImageData(img, 0, 0);
+          const cx = svX * (sv.width - 1);
+          const cy = svY * (sv.height - 1);
+          g.beginPath();
+          g.arc(cx, cy, 4, 0, Math.PI * 2);
+          g.strokeStyle = "#fff";
+          g.lineWidth = 2;
+          g.stroke();
+          g.beginPath();
+          g.arc(cx, cy, 5, 0, Math.PI * 2);
+          g.strokeStyle = "rgba(0,0,0,.5)";
+          g.lineWidth = 1;
+          g.stroke();
+        };
+        drawHue();
+        drawSv();
+        pop.appendChild(hueBar);
+        pop.appendChild(sv);
+        const applySv = (e) => {
+          const r = sv.getBoundingClientRect();
+          svX = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+          svY = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+          drawSv();
+          const v = hsv2hex(hue, svX, 1 - svY);
+          hexIn.value = v;
+          return v;
+        };
+        let dragging = false;
+        sv.addEventListener("pointerdown", (e) => {
+          dragging = true;
+          sv.setPointerCapture(e.pointerId);
+          applySv(e);
+        });
+        sv.addEventListener("pointermove", (e) => {
+          if (dragging) applySv(e);
+        });
+        sv.addEventListener("pointerup", (e) => {
+          if (!dragging) return;
+          dragging = false;
+          setColor(applySv(e));
+          closeSw();
+        });
+        const hueAt = (e) => {
+          const r = hueBar.getBoundingClientRect();
+          hue = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * 360;
+          drawHue();
+          drawSv();
+          hexIn.value = hsv2hex(hue, svX, 1 - svY);
+        };
+        hueBar.addEventListener("pointerdown", (e) => {
+          hueAt(e);
+          hueBar.setPointerCapture(e.pointerId);
+        });
+        hueBar.addEventListener("pointermove", (e) => {
+          if (e.buttons) hueAt(e);
+        });
+        const acts = document.createElement("div");
+        acts.className = "swatch-actions";
+        const auto = document.createElement("button");
+        auto.type = "button";
+        auto.className = "mini";
+        auto.textContent = "Auto";
+        auto.title = "Back to the automatic colour";
+        auto.addEventListener("click", () => {
+          exec("genie.set(" + JSON.stringify("material." + swName)
+            + ", color=None)", { echo: false }).catch(() => {});
+          closeSw();
+        });
+        acts.appendChild(auto);
+        pop.appendChild(acts);
+        document.body.appendChild(pop);
+        swPop = pop;
+        const onDoc = (ev) => {
+          if (swPop && !swPop.contains(ev.target) && ev.target !== dot) {
+            closeSw();
+            document.removeEventListener("mousedown", onDoc);
+          }
+        };
+        setTimeout(() => document.addEventListener("mousedown", onDoc), 0);
+      });
       row.appendChild(dot);
     }
     if (sp.folder) {

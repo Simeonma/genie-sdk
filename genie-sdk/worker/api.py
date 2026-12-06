@@ -66,6 +66,15 @@ _SEG = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 _FAMILIES = ("parameter", "material", "geometry", "attribute", "analysis",
              "sweep", "structure")
 
+#: Target kinds that shape the **model** (Q134): while a live result is
+#: bound to the model these are locked — `get('fdtd.refl')` reads results
+#: through model objects, so the model must stay the one the result was
+#: computed from. Analysis (re-working stored results), sweep definitions
+#: and structures stay open. Key = `genie.switch_to_edit()`.
+_MODEL_KINDS = frozenset({"parameter", "material", "geometry", "attribute",
+                           "solver", "source", "monitor", "mesh",
+                           "global_source", "global_monitor"})
+
 #: material types accepted by ``add_material`` (wire type in parentheses)
 _MAT_TYPES = {"const": "const", "lorentz": "lorentz", "library": "lorentz"}
 
@@ -121,6 +130,51 @@ class _Target:
         if self.family:
             return f"{self.family}.{self.name}"
         return self.name
+
+
+def fit_payload(name, groups, meta):
+    """(name, [(axes, NKFit)], meta) → the ``matfit`` event payload.
+
+    One shape for the model's fit (``fit_material``) and the read-only
+    preview (``_fit_preview``): every unique table gets
+    ``{axes, band, n_poles, tolerance, summary, quality, warnings,
+    wl/n/k (raw data inside the band), wl_fit/n_fit/k_fit (dense grid)}``
+    plus the knobs it ran with in ``params`` — the GUI draws the plot
+    from this one payload and never fits a second time for it.
+    """
+    band = meta.get("band")
+    band = [float(band[0]), float(band[1])] if band else None
+    fits = []
+    for axes, fit in groups:
+        raw = fit.curve()
+        grid = np.linspace(fit.band[0], fit.band[1], 200)
+        smooth = fit.curve(wl=grid)
+        fits.append({
+            "axes": list(axes),
+            "band": [float(fit.band[0]), float(fit.band[1])],
+            "n_poles": int(fit.n_poles),
+            "tolerance": float(meta.get("tolerance", 0.1)),
+            "summary": fit.summary(),
+            "quality": {k: (float(v) if isinstance(v, (int, float)) else v)
+                        for k, v in fit.quality.items()},
+            "warnings": [str(w) for w in fit.warnings],
+            "wl": [float(x) for x in raw["wl"]],
+            "n": [float(x) for x in raw["n"]],
+            "k": [float(x) for x in raw["k"]],
+            "wl_fit": [float(x) for x in smooth["wl"]],
+            "n_fit": [float(x) for x in smooth["n_fit"]],
+            "k_fit": [float(x) for x in smooth["k_fit"]],
+        })
+    return {
+        "name": str(name),
+        "params": {
+            "band": band,
+            "tolerance": float(meta.get("tolerance", 0.1)),
+            "max_poles": int(meta.get("max_poles", 10)),
+            "make_passive": bool(meta.get("make_passive", False)),
+        },
+        "fits": fits,
+    }
 
 
 class Surface:
@@ -180,7 +234,7 @@ class Surface:
             return {k: v for k, v in self._env.sweeps.items()}
         if family == "structure":
             return {k: v for k, v in
-                    getattr(self._env, "structures", {}).items()}
+                    self._env.structures.items()}
         return {}
 
     def _solver_children(self, solver):
@@ -217,10 +271,19 @@ class Surface:
                 push(t)
         return cands
 
+    def _guard_result_bound(self) -> None:
+        """Q134: model writes are refused while a live result is bound to
+        the model (archive.binds_result over the document's run history —
+        read on every write, no cache: a stale cache once let the first
+        write after a run slip through). The key is `genie.switch_to_edit()`."""
+        doc = getattr(self._env, "doc_path", None)
+        if doc and os.path.isfile(doc) and chain.has_live_result(doc):
+            raise RuntimeError(
+                "results are bound to the model — call "
+                "genie.switch_to_edit() first (the run's results were "
+                "computed from the model as it was)")
+
     def _resolve(self, addr):
-        if not isinstance(addr, str) or not addr.strip():
-            raise ValueError(f"address must be a non-empty string, got {addr!r}")
-        addr = addr.strip()
         if "." in addr:
             fam, _, name = addr.partition(".")
             if fam in self._model._solvers:                 # solver child
@@ -267,6 +330,8 @@ class Surface:
     # ══════════════════════════════════════════════════════════════
 
     def _ensure_free(self, name, family):
+        if family not in ("analysis", "sweep", "structure"):
+            self._guard_result_bound()           # Q134: adding reshapes the model
         self._check_name(name)
         if name in self._family_members(family):
             raise ValueError(f"{family}.{name} already exists")
@@ -292,13 +357,14 @@ class Surface:
                 raise ValueError(
                     f"library {library!r} is not in the local n-k library "
                     f"(use genie.list_library_materials())")
-        self._model.materials._add(_MAT_TYPES[type], name)
+        self._model.materials.add(_MAT_TYPES[type], name)
         self._tag_owner("material", name)
         if type == "library":
             self._mat_meta[name] = {"library": library, "band": None,
+                                    "window_kind": "wavelength",
                                     "tolerance": 0.1, "max_poles": 10,
                                     "imaginary_weight": 1.0,
-                                    "make_passive": False, "quality": None}
+                                    "make_passive": True, "quality": None}
         return f"material.{name}"
 
     def add_geometry(self, name, type):  # noqa: A002
@@ -307,7 +373,7 @@ class Surface:
             raise ValueError(
                 f"geometry type {type!r} is invalid (expected: "
                 f"{', '.join(sorted(_GEO_TYPES))})")
-        self._model.geometry._add(type, name)
+        self._model.geometry.add(type, name)
         self._tag_owner("geometry", name)
         return f"geometry.{name}"
 
@@ -318,7 +384,7 @@ class Surface:
             raise ValueError(
                 f"attribute type {type!r} is invalid (expected: "
                 f"{', '.join(sorted(_ATTR_TYPES))})")
-        self._model.attributes._add(type, name)
+        self._model.attributes.add(type, name)
         return f"attribute.{name}"
 
     def add_analysis(self, name=None):
@@ -366,7 +432,7 @@ class Surface:
             name = library
             entry = core_structurelib.load_structure_entry(library)
         if name is None:                     # GUI 便利：structure/structure_2 …
-            taken = getattr(self._env, "structures", {})
+            taken = self._env.structures
             name = "structure"
             i = 1
             while name in taken:
@@ -384,6 +450,7 @@ class Surface:
         return f"structure.{name}"
 
     def add_solver(self, name=None, type=None):  # noqa: A002
+        self._guard_result_bound()               # Q134
         type = type or name
         if type not in ("fdtd", "mode"):
             raise ValueError(f"solver type {type!r} is invalid (expected: "
@@ -417,6 +484,8 @@ class Surface:
         reborn in the Q25 API). The node's ``type`` must match the
         declared type; ``name`` is ignored (the address decides)."""
         t = self._resolve(addr)
+        if t.kind in _MODEL_KINDS:
+            self._guard_result_bound()           # Q134: writes only
         if node is not None:
             if fields:
                 raise ValueError(
@@ -512,13 +581,13 @@ class Surface:
         meta = self._mat_meta.get(t.name)
         allowed = set(getattr(type(draft), "model_fields", {}))
         if meta is not None:
-            allowed |= {"library", "band", "tolerance", "max_poles",
-                        "imaginary_weight", "make_passive"}
+            allowed |= {"library", "band", "window_kind", "tolerance",
+                        "max_poles", "imaginary_weight", "make_passive"}
         self._only(t, fields, allowed)
         for k, v in fields.items():
-            if meta is not None and k in ("library", "band", "tolerance",
-                                          "max_poles", "imaginary_weight",
-                                          "make_passive"):
+            if meta is not None and k in ("library", "band", "window_kind",
+                                          "tolerance", "max_poles",
+                                          "imaginary_weight", "make_passive"):
                 if k == "library":
                     if v not in core_material.list_library_materials(
                             paths.library()):
@@ -747,10 +816,10 @@ class Surface:
                             it.owner = new
                 self._env.structures[new] = entry
                 del self._env.structures[t.name]
-                status = getattr(self._env, "structure_status", None) or {}
+                status = self._env.structure_status or {}
                 if t.name in status:
                     status[new] = status.pop(t.name)
-                log = getattr(self._env, "structure_log", None) or {}
+                log = self._env.structure_log or {}
                 if t.name in log:
                     log[new] = log.pop(t.name)
                 structure_mod.sync_structures(self._env)
@@ -1073,7 +1142,7 @@ class Surface:
     def _get_structure(self, t):
         """Q12 读面：函数文本 + 函数体 + 参数表 + 值 + 当前产物清单。
         ``complete`` = 每个形参都有值（缺值 → build 拒绝）。"""
-        entry = getattr(self._env, "structures", {}).get(t.name) or {}
+        entry = self._env.structures.get(t.name) or {}
         code = entry.get("script") or ""
         try:
             parsed = structure_mod.parse_entry(code, t.name) if code \
@@ -1107,6 +1176,8 @@ class Surface:
                                           or _SOLVER_RE.fullmatch(addr)):
                 return addr
             raise
+        if t.kind in _MODEL_KINDS:
+            self._guard_result_bound()           # Q134: writes only
         if t.kind == "parameter":
             self._model.parameters.pop(t.name, None)
             # 同 _set_parameter：删了被表达式引用的参数 → 重建把错误
@@ -1181,6 +1252,7 @@ class Surface:
         # (iso); the report is the constant three-key dict {"x","y","z"}.
         fitted: dict = {}
         report: dict = {}
+        groups: list = []                   # [(axes, NKFit)] one per unique table
         for ax in ("x", "y", "z"):
             t = tables[ax]
             if id(t) not in fitted:
@@ -1191,6 +1263,9 @@ class Surface:
                     max_poles=int(meta.get("max_poles", 10)),
                     imaginary_weight=float(meta.get("imaginary_weight", 1.0)),
                     make_passive=bool(meta.get("make_passive", False)))
+                groups.append(([ax], fitted[id(t)]))
+            else:
+                groups[-1][0].append(ax)
             fit = fitted[id(t)]
             report[ax] = {
                 **{k2: (float(v) if isinstance(v, (int, float)) else v)
@@ -1208,6 +1283,11 @@ class Surface:
         draft.poles = node["poles"]
         meta["band"] = band
         meta["quality"] = report
+        # The card's plot rides this one event (Q71): one fit, one
+        # payload — the GUI never fits a second time for the curve.
+        self._env.emit(ipc.out(
+            f"material fit {name}", kind=ipc.OUT_KIND_MATFIT,
+            data=fit_payload(name, groups, meta)))
         return report
 
     def _fit_pending(self):
@@ -1219,77 +1299,76 @@ class Surface:
     # auto grid (Q31)
     # ══════════════════════════════════════════════════════════════
 
-    def auto_grid(self, solver=None):
-        """Q55（DECISIONS，2026-11-30）：规划已迁内核——本动词退化为
-        "提交 plan 型 build 预演 → 回填"：run.plan+build 作业让内核
-        规划器（几何折影 + λ/(ppw·n)，常量 ppw=14/growth=1.2）生成三
-        轴段表，终态 digest 回传 grid.tables；本侧把它写进该求解器
-        domain（清 dx——wire 互斥）。
-        fdtd 专属（mode 副本挂账 LEDGER L-62）；离线手填 dx/段表老路
-        不变。返回 {axis: 段数} 便于终端回显。"""
-        from ..core.model.handle import ModeEnvelope
-        self._fit_pending()
-        name = solver or self._default_solver_name()
-        if isinstance(self._model.envelope(name), ModeEnvelope):
-            raise ValueError(
-                "auto_grid(solver='mode'): the mode-side planner copy is "
-                "not migrated yet (LEDGER L-62) — hand-fill the spacing "
-                "tables, or use the fdtd solver")
-        jid = self._run_solver(name, build=True, plan=True, expect="fdtd")
-        grid = self._job_digest_grid(jid)
-        tables = grid.get("tables")
+    def _backfill_grid_tables(self, jid, solver):
+        """Write a build report's planned spacing tables into the solver's
+        domain (Q55: the report is the only truth; the document stores
+        tables as input). Tables and uniform dx are mutually exclusive on
+        the wire → clear dx. A report without tables (a server stack
+        predating protocol 2.0.10) is stated loudly — the model is left
+        untouched. Returns {axis: segment count}."""
+        tables = self._job_digest_grid(jid).get("tables")
         if not tables:
             raise RuntimeError(
                 f"auto_grid: the build report for job {jid} carries no "
                 f"grid.tables — the server stack predates "
                 f"protocol 2.0.10 (upgrade the relay/cluster wheels and "
                 f"retry)")
-        envlp = self._model.envelope(name)
+        envlp = self._model.envelope(solver)
         d = envlp.domain
         for a in "xyz":
             setattr(d, f"{a}_spacing", [dict(t) for t in tables[a]])
-        # 段表与 dx 全局互斥（wire 422）：auto 产物三轴全表 → 清均匀键
-        d.dx = None
-        d.dy = None
-        d.dz = None
+        d.dx = d.dy = d.dz = None
         return {a: len(tables[a]) for a in "xyz"}
 
-    def _job_digest_grid(self, jid):
-        """终态 digest 的 compute.grid（statuses 透传，P1-21——SDK 不解
-        释 digest 其余部分，只取本动词的回执）。"""
+    def _job_digest_compute(self, jid):
+        """终态 digest 的 ``compute``（statuses 透传，P1-21——SDK 不解释
+        digest 其余部分）：格/dt/步数/显存/能量比，即一份 build / plan
+        报告的全部（Q133：报告记在跑史条目上）。无 digest → None。"""
         for st in self._env.client().job_statuses([jid]):
-            dg = st.get("digest") or {}
-            grid = (dg.get("compute") or {}).get("grid")
-            if grid is not None:
-                return grid
-        return {}
+            comp = (st.get("digest") or {}).get("compute")
+            if comp is not None:
+                return comp
+        return None
 
-    def _default_solver_name(self):
-        from ..core.model.handle import DEFAULT_SOLVER
-        return DEFAULT_SOLVER
+    def _job_digest_grid(self, jid):
+        """终态 digest 的 compute.grid（auto_grid 的回执）。"""
+        comp = self._job_digest_compute(jid) or {}
+        return comp.get("grid") or {}
 
     # ══════════════════════════════════════════════════════════════
     # actions
     # ══════════════════════════════════════════════════════════════
 
-    def run_fdtd(self, *, n_gpu=None):
+    def run_fdtd(self, *, n_gpu=None, auto_grid=False):
         self._fit_pending()
-        return self._run_solver("fdtd", n_gpu=n_gpu, expect="fdtd")
+        return self._run_solver("fdtd", n_gpu=n_gpu,
+                                auto_grid=auto_grid, expect="fdtd")
 
-    def build_fdtd(self, *, n_gpu=None):
+    def build_fdtd(self, *, n_gpu=None, auto_grid=False):
         """Q35 build 预演：run.build=true 提交，内核 build 后即收——
         格/dt/步数、实测显存、index 监视器、mode 源 neff 一份报告，
-        不跑时间步（计费 run_s=0）。fdtd 专属（mode 无贵的后半段）。"""
+        不跑时间步。fdtd 专属（mode 无贵的后半段）。**产物 = 报告**
+        （Q133 改裁 Q35③）：记在本档跑史的 build 条目上，不进 results/、
+        不作废已有仿真结果——测量不动被测量的东西。"""
         self._fit_pending()
         return self._run_solver("fdtd", n_gpu=n_gpu, build=True,
-                                expect="fdtd")
+                                auto_grid=auto_grid, expect="fdtd")
 
-    def _run_solver(self, solver, *, n_gpu=None, build=False, plan=False,
-                    expect="fdtd"):
+    def _run_solver(self, solver, *, n_gpu=None, build=False,
+                    auto_grid=False, expect="fdtd"):
         # verb↔kind guard (2026-11-24): solver names are document labels;
         # the wire carries the kind — a name declared under another kind
         # must fail loudly here, not silently submit the other solver.
         got = getattr(self._model.envelope(solver), "kind", None)
+        if auto_grid and expect != "fdtd":
+            raise ValueError("auto_grid: the planner is fdtd-only (the "
+                             "mode-side planner is not migrated yet, "
+                             "LEDGER L-62)")
+        if auto_grid:
+            # Q134 补（站长实机 2026-12-06）：带规划的 build 会把段表回填进
+            # domain——那是改模型。结果绑着模型时，改了它 get('fdtd.refl')
+            # 读到的就是旧几何的数据。纯测量（auto_grid=False）不碰模型，放行。
+            self._guard_result_bound()
         if got != expect:
             raise ValueError(
                 f"solver {solver!r} is declared as kind {got!r} — this "
@@ -1299,29 +1378,45 @@ class Surface:
         env = self._env
         cfg = self._model.to_config(solver)
         chain._validate([cfg])
-        jid = chain.submit(env, self._model, cfg, n_gpu=n_gpu, build=build,
-                           plan=plan)
+        # Q133：三种动作一台机器，跑史记 kind——run 是仿真（产物 = 结果
+        # h5 进 results/）；build / plan 是对文档的测量（产物 = 终态 digest
+        # 的 compute 报告，记在跑史条目上；不进 results/、不作废 run 的结果）
+        # Q55 v2：auto_grid 不是独立提交——plan 与本动作同一作业发出，
+        # 一次排队；报告回 tables 后在收结果处回填 domain。
+        kind = "build" if (build or auto_grid) else "run"
+        jid = chain.submit(env, self._model, cfg, n_gpu=n_gpu,
+                           build=build or auto_grid, plan=auto_grid)
         env.emit(ipc.out(ROW_SUBMIT_ONE.format(id=jid)))
-        staged = chain.stage(env, self._model, [jid])
-        staged_digest = digest(staged)
+        chain.stage(env, self._model, [jid], kind=kind)
         outcome = chain.wait(env, [jid])[0]
         if outcome["state"] in TERMINAL_OK:
-            env.emit(ipc.out(ROW_DONE.format(id=jid)))
-            # 落档即分析（chain.store_result = 唯一一处；预演无物理结果）
-            errors = chain.store_result(
-                env, env.doc_path, jid,
-                state=chain.state_for(staged, self._model.last_id, [],
-                                      staged_digest),
-                run_analysis=not build)
-            for name, detail in errors.items():
-                env.emit(ipc.out(ROW_ANALYSIS_FAILED.format(
-                    name=name, id=jid, detail=detail)))
+            if auto_grid:
+                self._backfill_grid_tables(jid, solver)
+            if kind != "run":
+                # a measurement does not bind the model; the settle step
+                # writes its report entry and saves the backfilled tables
+                # (auto-save, symmetric with run staging) in one rewrite
+                chain.settle(env, env.doc_path, jid, "done",
+                             report=self._job_digest_compute(jid))
+                return jid
+            else:
+                env.emit(ipc.out(ROW_DONE.format(id=jid)))
+                # 落档即分析（chain.store_result = 唯一一处）
+                errors = chain.store_result(env, env.doc_path, jid)
+                # a successful run just bound the model: drop the cache so
+                # the next write re-reads the document (真链路抓出：缓存停在
+                # run 开头的 False，跨 exec 的第一次写没被锁)
+                for name, detail in errors.items():
+                    env.emit(ipc.out(ROW_ANALYSIS_FAILED.format(
+                        name=name, id=jid, detail=detail)))
             return jid
         if outcome["state"] == "failed":
             env.emit(ipc.out(ROW_FAILED.format(
                 id=jid, detail=outcome.get("error") or outcome["state"])))
         else:                                      # killed / canceled
             env.emit(ipc.out(ROW_CANCELED.format(id=jid)))
+        chain.settle(env, env.doc_path, jid, outcome["state"],
+                     outcome.get("error"))   # Q133：终态回写（非成功）
         raise GenieJobError(jid, outcome["state"],
                             error=outcome.get("error"))
 
@@ -1329,12 +1424,23 @@ class Surface:
         self._fit_pending()
         return self._run_solver(name, n_gpu=n_gpu, expect="mode")
 
-    def run_sweep(self, name):
+    def run_sweep(self, name, points=None):
+        """Run a named sweep; ``points=[i, …]`` = (re)run only those
+        points from their own point documents — a point re-run is not a
+        new verb (Q133 verb surface). Rest of the batch untouched."""
         self._fit_pending()
         if name not in self._env.sweeps:
             raise ValueError(f"run_sweep({name!r}): no such sweep "
                              f"(existing: {self._names_hint(self._env.sweeps)})")
-        return sweep_mod.run_verb(self._env, self._model, name)
+        return sweep_mod.run_verb(self._env, self._model, name, points=points)
+
+    def switch_to_edit(self):
+        """Leave the result-bound state (Q134): void the last run so the
+        model can be edited again — the GUI's Edit button and scripts
+        share this one door. The results stay on disk until the next run
+        replaces them. Returns True if a binding was released."""
+        released = chain.void_last_run(self._env, self._env.doc_path)
+        return released
 
     def run_analysis(self, name=None):
         return analysis.run_verb(self._env, name)
@@ -1342,7 +1448,7 @@ class Surface:
     def build_structure(self, name):
         """Q12：显式重建（= set 触发的同一台机器；重开档后、手改产物
         漂移后收敛）。返回产物地址清单。"""
-        entry = getattr(self._env, "structures", {}).get(name)
+        entry = self._env.structures.get(name)
         if entry is None:
             raise ValueError(
                 f"build_structure({name!r}): no such structure (existing: "
@@ -1395,7 +1501,8 @@ class Surface:
         target = os.path.abspath(str(raw))    # 档路径一律绝对（host 消费端免歧义）
         cfg = self._model.to_document()
         archive.save(target, simconfig=cfg,
-                     state=chain.state_for(cfg, self._model.last_id, []),
+                     state=chain.state_for(cfg, self._model.last_id,
+                                           runs=chain.current_runs(env.doc_path)),
                      carry_result_from=env.doc_path,
                      analysis=env.analysis, sweeps=env.sweeps,
                      structures=env.structures)
@@ -1475,30 +1582,33 @@ class _SolverChildren:
             raise ValueError(f"{self._name}.{name} already exists")
 
     def add_source(self, name, type):  # noqa: A002
+        self._s._guard_result_bound()         # Q134
         self._free(name)
         if type not in _SRC_TYPES:
             raise ValueError(f"source type {type!r} is invalid (expected: "
                              f"{', '.join(sorted(_SRC_TYPES))})")
         env = self._env()
-        env.sources._add(type, name)
+        env.sources.add(type, name)
         # 跟随全局 = source 自己的 use_global 槽（None = 自动：没写时域字段
         # 就跟随）。不再有文档级名单（2026-11-30 站长拍）。
         return f"{self._name}.{name}"
 
     def add_monitor(self, name, type):  # noqa: A002
+        self._s._guard_result_bound()         # Q134
         self._free(name)
         if type not in _MON_TYPES:
             raise ValueError(f"monitor type {type!r} is invalid (expected: "
                              f"{', '.join(sorted(_MON_TYPES))})")
         env = self._env()
-        env.monitors._add(type, name)
+        env.monitors.add(type, name)
         return f"{self._name}.{name}"
 
     def add_mesh(self, name):
+        self._s._guard_result_bound()         # Q134
         """Q30: a named refinement box (factor_x/y/z XOR absolute dx/dy/dz
         per axis; the base grid lives on the solver's domain)."""
         self._free(name)
-        self._env().meshes.add_mesh(name)
+        self._env().meshes.add("mesh", name)
         return f"{self._name}.{name}"
 
     def __repr__(self):

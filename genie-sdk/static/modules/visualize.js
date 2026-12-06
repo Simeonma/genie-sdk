@@ -45,6 +45,7 @@ export function openPlot(src) {
               view: null, error: "", loading: false,
               sel: { field: null, x: null, y: null, comp: "abs", log: false },
               slices: {}, win: { x0: 0, x1: 1, y0: 0, y1: 1 },
+              color: { map: "turbo", fixed: false, lo: null, hi: null },
               pending: false, queued: false, timer: 0, queueTimer: 0 };
   _plots.push(p);
   _active = id;
@@ -160,11 +161,26 @@ function applyView(p, v) {
 }
 
 /* ── 渲染：页签 + 当前 plot ───────────────────────────────────────── */
+/* 页签条 = 标签区（自己横滚）+ 右端 Refresh（Q120：不再单占一行）。 */
+function _actions() {
+  const box = el("div", "viz-actions");
+  const refresh = el("button", "mini viz-refresh", "Refresh");
+  refresh.type = "button";
+  refresh.title = "Re-read this result from the .gensim";
+  refresh.addEventListener("click", () => {
+    const p = activePlot();
+    if (p) request(p);
+  });
+  box.appendChild(refresh);
+  return box;
+}
+
 function renderTabs() {
   const bar = document.getElementById("viz-tabs");
   if (!bar) return;
   bar.textContent = "";
   bar.classList.toggle("hidden", !_plots.length);
+  const list = el("div", "viz-tablist");
   for (const p of _plots) {
     const t = el("button", "viz-tab" + (p.id === _active ? " active" : ""));
     t.type = "button";
@@ -181,8 +197,10 @@ function renderTabs() {
       renderTabs();
       renderBody();
     });
-    bar.appendChild(t);
+    list.appendChild(t);
   }
+  bar.appendChild(list);
+  bar.appendChild(_actions());
 }
 
 /* 表格件：与 geometry / settings 卡同一套页面层（FormPanel._matrix），
@@ -214,6 +232,338 @@ function _mtxText(text) {
 
 function _resetWin(p) { p.win = { x0: 0, x1: 1, y0: 0, y1: 1 }; }
 
+/* ── 显示范围（Q123）：x/y 行的双滑点只改 p.win（归一化窗口），不动数据 ── */
+/* 当前窗口的 x/y 端点，单位 = 图上显示的单位（THz / nm）。 */
+function _rangeValues(p, v) {
+  const xa = v.axes[0];
+  const xs = (v.coords && v.coords[xa]) || [];
+  const [kx] = _axisScale(v, xa);
+  const out = {
+    xmin: xs.length ? _coordAt(xs, p.win.x0) * kx : 0,
+    xmax: xs.length ? _coordAt(xs, p.win.x1) * kx : 0,
+  };
+  if (v.axes.length === 2) {
+    const ya = v.axes[1];
+    const ys = (v.coords && v.coords[ya]) || [];
+    const [ky] = _axisScale(v, ya);
+    out.ymin = ys.length ? _coordAt(ys, p.win.y0) * ky : 0;
+    out.ymax = ys.length ? _coordAt(ys, p.win.y1) * ky : 0;
+  }
+  return out;
+}
+
+/* 双滑点（Q123）：x/y 角色行的 position = 两个滑点之间的窗口；只改 p.win。 */
+function _dualRange(p, v, axis) {
+  const wrap = el("div", "viz-dual");
+  wrap.setAttribute("data-axis", axis);
+  const loIn = FormPanel._el("input", "viz-dual-a");
+  const hiIn = FormPanel._el("input", "viz-dual-b");
+  for (const [inp, which] of [[loIn, "min"], [hiIn, "max"]]) {
+    inp.type = "range";
+    inp.min = "0";
+    inp.max = "1";
+    inp.step = "0.001";
+    inp.setAttribute("aria-label", axis + " range " + which);
+  }
+  const fill = el("i", "viz-dual-fill");
+  wrap.appendChild(fill);
+  wrap.appendChild(loIn);
+  wrap.appendChild(hiIn);
+  const cur = () => (axis === "x"
+    ? [p.win.x0, p.win.x1] : [p.win.y0, p.win.y1]);
+  const set = (a, b) => {
+    if (axis === "x") { p.win.x0 = a; p.win.x1 = b; }
+    else { p.win.y0 = a; p.win.y1 = b; }
+    _clampWin(p);
+  };
+  const MIN = 0.002;
+  const apply = (which) => {
+    let a = parseFloat(loIn.value), b = parseFloat(hiIn.value);
+    if (!isFinite(a) || !isFinite(b)) return;
+    if (which === "lo") a = Math.min(a, b - MIN);
+    else b = Math.max(b, a + MIN);
+    a = Math.max(0, Math.min(1, a));
+    b = Math.max(0, Math.min(1, b));
+    if (!(b - a >= MIN)) return;
+    set(a, b);
+    drawActive();
+  };
+  loIn.addEventListener("input", () => apply("lo"));
+  hiIn.addEventListener("input", () => apply("hi"));
+  const [a0, b0] = cur();
+  loIn.value = String(a0);
+  hiIn.value = String(b0);
+  fill.style.left = "6px";
+  fill.style.width = "0";
+  return wrap;
+}
+
+function _rangeTextFor(p, v, axis) {
+  const vals = _rangeValues(p, v);
+  const dim = axis === "x" ? v.axes[0] : v.axes[1];
+  const unit = _axisScale(v, dim)[1];
+  const lo = axis === "x" ? vals.xmin : vals.ymin;
+  const hi = axis === "x" ? vals.xmax : vals.ymax;
+  const t = _mtxText(_fmtNum(lo) + " – " + _fmtNum(hi)
+    + (unit ? " " + unit : ""));
+  t.classList.add("viz-range-txt");
+  t.setAttribute("data-axis", axis);
+  return t;
+}
+
+function _syncRanges(p) {
+  if (p !== activePlot()) return;
+  const v = p.view;
+  if (!v || !v.dims || !v.dims.length) return;
+  const vals = _rangeValues(p, v);
+  for (const axis of ["x", "y"]) {
+    const dual = document.querySelector('.viz-dual[data-axis="' + axis + '"]');
+    if (!dual) continue;
+    const lo = axis === "x" ? p.win.x0 : p.win.y0;
+    const hi = axis === "x" ? p.win.x1 : p.win.y1;
+    const a = dual.querySelector(".viz-dual-a");
+    const b = dual.querySelector(".viz-dual-b");
+    const fill = dual.querySelector(".viz-dual-fill");
+    if (a && document.activeElement !== a) a.value = String(lo);
+    if (b && document.activeElement !== b) b.value = String(hi);
+    if (fill) {
+      const W = dual.clientWidth || 100;
+      const span = Math.max(1, W - 12);
+      fill.style.left = (6 + lo * span) + "px";
+      fill.style.width = ((hi - lo) * span) + "px";
+    }
+    const txt = document.querySelector('.viz-range-txt[data-axis="' + axis + '"]');
+    if (txt) {
+      const dim = axis === "x" ? v.axes[0] : v.axes[1];
+      const unit = _axisScale(v, dim)[1];
+      const l = axis === "x" ? vals.xmin : vals.ymin;
+      const h = axis === "x" ? vals.xmax : vals.ymax;
+      txt.textContent = _fmtNum(l) + " – " + _fmtNum(h)
+        + (unit ? " " + unit : "");
+    }
+  }
+}
+
+/* ── Color 栏（Q122，仅热图）：colorbar + 范围 auto/fixed + colormap ── */
+function _colorRail(p, v) {
+  const rail = el("div", "viz-color");
+  const cap = el("div", "mtx-cap viz-cap-row", "Color");
+  const auto = el("button", "mini viz-color-auto", "Auto");
+  auto.type = "button";
+  auto.title = "Auto color range from the current data";
+  auto.addEventListener("click", () => {
+    p.color.fixed = false;
+    p.color.lo = p.color.hi = null;
+    _syncColor(p);
+    drawActive();
+  });
+  cap.appendChild(auto);
+  rail.appendChild(cap);
+
+  const barWrap = el("div", "viz-colorbar-wrap");
+  const bar = el("canvas", "viz-colorbar");
+  const lbl = el("div", "viz-colorbar-lbl");
+  lbl.appendChild(el("span", "viz-colorbar-max"));
+  lbl.appendChild(el("span", "viz-colorbar-min"));
+  barWrap.appendChild(bar);
+  barWrap.appendChild(lbl);
+  const body = el("div", "viz-color-body");
+  body.appendChild(barWrap);
+  const ctl = el("div", "viz-color-ctl");
+  body.appendChild(ctl);
+  rail.appendChild(body);
+
+  const mk = (key) => {
+    const row = el("label", "viz-color-field");
+    row.appendChild(el("span", null, key));
+    const inp = FormPanel._el("input", "mtx-in viz-color-in");
+    inp.type = "text";
+    inp.setAttribute("inputmode", "decimal");
+    inp.setAttribute("data-c", key);
+    inp.addEventListener("change", () => {
+      const a = parseFloat(document.querySelector('.viz-color-in[data-c="min"]').value);
+      const b = parseFloat(document.querySelector('.viz-color-in[data-c="max"]').value);
+      if (isFinite(a) && isFinite(b) && b > a && (!p.sel.log || a > 0)) {
+        p.color.fixed = true;
+        p.color.lo = a;
+        p.color.hi = b;
+        rail.querySelectorAll(".viz-color-in").forEach((el2) => el2.classList.remove("viz-range-bad"));
+        _syncColor(p);
+        drawActive();
+      } else {
+        rail.querySelectorAll(".viz-color-in").forEach((el2) => el2.classList.add("viz-range-bad"));
+      }
+    });
+    row.appendChild(inp);
+    ctl.appendChild(row);
+    return inp;
+  };
+  mk("min");
+  mk("max");
+
+  const sel = _mtxSelect([["turbo", "turbo"], ["viridis", "viridis"],
+                          ["gray", "gray"]], p.color.map, (m) => {
+    p.color.map = m;
+    drawActive();
+    _drawColorbar(p);
+  }, "Colormap");
+  ctl.appendChild(sel);
+
+  _syncColor(p);
+  window.requestAnimationFrame(() => _drawColorbar(p));
+  return rail;
+}
+
+function _syncColor(p) {
+  if (p !== activePlot()) return;
+  const v = p.view;
+  if (!v) return;
+  const [lo, hi] = _colorRange(p, _vals(p, v));
+  const max = document.querySelector(".viz-colorbar-max");
+  const min = document.querySelector(".viz-colorbar-min");
+  if (max) max.textContent = _colorLabel(p, hi);
+  if (min) min.textContent = _colorLabel(p, lo);
+  const loI = document.querySelector('.viz-color-in[data-c="min"]');
+  const hiI = document.querySelector('.viz-color-in[data-c="max"]');
+  if (loI && document.activeElement !== loI) loI.value = _colorLabel(p, lo);
+  if (hiI && document.activeElement !== hiI) hiI.value = _colorLabel(p, hi);
+}
+
+function _drawColorbar(p) {
+  if (p !== activePlot()) return;
+  const bar = document.querySelector(".viz-colorbar");
+  if (!bar || !p.view) return;
+  const w = Math.max(1, Math.round(bar.clientWidth || 14));
+  const h = Math.max(2, Math.round(bar.clientHeight || 120));
+  const dpr = window.devicePixelRatio || 1;
+  bar.width = Math.round(w * dpr);
+  bar.height = Math.round(h * dpr);
+  const ctx = bar.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const name = (p.color && p.color.map) || "turbo";
+  for (let y = 0; y < h; y++) {
+    const t = h <= 1 ? 0 : 1 - y / (h - 1);
+    const c = _colorAt(t, name);
+    ctx.fillStyle = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+    ctx.fillRect(0, y, w, 1);
+  }
+  _syncColor(p);
+}
+
+/* Q121：Display 的第一列 = result（画的是哪个结果）；wire 仍叫 field=。 */
+function _resultSelect(p, v) {
+  return _mtxSelect(v.fields.map((f) => [f.name, f.name]), p.sel.field,
+    (name) => {
+      p.sel.field = name;
+      p.sel.x = null;
+      p.sel.y = null;
+      p.slices = {};
+      _resetWin(p);
+      request(p);
+    }, "Result");
+}
+
+/* 角色：x 必须有一个；y 最多一个（可不选）；其余 = slice（峰值）。
+ * 把当前 x 改走时，x 按维度顺序让位（Q121 站长拍 A）。 */
+function _setRole(p, v, a, role) {
+  const dims = v.dims || [];
+  const other = (avoid) => dims.find((d) => d !== a && d !== avoid)
+                        || dims.find((d) => d !== a);
+  if (role === "x") {
+    if (p.sel.y === a) p.sel.y = null;
+    p.sel.x = a;
+    delete p.slices[a];
+  } else if (role === "y") {
+    if (a === p.sel.x) {
+      const nx = p.sel.y && p.sel.y !== a ? p.sel.y : other();
+      if (!nx) return;
+      p.sel.x = nx;
+    }
+    p.sel.y = a;
+    delete p.slices[a];
+  } else {
+    if (a === p.sel.x) {
+      const nx = other(p.sel.y);
+      if (!nx) return;
+      p.sel.x = nx;
+      if (p.sel.y === nx) p.sel.y = null;
+    }
+    if (a === p.sel.y) p.sel.y = null;
+    delete p.slices[a];
+  }
+  _resetWin(p);
+  request(p);
+}
+
+function _roleCell(p, v, a) {
+  const role = a === p.sel.x ? "x" : a === p.sel.y ? "y" : "slice";
+  if ((v.dims || []).length < 2) return _mtxText("x");
+  return _mtxSelect([["x", "x"], ["y", "y"], ["slice", "slice"]], role,
+    (r) => _setRole(p, v, a, r), "Role of " + a);
+}
+
+function _displayTable(p, v) {
+  const cols = [{ label: "result" }];
+  const cells = [_resultSelect(p, v)];
+  if (v.complex) {
+    cols.push({ label: "component" });
+    cells.push(_mtxSelect(COMPONENTS, p.sel.comp, (c) => {
+      p.sel.comp = c;
+      _resetWin(p);
+      request(p);
+    }, "Complex component"));
+  }
+  cols.push({ label: "scale" });
+  cells.push(_mtxSelect([["linear", "linear"], ["log", "log10"]],
+    p.sel.log ? "log" : "linear", (s) => {
+      p.sel.log = s === "log";
+      _resetWin(p);
+      drawActive();
+      _drawColorbar(p);
+    }, "Value scale"));
+  return _table("Display", cols, [{ cells }]);
+}
+
+/* 轴表（Q121/Q123）：维度逐行列出，role = x / y / slice；x/y 行 position =
+ * 双滑点（两点之间是显示窗口）、value = 选中范围；slice 行 = 单滑点 + 当前值。
+ * peak 按钮已按站长意见去掉（缺省仍是峰值切片）。 */
+function _axisTable(p, v) {
+  const rows = (v.dims || []).map((a) => {
+    const cells = [_roleCell(p, v, a)];
+    if (a === p.sel.x || a === p.sel.y) {
+      const axis = a === p.sel.x ? "x" : "y";
+      cells.push(_dualRange(p, v, axis), _rangeTextFor(p, v, axis));
+      return { label: a, cells };
+    }
+    const n = v.sizes[a] || 1;
+    const cur = p.slices[a] != null ? p.slices[a] : (v.slices[a] || 0);
+    const val = _mtxText(_sliceText(v, a, cur, n));
+    if (n <= 1) {
+      cells.push(_mtxText("—"), val);
+      return { label: a, cells };
+    }
+    const r = FormPanel._el("input", "mtx-range");
+    r.type = "range";
+    r.min = "0";
+    r.max = String(n - 1);
+    r.step = "1";
+    r.value = String(cur);
+    r.setAttribute("aria-label", "Slice " + a);
+    r.addEventListener("input", () => {
+      val.textContent = _sliceText(v, a, +r.value, n);
+    });
+    r.addEventListener("change", () => {
+      p.slices[a] = +r.value;
+      request(p);
+    });
+    cells.push(r, val);
+    return { label: a, cells };
+  });
+  const cols = [{ label: "role", w: 64 }, { label: "position" },
+                { label: "value" }];
+  return _table("Axes", cols, rows);
+}
+
 function renderBody() {
   const host = document.getElementById("viz-body");
   if (!host) return;
@@ -222,15 +572,6 @@ function renderBody() {
   if (!p) return;
   const wrap = el("div", "viz-plot");
   host.appendChild(wrap);
-
-  /* 页签已经写了数据源名字，卡片里不再重复标题；只留 Refresh。 */
-  const actions = el("div", "viz-actions");
-  const refresh = el("button", "mini viz-refresh", "Refresh");
-  refresh.type = "button";
-  refresh.title = "Re-read this result from the .gensim";
-  refresh.addEventListener("click", () => request(p));
-  actions.appendChild(refresh);
-  wrap.appendChild(actions);
 
   if (p.error) wrap.appendChild(el("div", "viz-error", p.error));
 
@@ -244,8 +585,11 @@ function renderBody() {
     if (tables.children.length) wrap.appendChild(tables);
     cwrap.appendChild(cv);
     if (zoomable) cwrap.appendChild(_zoomBar(p, cv));
-    wrap.appendChild(cwrap);
-    foot.appendChild(el("span", null, "field " + v.field
+    const row = el("div", "viz-plotrow");
+    row.appendChild(cwrap);
+    if (v.axes.length === 2) row.appendChild(_colorRail(p, v));
+    wrap.appendChild(row);
+    foot.appendChild(el("span", null, "result " + v.field
       + (v.complex ? " · " + _compLabel(p.sel.comp) : "")));
     const stride = Object.entries(v.stride || {});
     if (stride.length)
@@ -266,31 +610,9 @@ function renderBody() {
     return;
   }
 
-  /* 标量输出（无轴）：字段/分量 + 一个数，没有 x/y/切片 */
+  /* 标量输出（无轴）：Display 里给 result / component / scale，图上一个数 */
   if (!v.dims.length) {
-    const cells = [];
-    const cols = [];
-    if (v.fields.length > 1) {
-      cols.push({ label: "field" });
-      cells.push(_mtxSelect(v.fields.map((f) => [f.name, f.name]),
-        p.sel.field, (name) => {
-          p.sel.field = name;
-          p.sel.x = null;
-          p.sel.y = null;
-          p.slices = {};
-          _resetWin(p);
-          request(p);
-        }, "Field"));
-    }
-    if (v.complex) {
-      cols.push({ label: "component" });
-      cells.push(_mtxSelect(COMPONENTS, p.sel.comp, (c) => {
-        p.sel.comp = c;
-        _resetWin(p);
-        request(p);
-      }, "Complex component"));
-    }
-    if (cols.length) tables.appendChild(_table("Value", cols, [{ cells }]));
+    tables.appendChild(_displayTable(p, v));
     mount();
     return;
   }
@@ -315,91 +637,9 @@ function renderBody() {
     }
   }
 
-  /* 轴表：field / x / y 一行（与 geometry 的 Position / Shape 同构） */
-  const fm = v.fields.find((f) => f.name === v.field) || {};
-  const fieldSel = _mtxSelect(v.fields.map((f) => [f.name, f.name]),
-    p.sel.field, (name) => {
-      p.sel.field = name;
-      p.sel.x = null;
-      p.sel.y = null;
-      p.slices = {};
-      _resetWin(p);
-      request(p);
-    }, "Field");
-  const xSel = _mtxSelect(v.dims.map((a) => [a, a]), p.sel.x || "", (a) => {
-    p.sel.x = a || null;
-    if (p.sel.y === a) p.sel.y = null;
-    if (a) delete p.slices[a];
-    _resetWin(p);
-    request(p);
-  }, "X axis");
-  const yOpts = [["", "(line)"]].concat(
-    v.dims.filter((a) => a !== p.sel.x).map((a) => [a, a]));
-  const ySel = _mtxSelect(yOpts, p.sel.y || "", (a) => {
-    p.sel.y = a || null;
-    if (a) delete p.slices[a];
-    _resetWin(p);
-    request(p);
-  }, "Y axis");
-  tables.appendChild(_table("Axes",
-    [{ label: "field" }, { label: "x" }, { label: "y" }],
-    [{ cells: [fieldSel, xSel, ySel] }]));
-
-  /* 显示表：分量 / 标度 */
-  const dcols = [], dcells = [];
-  if (fm.complex) {
-    dcols.push({ label: "component" });
-    dcells.push(_mtxSelect(COMPONENTS, p.sel.comp, (c) => {
-      p.sel.comp = c;
-      _resetWin(p);
-      request(p);
-    }, "Complex component"));
-  }
-  dcols.push({ label: "scale" });
-  dcells.push(_mtxSelect([["linear", "linear"], ["log", "log10"]],
-    p.sel.log ? "log" : "linear", (s) => {
-      p.sel.log = s === "log";
-      _resetWin(p);
-      drawActive();
-    }, "Value scale"));
-  tables.appendChild(_table("Display", dcols, [{ cells: dcells }]));
-
-  /* 切片表：未画成 x/y 的轴 = 行；滑块 + 当前值 + 回峰值 */
-  const sliced = v.dims.filter((a) => a !== p.sel.x && a !== p.sel.y);
-  if (sliced.length) {
-    const rows = sliced.map((a) => {
-      const n = v.sizes[a] || 1;
-      const cur = p.slices[a] != null ? p.slices[a] : (v.slices[a] || 0);
-      const val = _mtxText(_sliceText(v, a, cur, n));
-      if (n <= 1)
-        return { label: a, cells: [_mtxText("—"), val, _mtxText("")] };
-      const r = FormPanel._el("input", "mtx-range");
-      r.type = "range";
-      r.min = "0";
-      r.max = String(n - 1);
-      r.step = "1";
-      r.value = String(cur);
-      r.setAttribute("aria-label", "Slice " + a);
-      r.addEventListener("input", () => {
-        val.textContent = _sliceText(v, a, +r.value, n);
-      });
-      r.addEventListener("change", () => {
-        p.slices[a] = +r.value;
-        request(p);
-      });
-      const peak = FormPanel._el("button", "mini viz-peak", "peak");
-      peak.type = "button";
-      peak.title = "Back to the peak slice";
-      peak.addEventListener("click", () => {
-        delete p.slices[a];
-        request(p);
-      });
-      return { label: a, cells: [r, val, peak] };
-    });
-    const cols = [{ label: "position" }, { label: "value" },
-                  { label: "", w: 52 }];
-    tables.appendChild(_table("Slices", cols, rows));
-  }
+  /* 顺序：看什么（Display）→ 每个维度给角色（Axes，x/y 行带范围双滑点） */
+  tables.appendChild(_displayTable(p, v));
+  tables.appendChild(_axisTable(p, v));
 
   mount();
 }
@@ -537,6 +777,37 @@ function wireZoom(p, cv) {
   cv.addEventListener("pointercancel", end);
 }
 
+/* 画布不能吃 CSS：主题色/字体/字号从 :root token 读一次——样式唯一住所
+ * 仍是 style.css；这里的兜底 hex 只防 token 缺失，不是第二份色表。 */
+let _theme = null;
+function theme() {
+  if (_theme) return _theme;
+  const cs = getComputedStyle(document.documentElement);
+  const g = (n, fb) => cs.getPropertyValue(n).trim() || fb;
+  _theme = {
+    bg: g("--bg-secondary", "#ffffff"),
+    ink: g("--text-primary", "#000000"),
+    line: g("--accent", "#1f62b0"),
+    grid: g("--border-soft", "#edeff2"),
+    frame: g("--border-raise", "#c3cad3"),
+    tick: g("--text-muted", "#5e6a76"),
+    axis: g("--text-secondary", "#39434e"),
+    danger: g("--danger", "#c0392b"),
+    nodata: g("--bg-hover", "#edf0f4"),
+    font: g("--font", "system-ui, sans-serif"),
+    fs: parseFloat(cs.getPropertyValue("--fs-2xs")) || 11,
+  };
+  return _theme;
+}
+
+function _rgb(hex) {
+  const s = String(hex || "").replace("#", "");
+  const v = parseInt(s.length === 3
+    ? s.split("").map((c) => c + c).join("") : s, 16);
+  return isFinite(v) ? [(v >> 16) & 255, (v >> 8) & 255, v & 255]
+                     : [235, 238, 242];
+}
+
 function draw(p, canvas) {
   const v = p.view;
   if (!v || !canvas) return;
@@ -549,16 +820,18 @@ function draw(p, canvas) {
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = "#fff";
+  const T = theme();
+  ctx.fillStyle = T.bg;
   ctx.fillRect(0, 0, W, H);
 
-  const M = { l: 62, r: 16, t: 14, b: 40 };
+  /* 页边距 = 绘图区几何；左 66 留给 11px 刻度 + 竖排轴名。 */
+  const M = { l: 66, r: 16, t: 14, b: 40 };
   const pw = W - M.l - M.r, ph = H - M.t - M.b;
   if (pw < 20 || ph < 20) return;
 
   if (!v.dims.length) {
-    ctx.fillStyle = "#111";
-    ctx.font = "600 18px system-ui, sans-serif";
+    ctx.fillStyle = T.ink;
+    ctx.font = "600 18px " + T.font;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText("scalar = " + _fmtNum(v.scalar), W / 2, H / 2);
@@ -567,6 +840,7 @@ function draw(p, canvas) {
   if (v.axes.length === 2) _drawMap(ctx, v, p, M, pw, ph);
   else _drawLine(ctx, v, p, M, pw, ph);
   _drawAxes(ctx, v, p, M, pw, ph);
+  _syncRanges(p);
 }
 
 function _vals(p, v) {
@@ -591,18 +865,82 @@ function _extent(vals) {
 
 const PAD = 0.04;
 
-function _grid(ctx, M, pw, ph) {
-  ctx.strokeStyle = "#eef1f4";
+/* ── 刻度：线性轴取整值（1/2/5 × 10^k），对数轴仍按等分 log 步 ──
+ * 只改标签/网格位置，不改窗口与数据。 */
+function _tickCount(size, per, lo, hi) {
+  return Math.max(lo, Math.min(hi, Math.round(size / per)));
+}
+
+function _linTicks(lo, hi, n) {
+  const out = [];
+  for (let i = 0; i <= n; i++) out.push(lo + (hi - lo) * i / n);
+  return out;
+}
+
+function _niceStep(span, n) {
+  const raw = span / Math.max(1, n);
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const f = raw / mag;
+  const m = f > 7 ? 10 : f > 3 ? 5 : f > 1.5 ? 2 : 1;
+  return m * mag;
+}
+
+function _niceTicks(lo, hi, n) {
+  if (!isFinite(lo) || !isFinite(hi) || hi <= lo) return [lo, hi];
+  const step = _niceStep(hi - lo, n);
+  const out = [];
+  const start = Math.ceil(lo / step - 1e-9) * step;
+  for (let v = start; v <= hi + step * 1e-9; v += step)
+    out.push(+v.toPrecision(12));
+  return out.length >= 2 ? out : _linTicks(lo, hi, 2);
+}
+
+/* 坐标轴：f ∈ [0,1] 是数组归一化位置；窗口就是 f 区间。 */
+function _coordAt(xs, f) {
+  const n = xs.length;
+  if (n <= 1) return Number(xs[0]);
+  const u = Math.min(n - 1, Math.max(0, f * (n - 1)));
+  const i0 = Math.floor(u), i1 = Math.min(n - 1, i0 + 1);
+  return Number(xs[i0]) + (Number(xs[i1]) - Number(xs[i0])) * (u - i0);
+}
+
+function _coordFrac(xs, value) {
+  const n = xs.length;
+  if (n <= 1) return 0.5;
+  for (let i = 0; i < n - 1; i++) {
+    const a = Number(xs[i]), b = Number(xs[i + 1]);
+    if (a === b) continue;
+    if ((value - a) * (value - b) <= 0)
+      return (i + (value - a) / (b - a)) / (n - 1);
+  }
+  return null;
+}
+
+function _coordTicks(v, axis, f0, f1, n) {
+  const xs = v.coords[axis] || [];
+  if (xs.length < 2) return [];
+  const a = _coordAt(xs, f0), b = _coordAt(xs, f1);
+  const out = [];
+  for (const raw of _niceTicks(Math.min(a, b), Math.max(a, b), n)) {
+    const f = _coordFrac(xs, raw);
+    if (f != null) out.push({ raw, f });
+  }
+  return out;
+}
+
+function _grid(ctx, M, pw, ph, xs, ys, T) {
+  ctx.strokeStyle = T.grid;
   ctx.lineWidth = 1;
-  for (let k = 0; k <= 4; k++) {
-    const y = M.t + ph * k / 4;
+  for (const y of ys) {
     ctx.beginPath(); ctx.moveTo(M.l, y); ctx.lineTo(M.l + pw, y); ctx.stroke();
-    const x = M.l + pw * k / 4;
+  }
+  for (const x of xs) {
     ctx.beginPath(); ctx.moveTo(x, M.t); ctx.lineTo(x, M.t + ph); ctx.stroke();
   }
 }
 
 function _drawLine(ctx, v, p, M, pw, ph) {
+  const T = theme();
   const vals = _vals(p, v);
   const [lo, hi] = _extent(vals);
   const pad = (hi - lo) * PAD;
@@ -614,12 +952,19 @@ function _drawLine(ctx, v, p, M, pw, ph) {
   const xw = Math.max(1e-9, w.x1 - w.x0);
   const X = (i) => M.l + (n <= 1 ? pw / 2 : ((i / (n - 1)) - w.x0) / xw * pw);
   const Y = (y) => M.t + ph - (y - y0) / (y1 - y0) * ph;
-  _grid(ctx, M, pw, ph);
+  const yTicks = p.sel.log
+    ? _linTicks(y0, y1, 4)
+    : _niceTicks(y0, y1, _tickCount(ph, 80, 3, 5));
+  const xt = _coordTicks(v, v.axes[0], w.x0, w.x1,
+                         _tickCount(pw, 130, 3, 5));
+  _grid(ctx, M, pw, ph,
+        xt.map((t) => M.l + (t.f - w.x0) / xw * pw),
+        yTicks.map(Y), T);
   ctx.save();
   ctx.beginPath();
   ctx.rect(M.l, M.t, pw, ph);
   ctx.clip();
-  ctx.strokeStyle = "#1f62b0";
+  ctx.strokeStyle = T.line;
   ctx.lineWidth = 1.6;
   ctx.lineJoin = "round";
   let open = false;
@@ -632,17 +977,20 @@ function _drawLine(ctx, v, p, M, pw, ph) {
   }
   ctx.stroke();
   ctx.restore();
-  _ticksValues(ctx, M, pw, ph, y0, y1, p);
-  _ticksCoords(ctx, v, v.axes[0], M, pw, ph, "x", w);
+  _ticksValues(ctx, M, yTicks, Y, p.sel.log, T);
+  _ticksCoords(ctx, v, v.axes[0], M, pw, ph, "x", w, xt, T);
 }
 
 function _drawMap(ctx, v, p, M, pw, ph) {
+  const T = theme();
   const vals = _vals(p, v);
   const nx = (v.coords[v.axes[0]] || []).length;
   const ny = nx ? Math.round(vals.length / nx) : 0;
   if (!nx || !ny || ny * nx !== vals.length) {
-    ctx.fillStyle = "#b42318";
-    ctx.font = "12px system-ui, sans-serif";
+    ctx.fillStyle = T.danger;
+    ctx.font = T.fs + "px " + T.font;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
     ctx.fillText("map shape mismatch", M.l, M.t + 16);
     return;
   }
@@ -651,7 +999,8 @@ function _drawMap(ctx, v, p, M, pw, ph) {
   const sy = Math.max(0, Math.min(ny - 1, Math.floor(w.y0 * ny)));
   const sw = Math.max(1, Math.min(nx - sx, Math.ceil((w.x1 - w.x0) * nx)));
   const sh = Math.max(1, Math.min(ny - sy, Math.ceil((w.y1 - w.y0) * ny)));
-  const [lo, hi] = _extent(vals);
+  const [lo, hi] = _colorRange(p, vals);
+  const [nr, ng, nb] = _rgb(T.nodata);
   const off = document.createElement("canvas");
   off.width = nx; off.height = ny;
   const ictx = off.getContext("2d");
@@ -660,11 +1009,12 @@ function _drawMap(ctx, v, p, M, pw, ph) {
     const t = vals[i];
     const o = i * 4;
     if (!isFinite(t) || hi === lo) {
-      img.data[o] = 235; img.data[o + 1] = 238; img.data[o + 2] = 242;
+      img.data[o] = nr; img.data[o + 1] = ng; img.data[o + 2] = nb;
       img.data[o + 3] = 255;
       continue;
     }
-    const c = _turbo((t - lo) / (hi - lo));
+    const c = _colorAt((t - lo) / (hi - lo),
+                       (p.color && p.color.map) || "turbo");
     img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2];
     img.data[o + 3] = 255;
   }
@@ -676,72 +1026,61 @@ function _drawMap(ctx, v, p, M, pw, ph) {
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(off, sx, sy, sw, sh, 0, 0, pw, ph);
   ctx.restore();
-  _ticksCoords(ctx, v, v.axes[0], M, pw, ph, "x", w);
-  _ticksCoords(ctx, v, v.axes[1], M, pw, ph, "y", w);
+  const xt = _coordTicks(v, v.axes[0], w.x0, w.x1,
+                         _tickCount(pw, 130, 3, 5));
+  const yt = _coordTicks(v, v.axes[1], w.y0, w.y1,
+                         _tickCount(ph, 60, 3, 5));
+  _ticksCoords(ctx, v, v.axes[0], M, pw, ph, "x", w, xt, T);
+  _ticksCoords(ctx, v, v.axes[1], M, pw, ph, "y", w, yt, T);
 }
 
-function _ticksValues(ctx, M, pw, ph, lo, hi, p) {
-  ctx.fillStyle = "#475569";
-  ctx.font = "10px system-ui, sans-serif";
+function _ticksValues(ctx, M, ticks, Y, log, T) {
+  ctx.fillStyle = T.tick;
+  ctx.font = T.fs + "px " + T.font;
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
-  for (let k = 0; k <= 4; k++) {
-    const y = M.t + ph * (1 - k / 4);
-    const val = lo + (hi - lo) * k / 4;
-    ctx.fillText(p.sel.log ? "1e" + val.toFixed(1) : _fmtNum(val),
-                 M.l - 6, y);
-  }
+  for (const val of ticks)
+    ctx.fillText(log ? "1e" + val.toFixed(1) : _fmtNum(val),
+                 M.l - 6, Y(val));
 }
 
-function _ticksCoords(ctx, v, axis, M, pw, ph, dir, win) {
-  const xs = v.coords[axis] || [];
-  if (!xs.length) return;
+function _ticksCoords(ctx, v, axis, M, pw, ph, dir, win, ticks, T) {
+  if (!ticks || !ticks.length) return;
   const [k] = _axisScale(v, axis);
-  const w = win || { x0: 0, x1: 1, y0: 0, y1: 1 };
-  const n = xs.length;
-  const at = (f) => {
-    if (n <= 1) return Number(xs[0]);
-    const u = Math.min(n - 1, Math.max(0, f * (n - 1)));
-    const i0 = Math.floor(u), i1 = Math.min(n - 1, i0 + 1);
-    return Number(xs[i0]) + (Number(xs[i1]) - Number(xs[i0])) * (u - i0);
-  };
-  ctx.fillStyle = "#475569";
-  ctx.font = "10px system-ui, sans-serif";
+  ctx.fillStyle = T.tick;
+  ctx.font = T.fs + "px " + T.font;
   let last = null;
   if (dir === "x") {
+    const xw = Math.max(1e-9, win.x1 - win.x0);
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    for (let i = 0; i <= 4; i++) {
-      const f = w.x0 + (w.x1 - w.x0) * i / 4;
-      const val = at(f) * k;
-      const x = M.l + (n <= 1 ? pw / 2 : pw * i / 4);
-      const txt = _fmtNum(val);
+    for (const t of ticks) {
+      const txt = _fmtNum(t.raw * k);
       if (txt === last) continue;
       last = txt;
-      ctx.fillText(txt, x, M.t + ph + 6);
+      ctx.fillText(txt, M.l + (t.f - win.x0) / xw * pw, M.t + ph + 6);
     }
   } else {
+    const yw = Math.max(1e-9, win.y1 - win.y0);
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    for (let i = 0; i <= 4; i++) {
-      const f = w.y0 + (w.y1 - w.y0) * i / 4;
-      const val = at(f) * k;
-      const y = M.t + ph * (n <= 1 ? 0.5 : 1 - i / 4);
-      const txt = _fmtNum(val);
+    for (const t of ticks) {
+      const txt = _fmtNum(t.raw * k);
       if (txt === last) continue;
       last = txt;
-      ctx.fillText(txt, M.l - 6, y);
+      ctx.fillText(txt, M.l - 6, M.t + ph - (t.f - win.y0) / yw * ph);
     }
   }
 }
 
 function _drawAxes(ctx, v, p, M, pw, ph) {
-  ctx.strokeStyle = "#cbd5e1";
+  const T = theme();
+  ctx.strokeStyle = T.frame;
   ctx.lineWidth = 1;
   ctx.strokeRect(M.l, M.t, pw, ph);
 
-  ctx.fillStyle = "#334155";
-  ctx.font = "11px system-ui, sans-serif";
+  ctx.fillStyle = T.axis;
+  ctx.font = T.fs + "px " + T.font;
   ctx.textAlign = "center";
   ctx.textBaseline = "bottom";
   const xa = v.axes[0];
@@ -813,12 +1152,19 @@ function _fmtNum(v) {
   return String(+v.toPrecision(4));
 }
 
-/* 色表（turbo 近似；只用于显示） */
-const _TURBO = (() => {
-  const stops = [
-    [48, 18, 59], [70, 107, 227], [40, 187, 220], [60, 205, 90],
-    [230, 200, 50], [245, 130, 32], [180, 20, 20],
-  ];
+/* 色表（只用于显示；colormap 切换 = 换一段 stops） */
+const _RAMPS = {
+  turbo: [[48, 18, 59], [70, 107, 227], [40, 187, 220], [60, 205, 90],
+          [230, 200, 50], [245, 130, 32], [180, 20, 20]],
+  viridis: [[68, 1, 84], [59, 82, 139], [33, 145, 140], [94, 201, 98],
+            [253, 231, 37]],
+  gray: [[0, 0, 0], [255, 255, 255]],
+};
+const _RAMP_CACHE = {};
+
+function _ramp(name) {
+  if (_RAMP_CACHE[name]) return _RAMP_CACHE[name];
+  const stops = _RAMPS[name] || _RAMPS.turbo;
   const out = [];
   for (let i = 0; i < 256; i++) {
     const t = i / 255 * (stops.length - 1);
@@ -826,12 +1172,30 @@ const _TURBO = (() => {
     const f = t - j;
     out.push(stops[j].map((c, k) => Math.round(c + (stops[j + 1][k] - c) * f)));
   }
+  _RAMP_CACHE[name] = out;
   return out;
-})();
+}
 
-function _turbo(t) {
+function _colorAt(t, name) {
+  const r = _ramp(name);
   const i = Math.max(0, Math.min(255, Math.round(t * 255)));
-  return _TURBO[i];
+  return r[i];
+}
+
+/* 色标范围：fixed 用用户给的 lo/hi（字段原值），auto 用当前显示空间的值
+ * （log 标度下与 _vals 同步换算，色条/色带同一把尺）。 */
+function _colorRange(p, vals) {
+  const c = p.color || {};
+  if (c.fixed && isFinite(c.lo) && isFinite(c.hi) && c.hi > c.lo) {
+    if (!p.sel.log) return [c.lo, c.hi];
+    const lo = c.lo > 0 ? Math.log10(c.lo) : -300;
+    return [lo, Math.log10(c.hi)];
+  }
+  return _extent(vals);
+}
+
+function _colorLabel(p, v) {
+  return _fmtNum(p.sel.log ? Math.pow(10, v) : v);
 }
 
 /* ── 接线：按钮发 genie-plot；面板尺寸变化重画 ───────────────────── */
@@ -843,11 +1207,21 @@ window.addEventListener("genie-plot", (e) => {
 function _init() {
   const panel = document.getElementById("visualize-panel");
   if (!panel) return;
+  const fit = () => {
+    panel.classList.toggle("viz-narrow", panel.clientWidth < 520);
+  };
+  const redraw = () => {
+    const p = activePlot();
+    if (!p) return;
+    drawActive();
+    _drawColorbar(p);
+  };
+  fit();
   if (typeof ResizeObserver !== "undefined") {
-    _ro = new ResizeObserver(() => drawActive());
+    _ro = new ResizeObserver(() => { fit(); redraw(); });
     _ro.observe(panel);
   }
-  window.addEventListener("resize", drawActive);
+  window.addEventListener("resize", () => { fit(); redraw(); });
 }
 if (document.readyState === "loading")
   document.addEventListener("DOMContentLoaded", _init);

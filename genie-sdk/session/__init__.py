@@ -13,6 +13,10 @@
   package and echoed back unchanged by the worker.
 - **ring**: ev ring + ``since`` cursor + epoch — host-process memory, never
   on disk; bounded, and past the cap drop oldest lines.
+- **result mode**: derived, never a flag flipped by hand — a session whose
+  last batch of jobs is over and has none in flight is in result mode
+  (in-flight list); result mode is the document's (Q134); projected on
+  every ``/events`` tick like ``busy`` (host-process memory, per epoch).
 
 Dialing the gateway always calls back into the host (``on_cancel``; this
 package touches no network); ``net`` imports only the ``net/states``
@@ -31,6 +35,8 @@ import uuid
 
 from genie import ipc
 from genie.net.states import TERMINAL_BAD, TERMINAL_OK
+
+_TERMINAL = TERMINAL_OK | TERMINAL_BAD     # any terminal state (the vocabulary stays in net/states)
 
 __all__ = ["Session",
            "ENV_GW_BASE_URL", "ENV_WORKER_TOKEN", "ENV_DOC_PATH",
@@ -176,16 +182,19 @@ class Session:
         self._write(ipc.exec(exec_id, code, fresh=fresh, echo=echo))
         return exec_id
 
-    def cancel_inflight(self):
+    def cancel_inflight(self, job_ids=None):
         """Entry point of the ``genie.cancel`` intercept (the card stop button =
-        the same door): cancel the whole in-flight batch of this document →
-        one one-line reply. Through ``on_cancel`` the host is called back to
-        dial ``/gw`` directly; just-canceled ids leave the list immediately
-        (no duplicate dials / inflated counts). Returns the list of canceled
-        job ids; on callback failure an error line is recorded and the list
-        is left untouched."""
+        the same door): cancel in-flight jobs of this document → one one-line
+        reply. ``job_ids=None`` = the whole in-flight batch; a list = only
+        those (Q133: cancel is addressed like run — per document or per
+        job; a row's ✕ passes one id). Through ``on_cancel`` the host is
+        called back to dial ``/gw`` directly; just-canceled ids leave the
+        list immediately (no duplicate dials / inflated counts). Returns
+        the list of canceled job ids; on callback failure an error line is
+        recorded and the list is left untouched."""
         with self._lock:
-            ids = sorted(self._inflight)
+            live = sorted(self._inflight)
+        ids = live if job_ids is None else [j for j in job_ids if j in live]
         if not self._dial(ids):
             return []
         with self._lock:
@@ -220,6 +229,11 @@ class Session:
                     self._ring_append(ipc.out(f"bad pipe line: {line!r}",
                                               kind=ipc.OUT_KIND_ERROR))
                     continue
+                if (ev.get("ev") == ipc.EV_OUT
+                        and ev.get("kind") == ipc.OUT_KIND_PROGRESS):
+                    # The in-flight list updates before the line enters the
+                    # ring: a rollup that /events serves always comes with its
+                    self._update_inflight(ev.get("data") or {})
                 self._ring_append(ev)            # take the line into the ring without interpreting its content
                 if ev.get("ev") == ipc.EV_READY:
                     ready.set()
@@ -229,9 +243,6 @@ class Session:
                 elif ev.get("ev") == ipc.EV_DONE:
                     with self._lock:
                         self._busy = False        # busy released
-                elif (ev.get("ev") == ipc.EV_OUT
-                        and ev.get("kind") == ipc.OUT_KIND_PROGRESS):
-                    self._update_inflight(ev.get("data") or {})
         finally:
             try:
                 proc.stdout.close()
@@ -241,14 +252,17 @@ class Session:
             self._worker_died()                  # unified EOF fallback (kill and self-exit take the same path)
 
     def _update_inflight(self, data: dict) -> None:
-        """The in-flight list is fed by the rollup ``data.jobs``: record the
-        latest state per id; a terminal state (the net/states vocabulary)
-        leaves the list."""
+        """The in-flight list is fed by the rollup ``data.jobs`` (a whole-batch
+        snapshot): record the latest state per id; a terminal state (the
+        net/states vocabulary) leaves the list.
+
+        result mode is the document's (Q134: the last run
+        done and not voided), read by the host on every tick."""
         jobs = data.get("jobs") or {}
         with self._lock:
             for jid, info in jobs.items():
                 state = (info or {}).get("state")
-                if state in TERMINAL_OK or state in TERMINAL_BAD:
+                if state in _TERMINAL:
                     self._inflight.pop(jid, None)
                 else:
                     self._inflight[jid] = state
@@ -268,15 +282,18 @@ class Session:
             return False
 
     def _track_home(self, ev: dict) -> None:
-        """cfg ev 的 ``doc.path`` → 活档目录（家跟档走的采集面；路径缺失 /
-        目录不存在 = 不动，保留上一处）。"""
+        """cfg ev 的 ``doc.path`` → 活档路径与活档目录（家跟档走的采集面；
+        路径缺失 / 目录不存在 = 不动，保留上一处）。host 的结果态投影读
+        这里的档（Q134）。"""
         path = ((ev.get("cfg") or {}).get("doc") or {}).get("path")
         if not path:
             return
-        home = os.path.dirname(os.path.abspath(str(path)))
+        full = os.path.abspath(str(path))
+        home = os.path.dirname(full)
         with self._lock:
             if home and os.path.isdir(home):
                 self._live_home = home
+                self.doc_path = full             # the open document follows the worker (Q134: host reads its binding)
 
     @staticmethod
     def _cancel_row(ids, *, restart=False) -> str:

@@ -20,11 +20,13 @@ from __future__ import annotations
 __all__ = ["stop", "snapshot"]
 
 
-def stop(session) -> list:
-    """One stop control per batch: the same entry point as ``genie.cancel`` (the
+def stop(session, job_ids=None) -> list:
+    """The stop control: the same entry point as ``genie.cancel`` (the
     session interception entry — ``cancel_inflight`` → the host callback
-    dials directly via ``/gw``; effective whether busy or idle)."""
-    return session.cancel_inflight()
+    dials directly via ``/gw``; effective whether busy or idle).
+    ``job_ids=None`` = the whole in-flight batch (Cancel job / Stop);
+    a list = only those (a row's ✕, Q133: cancel is addressed like run)."""
+    return session.cancel_inflight(job_ids)
 
 
 def snapshot(events) -> dict | None:

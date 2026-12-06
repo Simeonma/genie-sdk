@@ -2,10 +2,10 @@ import { $ } from "./util.js";
 import { exec } from "../core/bus.js";
 import { ICON_SRC, previewEl } from "../views/previews.js";
 import { cfg } from "./state.js";
-import { exitResult, resultMode } from "./result.js";
+import { requestEdit, resultMode } from "./result.js";
 import { runBuild, runMode, runModel } from "./term.js";
 import { selectObj } from "./inspector.js";
-import { openLibraryDialog, openManageDialog } from "../views/material.js";
+import { openLibraryDialog } from "../views/material.js";
 /* modules/toolbar.js — 工具条（M1 重接：按钮 → exec → 公开动词）
  *
  * 本批接回（Q44 白名单：add_solver / run_fdtd / build_fdtd / run_mode）：
@@ -150,27 +150,18 @@ export function buildToolbar() {
     matBtns.appendChild(mkMatBtn("const", "Const"));
     matBtns.appendChild(mkMatBtn("lorentz", "Lorentz"));
 
-    /* 材料库（2026-12-03 站长拍）：From library = 表格选材 → 入模；
-     * Manage library = 浏览/导入/删除（用户库 GENIE_HOME/library/，
-     * 内置库只读）。弹窗住 views/material.js，数据 = worker 的
-     * matlib 事件（库文件唯一真相）。 */
-    const mkLibBtn = (key, label, title, fn) => {
-      const b = document.createElement("button");
-      b.className = "tb-btn tb-add";
-      b.type = "button";
-      b.title = title;
-      b.setAttribute("aria-label", label);
-      b.appendChild(previewEl(key));
-      b.appendChild(document.createTextNode(label));
-      b.addEventListener("click", fn);
-      return b;
-    };
-    matBtns.appendChild(mkLibBtn("lib_from", "From library",
-      "Add a material from the local n-k library",
-      () => openLibraryDialog()));
-    matBtns.appendChild(mkLibBtn("lib_manage", "Manage library",
-      "Browse, import or delete local library materials",
-      () => openManageDialog()));
+    /* 材料库（Q72）：一个 Library 入口——选材入模、导入、删除都在
+     * 同一个弹窗里（views/material.js）。图标 = 设计里那枚 mat_library
+     * （三本书脊，Q45 图标体系；PNG 素材未画，走内联 SVG）。 */
+    const libBtn = document.createElement("button");
+    libBtn.className = "tb-btn tb-add";
+    libBtn.type = "button";
+    libBtn.title = "Material library — add to model, import, delete";
+    libBtn.setAttribute("aria-label", "Library");
+    libBtn.appendChild(previewEl("mat_library"));
+    libBtn.appendChild(document.createTextNode("Library"));
+    libBtn.addEventListener("click", () => openLibraryDialog());
+    matBtns.appendChild(libBtn);
   }
 
   /* DESIGN ▸ Structures：七型 primitive（genie.<fdtd>.add_<type>(name)）。
@@ -304,8 +295,8 @@ export function buildToolbar() {
     span.textContent = "Run";
     run.appendChild(span);
     run.addEventListener("click", () => {
-      if (resultMode) exitResult();   /* 结果态 = Switch to setting */
-      else runModel();                /* 编辑态 = 提交当前 fdtd 模型 */
+      if (resultMode) requestEdit();     /* 结果态 = Edit：告诉 host 退出，显示随投影 */
+      else runModel();                   /* 编辑态 = 提交当前 fdtd 模型 */
     });
     fdtdRun.appendChild(run);
 
@@ -438,16 +429,38 @@ export function syncViewMirror() {
 
 export function runBtnRefresh() {
   const l = $("submit-label");
-  if (l) l.textContent = resultMode ? "Switch to setting" : "Run";
+  if (l) l.textContent = resultMode ? "Edit" : "Run";
   const b = $("submit");
   if (b) b.title = resultMode
-    ? "返回编辑模式（不提交）——解锁表单继续调整"
-    : "提交当前 fdtd 模型（genie.run_fdtd()；进度滚在终端）";
-  /* 图标随模式换（2026-12-03）：Run ▶▶ ⇄ Switch to setting ◀。
+    ? "Switch to edit mode — unlock the form and adjust (no submit)"
+    : "Submit the current fdtd model (genie.run_fdtd(); progress in the terminal)";
+  /* 图标随模式换（2026-12-03）：Run ▶▶ ⇄ Edit ◀。
    * 用的是同一套 3D 素材（play.png / switch_back.png），换的是 <img> 的 src。 */
   const img = b && b.querySelector("img.pv-img");
   const want = resultMode ? "switch_back" : "play";
   if (img && ICON_SRC[want] && img.getAttribute("src") !== ICON_SRC[want]) {
     img.src = ICON_SRC[want];
+  }
+  /* Q127：脚本头的 Run 同款切换——结果态 = Edit（switch_back），编辑态 = Run
+   * 白三角。编辑态图标是 [data-icon] 注入那份，先克隆保存再恢复；白三角只
+   * 属于脚本头这一处（Run 主钮的渲染件规则别扩散）。 */
+  const rb = $("run-py");
+  if (rb) {
+    if (resultMode) {
+      if (!rb._runIcon && rb.firstElementChild) {
+        rb._runIcon = rb.firstElementChild.cloneNode(true);
+      }
+      rb.title = "Switch to edit mode — return to the setting";
+      rb.setAttribute("aria-label", "Switch to edit");
+      if (!rb.querySelector("img.pv-img")) {
+        rb.replaceChildren(previewEl("switch_back"));
+      }
+    } else {
+      rb.title = "Run — executes in the Terminal session";
+      rb.setAttribute("aria-label", "Run script");
+      if (rb._runIcon && rb.querySelector("img.pv-img")) {
+        rb.replaceChildren(rb._runIcon.cloneNode(true));
+      }
+    }
   }
 }

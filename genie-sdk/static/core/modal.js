@@ -12,6 +12,7 @@ const DLG_CSS = `
 .dlg-box{background:var(--bg-elevated,#fff);border:1px solid var(--border,#DCE0E6);
   border-radius:var(--radius-lg,6px);box-shadow:var(--shadow-3);min-width:420px;
   max-width:min(860px,92vw);max-height:min(84vh,720px);display:flex;flex-direction:column}
+.dlg-box.wide{max-width:min(1180px,94vw);width:94vw;height:min(80vh,720px)}
 .dlg-head{display:flex;align-items:center;gap:10px;padding:14px 18px 10px}
 .dlg-title{font-size:var(--fs-lg,14px);font-weight:600;color:var(--text-primary,#000);flex:1}
 .dlg-x{width:24px;height:24px;border:0;border-radius:var(--radius-sm,3px);background:none;
@@ -38,7 +39,8 @@ const DLG_CSS = `
 .dlg-table{width:100%;border-collapse:collapse;font-size:12px;
   border:1px solid var(--border,#DCE0E6);border-radius:var(--radius-sm,3px);overflow:hidden}
 .dlg-table th{background:var(--bg-tertiary,#F6F7F9);color:var(--text-muted,#5E6A76);
-  font-weight:500;text-align:left;padding:6px 10px;border-bottom:1px solid var(--border,#DCE0E6)}
+  font-weight:500;text-align:left;padding:6px 10px;border-bottom:1px solid var(--border,#DCE0E6);
+  position:sticky;top:0;z-index:1}
 .dlg-table td{padding:6px 10px;border-bottom:1px solid var(--border-soft,#EDEFF2);
   color:var(--text-primary,#000)}
 .dlg-table tr:last-child td{border-bottom:0}
@@ -50,6 +52,31 @@ const DLG_CSS = `
   border:1px solid rgba(0,0,0,.12);vertical-align:-2px}
 .dlg-swatch + span{margin-left:8px;color:var(--text-muted,#5E6A76);font-size:11px}
 .dlg-scroll{max-height:46vh;overflow:auto;border-radius:var(--radius-sm,3px)}
+/* 材料库两栏：左列表 / 右 n-k 数值面 */
+.lib-wrap{display:flex;gap:14px;align-items:flex-start;min-height:0}
+.lib-left{flex:0 0 42%;min-width:0}
+.lib-left .dlg-scroll{max-height:56vh}
+.lib-right{flex:1 1 0;min-width:0;max-height:58vh;overflow:auto;
+  border-left:1px solid var(--border-soft,#EDEFF2);padding-left:14px}
+.lib-mode{display:flex;align-items:center;gap:8px;margin:0 0 8px}
+.lib-mode label{font-size:11px;color:var(--text-muted,#5E6A76)}
+.lib-mode .dlg-input,.lib-mode .dlg-select{width:170px}
+.lib-mode .dlg-input:disabled,.lib-mode .dlg-select:disabled{
+  background:var(--bg-tertiary,#F6F7F9);color:var(--text-muted,#5E6A76);opacity:1}
+.lib-left.locked{pointer-events:none;opacity:.55}
+.lib-new{margin-left:auto}
+.lib-cell{width:100%;height:22px;border:1px solid transparent;background:transparent;
+  color:var(--text-primary,#000);font:12px var(--font-mono,monospace);text-align:center;
+  border-radius:2px;outline:none;padding:0 4px}
+.lib-cell:hover{border-color:var(--border,#DCE0E6)}
+.lib-cell:focus{border-color:var(--border-active,#1F62B0)}
+.lib-new-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
+.lib-ax + .lib-ax{margin-top:10px}
+.lib-ax .ax-title{font-size:11px;color:var(--text-muted,#5E6A76);margin-bottom:4px}
+.lib-right .dlg-table td,.lib-right .dlg-table th{text-align:center;padding:3px 6px}
+.lib-right .dlg-table th:nth-child(1),.lib-right .dlg-table td:nth-child(1){width:92px}
+.lib-right .dlg-table tbody tr:hover td{background:transparent}
+.lib-empty{font-size:12px;color:var(--text-muted,#5E6A76);padding:10px 2px}
 `;
 
 function _css() {
@@ -60,13 +87,13 @@ function _css() {
   document.head.appendChild(st);
 }
 
-/* 造一个浮层：{root, body, acts, close} */
-export function modal(title) {
+/* 造一个浮层：{root, body, acts, close}；opts.wide = 加宽版 */
+export function modal(title, opts) {
   _css();
   const mask = document.createElement("div");
   mask.className = "dlg-mask";
   const box = document.createElement("div");
-  box.className = "dlg-box";
+  box.className = "dlg-box" + (opts && opts.wide ? " wide" : "");
   const head = document.createElement("div");
   head.className = "dlg-head";
   const h = document.createElement("div");
@@ -110,8 +137,9 @@ export function btn(label, primary, onclick) {
 }
 
 /* 选择表：cols = [{label, cls?}]，rows = [{cells:[…], key, disabled?}]。
- * 行点击 = 单选；onPick(row) 在双击/主按钮读取。返回 {el, rows, selected}。 */
-export function selectTable(cols, rows, onPick) {
+ * 行点击 = 单选；onPick(row) 在选中时调用；双击 = onDouble(row)
+ * （缺省回落 onPick）。返回 {el, rows, selected}。 */
+export function selectTable(cols, rows, onPick, onDouble) {
   const wrap = document.createElement("div");
   wrap.className = "dlg-scroll";
   const t = document.createElement("table");
@@ -144,7 +172,9 @@ export function selectTable(cols, rows, onPick) {
       if (onPick) onPick(r);
     });
     tr.addEventListener("dblclick", () => {
-      if (!r.disabled && onPick) onPick(r);
+      if (r.disabled) return;
+      if (onDouble) onDouble(r);
+      else if (onPick) onPick(r);
     });
     tbody.appendChild(tr);
   });

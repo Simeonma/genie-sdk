@@ -187,7 +187,11 @@ class _CollectionView:
                 return
         raise LookupError(f"{self._label}: id {iid} vanished mid-remove")
 
-    def _add(self, kind: str, name, node=None) -> str:
+    def add(self, kind: str, name=None, node=None) -> str:
+        """Add an object of ``kind`` (a wire kind: box / sphere / const /
+        plane_wave / freq / mesh … — the one creation verb; there are no
+        per-kind shells, the kind list lives in one place). Returns the
+        name. ``node`` = a whole material node (assemble_nk output)."""
         iid = self._model._alloc.issue()
         # Narrow exception: material add accepts a
         # **whole node** -- only the output form of
@@ -233,41 +237,6 @@ class _CollectionView:
     def __len__(self):
         return len(self._items)
 
-    # add_*: commands take only an address (locked by tests)
-    def add_box(self, name=None):            return self._add("box", name)
-    def add_sphere(self, name=None):         return self._add("sphere", name)
-    def add_cylinder(self, name=None):       return self._add("cylinder", name)
-    def add_ngon_z(self, name=None):         return self._add("ngon_z", name)
-    def add_polygon_z(self, name=None):      return self._add("polygon_z", name)
-    def add_ellipse_z(self, name=None):      return self._add("ellipse_z", name)
-    def add_ring_z(self, name=None):         return self._add("ring_z", name)
-
-    def add_attribute(self, name=None, type=None):  # noqa: A002
-        """Named, reusable object attribute (today: ``matrix_frame``)."""
-        kind = type or "matrix_frame"
-        if kind not in _ATTR:
-            raise ValueError(
-                f"attribute type {kind!r} is invalid (expected: "
-                f"{', '.join(sorted(_ATTR))})")
-        return self._add(kind, name)
-
-    def add_const(self, name=None, node=None):  return self._add("const", name, node)
-    def add_lorentz(self, name=None, node=None): return self._add("lorentz", name, node)
-    def add_from_library(self, name=None):   return self._add("from_library", name)
-
-    def add_soft_source(self, name=None):    return self._add("soft_source", name)
-    def add_plane_wave(self, name=None):     return self._add("plane_wave", name)
-    def add_gaussian_beam(self, name=None):  return self._add("gaussian_beam", name)
-    def add_mode(self, name=None):           return self._add("mode", name)
-
-    def add_time(self, name=None):           return self._add("time", name)
-    def add_freq(self, name=None):           return self._add("freq", name)
-    def add_index(self, name=None):          return self._add("index", name)
-
-    def add_mesh(self, name=None):
-        """Q30: a named refinement-box object (factor_x/y/z XOR absolute
-        dx/dy/dz per axis; the base grid lives on ``domain``)."""
-        return self._add("mesh", name)
 
 
 class Solver:

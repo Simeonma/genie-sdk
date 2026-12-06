@@ -33,7 +33,7 @@ from genie.core import results as core_results
 
 from .recipe import parse_entry, resolve_inputs
 
-__all__ = ["add_verb", "update_verb", "run_verb", "delete_verb",
+__all__ = ["add_verb", "run_verb", "delete_verb",
            "run_all", "run_one", "exec_recipe", "resolve_result",
            "sync_analysis", "set_code", "set_inputs", "gate_recipe",
            "complete"]
@@ -148,21 +148,6 @@ def set_code(env, name, code, source=None):
     entry["inputs"] = {p: old[p] for p in parsed["params"] if p in old}
     sync_analysis(env)
     return None
-
-
-def update_verb(env, name, script_location):
-    """**Import code**: writes the **entire content** of the py file at
-    ``script_location`` into that recipe (the authoritative copy — later
-    local edits do nothing without update). The whitelist gate runs here.
-    Requires the recipe to already exist; persists immediately; does not
-    run."""
-    try:
-        code = Path(script_location).read_text(encoding="utf-8")
-    except OSError as e:
-        raise RuntimeError(
-            f"cannot read recipe file {str(script_location)!r}: "
-            f"{e}") from e
-    return set_code(env, name, code)
 
 
 def set_inputs(env, name, values: dict):

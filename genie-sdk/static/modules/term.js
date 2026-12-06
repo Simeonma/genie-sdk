@@ -1,7 +1,4 @@
 
-import { enterResult, jobPhase, jobProgress, refreshResultChip, resultMode,
-         setLastJobId, setResultStatus, batchProgress } from "./result.js";
-
 import { $, guiViewOf } from "./util.js";
 import { apiNotice } from "./api.js";
 import { exec } from "../core/bus.js";
@@ -42,7 +39,6 @@ export function setStopVisible(v) {
 
 export const SessionSync = {
   lineSeq: 0, cfgSeq: 0, _subs: [],
-  _boot: true,   /* 首拍回放窗：历史里的 job-done 只静默入结果态，不弹 toast */
   onSnapshot(fn) { this._subs.push(fn); },
   ingest(j) {                       /* j = /api/exec/output 增量响应 */
     /* 生命周期快照（2026-10 站长裁决「状态监测架构收敛」）：按钮/停止/
@@ -59,42 +55,17 @@ export const SessionSync = {
     }
     if (typeof j.busy === "boolean") {
       setStopVisible(j.busy);
-      jobPhase({ phase: j.phase || "idle", job_id: j.job_id || "" });
     }
     for (const l of (j.lines || [])) {
       this.lineSeq = Math.max(this.lineSeq, l.seq);
       const kind = l.kind || "stdout";   /* 兜底：旧服务窗口期无 kind */
       if (kind === "input") { renderTermInput(l); continue; }
-      if (kind === "state") {
-        /* 生命周期事件（worker → manager → 环）：无文本，喂进度条即可
-         * （busy/按钮走上面的快照，此处只是亚 tick 内的相位细化）。 */
-        jobPhase(l.data || {});
+      if (kind === "job-progress" || kind === "progress" || kind === "state") {
+        /* 行长进度（2026-12-06）：rollup 行不进终端——行真相由 boot 的
+         * snap.job_progress 每拍喂 result.runRows（一拍只认最新一帧）；
+         * 终端只收叙事（"汇总为王，点级降噪"）。kind=state 是 v1 残留
+         * （环里从未出现），一并并入静默。 */
         continue;
-      }
-      if (kind === "job-progress") {
-        /* 运行中步进进度（内核 runner 泵 → worker → 本事件）：不落终端
-         * （防刷屏），只喂 result-chip 进度条（方案 A，2026-10-15）。 */
-        jobProgress(l.data || {});
-        continue;
-      }
-      if (kind === "progress") {
-        /* 批汇总（chain 每秒一拍，机器发射、非叙事）：不落终端，只喂
-         * 扫参页状态行（"汇总为王，点级降噪"，G168/R34）。 */
-        batchProgress(l.data || {});
-        continue;
-      }
-      if (kind === "job-done" && l.data) {
-        /* G13② 结果事件：worker 里任何键盘跑完（或失败了结）的 run 都推到
-         * 本页——记 job_id、清结果缓存、刷新结果卡与已开曲线（结果=投影）。
-         * 结果模式切换也挂这里（2026-10 架构收敛：废除 termLastCode
-         * 正则旁证——「一次 run 尝试已了结」是事实，与谁发起、哪个页面、
-         * 成败无关；失败也进结果态 = 2026-10-14 既有裁决）。 */
-        if (l.data.job_id) {
-          setLastJobId(l.data.job_id);
-          setResultStatus(null);
-        }
-        if (!resultMode) enterResult(SessionSync._boot);
-        refreshResultChip();
       }
       termAppend(l.text, kindClass(kind));
     }
@@ -103,7 +74,6 @@ export const SessionSync = {
       for (const fn of this._subs)
         fn(j.cfg, j.resolved, j.cfg_seq, j.origin, j.paths);
     }
-    if (this._boot) this._boot = false;   /* 首拍=历史回放：job-done 静默入态 */
   },
 };
 
@@ -285,9 +255,16 @@ export function termExec(code, opts = {}) {
   /* 用户代码腿（终端输入行 / 脚本编辑器 Run）：mode=build = fresh 整份
    * 换模型；输入回显在本地（L-35：execToTerminal 断链改为直连 exec）。 */
   const fresh = (opts.mode || "run") === "build";
-  return _execFlow("exec", () => {
+  const send = () => exec(code, { fresh, echo: true });
+  return _execFlow("exec", async () => {
     renderTermInput({ text: code, mark: opts.label || "" });
-    return exec(code, { fresh, echo: true });
+    const r = await send();
+    /* 宿主忙（刷新过页面后本地 termBusy 已丢）：不丢这一次点击——
+     * 排进单槽队列，等忙完自动续跑（2026-12-05 站长：第二次点了要有反应）。 */
+    if (r && r.busy) {
+      setPendingExec({ label: "exec", submit: send });
+      termAppend("… 上一段还在执行——已排队，跑完自动运行\n", "term-note");
+    }
   });
 }
 

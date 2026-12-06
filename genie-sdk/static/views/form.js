@@ -10,6 +10,7 @@ const SRC_TYPE_LABEL = { soft_source: "Soft source", plane_wave: "Plane wave",
 const MON_TYPE_LABEL = { time: "Time monitor", freq: "Frequency monitor",
   index: "Index monitor", mode: "Mode monitor" };
 import { matAutoColor } from "./scene3d.js";
+import { materialPlot, plotSvg, bindPlot, requestMaterialPoints } from "./material.js";
 import { KIT } from "./kit.js";
 import { C0 } from "../modules/constants.js";
 /* Genie FDTD service — 参数面板（Phase B2 工作台版，2026-08-30）
@@ -225,7 +226,7 @@ export function DOMAIN_SCHEMA(cfg, commit, gs, setGs, gmon, setGm) {
     ],
   }];
 
-  /* 2. Base mesh —— Manual（均匀步长）/ Auto（auto_grid 段表）互斥 */
+  /* 2. Base mesh —— Manual（均匀步长）/ Auto（build 回填的段表）互斥 */
   const gridItems = [
     { type: "row", label: "Grid mode", controls: [{
         kind: "select", value: hasTable ? "Auto" : "Manual",
@@ -235,7 +236,9 @@ export function DOMAIN_SCHEMA(cfg, commit, gs, setGs, gmon, setGm) {
           : null,
         onPick: (v) => {
           if (v === "Auto") {
-            if (!hasTable) exec("genie.auto_grid()", { echo: true }).catch(() => {});
+            /* Q55 v2：规划不是独立提交——build(auto_grid=True) 一次排队，
+             * 报告回段表后回填 domain（跑史记一条 build）。 */
+            if (!hasTable) exec("genie.build_fdtd(auto_grid=True)", { echo: true }).catch(() => {});
           } else if (hasTable) {
             exec("genie.set('fdtd', x_spacing=None, y_spacing=None, "
               + "z_spacing=None)", { echo: false }).catch(() => {});
@@ -467,19 +470,17 @@ export function MODE_SCHEMA(cfg, commit, solverName) {
     ],
   }];
 
-  /* Base mesh：Manual（每横轴一个 d）/ Auto（auto_grid 的段表） */
+  /* Base mesh：Manual（每横轴一个 d）。mode 没有规划器（LEDGER L-62）——
+   * Auto 选项曾是一个必败的按钮（auto_grid(solver='mode') 只会响亮拒），
+   * Q55 v2 随 auto_grid 动词一并退役；档里若带段表仍可切回 Manual 清掉。 */
   const gridItems = [{ type: "row", label: "Grid mode", controls: [{
       kind: "select", value: hasSpacing ? "Auto" : "Manual",
-      options: ["Manual", "Auto"],
+      options: hasSpacing ? ["Manual", "Auto"] : ["Manual"],
       confirm: hasSpacing
         ? "Switching to Manual clears the auto-mesh segment tables. Continue?"
         : null,
       onPick: (v) => {
-        if (v === "Auto") {
-          if (!hasSpacing)
-            exec("genie.auto_grid(solver=" + JSON.stringify(name) + ")",
-              { echo: true }).catch(() => {});
-        } else if (hasSpacing) {
+        if (v === "Manual" && hasSpacing) {
           const clear = [t1, t2].map((a) => `${a}_spacing=None`).join(", ");
           exec("genie.set(" + JSON.stringify(name) + ", " + clear + ")",
             { echo: false }).catch(() => {});
@@ -1376,12 +1377,16 @@ export const FormPanel = {
       }
       return c;
     };
-    /* 有表题（2026-11-29 站长拍：所有表都有题，表头只放字段名） */
-    return {
-      type: "table", caption: "Shape",
-      cols: [{ label: "shape" }].concat(AX.map((a) => ({ label: a }))),
+    /* 有表题（2026-11-29 站长拍：所有表都有题）；表题 = 符号（ε / μ /
+     * ε∞ 等），第一列表头留空（形态下拉占位，Q112/Q114）。 */
+    const table = {
+      type: "table",
+      cols: [{ label: "" }].concat(AX.map((a) => ({ label: a }))),
       rows: [{ cells: [shapeSel, cell("x", 0), cell("y", 1), cell("z", 2)] }],
     };
+    if (String(label || "").indexOf("<") >= 0) table.captionHtml = label;
+    else table.caption = label;
+    return table;
   },
 
   /* 字段序号（label for/id 配对用，2026-09-02 审查修复 a11y） */
@@ -1521,39 +1526,191 @@ export const FormPanel = {
     }
   },
 
-  /* 材料「显示色」行（M3 2026-11-29；2026-11-30 站长拍恢复原生色板）：
-   * native <input type="color"> 挑色（弹板含精确 hex 档与吸管），change
-   * 才提交（拖色不刷 exec）；Auto 按钮 = 写 color=None 回落自动色
-   * （2026-12-01 起两段制：const 按 n=√eps 明度带，lorentz 按名散列）。
-   * 3D 视图专用字段，求解器不读。 */
-  _colorRow(mt, addr) {
-    const norm = (v) => (typeof v === "string"
-      && /^#?[0-9a-fA-F]{6}$/.test(v.trim())
-      ? "#" + v.trim().replace(/^#/, "").toLowerCase() : null);
-    const autoHex = "#" + matAutoColor(mt).toString(16).padStart(6, "0");
-    const set = norm(mt.color);
-    const inp = this._el("input", "color-inp");
-    inp.type = "color";
-    inp.value = set || autoHex;
-    inp.title = "3D display colour; Auto = eps-based (const) or name-hashed";
-    const auto = this._el("button", "color-auto", "Auto");
-    auto.type = "button";
-    auto.classList.toggle("on", !set);
-    auto.title = "Back to the automatic colour";
-    inp.addEventListener("change", () => {
-      exec("genie.set(" + JSON.stringify(addr) + ", color="
-        + py(inp.value) + ")", { echo: false }).catch(() => {});
-      auto.classList.remove("on");
+  /* 库材卡（Q71，2026-12-03 站长拍）：只给结果——库名 / 拟合旋钮 / 图 /
+   * 每轴报告。lorentz / rational 是内部词汇，不出现在用户面；手建
+   * lorentz 仍走下面的极点编辑表（用户要手造材料）。 */
+  _libraryCard(inner, mt, i, addr, meta) {
+    /* ── General settings：fitting parameters 表 + Make passive ── */
+    const sec = this._msec("mat" + i + ":gen", "General settings", false);
+    inner.appendChild(sec.head); inner.appendChild(sec.body);
+    const band = Array.isArray(meta.band) && meta.band.length === 2
+      ? meta.band : null;
+    /* 窗口存米（wire 单位）；表格格用 wl 单位族（nm 显示、方括号后缀
+     * `400[nm]` / `0.4[um]` 与裸数字 400 两条路都落回米——Q83）。 */
+    const loM = band ? band[0] : 400e-9;
+    const hiM = band ? band[1] : 800e-9;
+    const commitSet = (parts) =>
+      exec("genie.set(" + JSON.stringify(addr) + ", " + parts + ")",
+        { echo: false }).catch(() => {});
+    const commitMeta = (fields) => commitSet(
+      Object.entries(fields).map(([k, v]) =>
+        k + "=" + (typeof v === "string" ? JSON.stringify(v) : v)).join(", "));
+    let curLo = loM, curHi = hiM;
+    const commitBand = () => commitSet(
+      "band=(" + Number(curLo) + ", " + Number(curHi) + ")");
+    const numCtrl = (value, onSet, aria, unit) => ({
+      kind: "num", value, aria, unit,
+      onSet: (v, inp) => { if (typeof v === "number") onSet(v, inp); },
     });
-    auto.addEventListener("click", () => {
-      exec("genie.set(" + JSON.stringify(addr)
-        + ", color=None)", { echo: false }).catch(() => {});
-      inp.value = autoHex;
-      auto.classList.add("on");
+    const kind = meta.window_kind === "frequency" ? "frequency" : "wavelength";
+    const unitKind = kind === "frequency" ? "freq" : "len";
+    const unitLabel = kind === "frequency" ? "THz" : "µm";
+    const dispMin = kind === "frequency" ? C0 / curHi : curLo;
+    const dispMax = kind === "frequency" ? C0 / curLo : curHi;
+    const okWin = (lo, hi) => lo >= 1e-9 && hi > lo && hi <= 1e-3;
+    const setMin = (v, inp) => {
+      const lo = kind === "frequency" ? curLo : v;
+      const hi = kind === "frequency" ? C0 / v : curHi;
+      if (!okWin(lo, hi)) {
+        this._reject(inp, "window must stay within 1 nm – 1 mm");
+        return;
+      }
+      if (kind === "frequency") curHi = C0 / v;
+      else curLo = v;
+      commitBand();
+    };
+    const setMax = (v, inp) => {
+      const lo = kind === "frequency" ? C0 / v : curLo;
+      const hi = kind === "frequency" ? curHi : v;
+      if (!okWin(lo, hi)) {
+        this._reject(inp, "window must stay within 1 nm – 1 mm");
+        return;
+      }
+      if (kind === "frequency") curLo = C0 / v;
+      else curHi = v;
+      commitBand();
+    };
+    /* fitting parameters 表：window 下拉（units）+ min / max + 极点数/容差。 */
+    this._item({}, {
+      type: "table",
+      caption: "fitting parameters",
+      cols: [{ label: "" },
+             { label: "min", unit: unitLabel },
+             { label: "max", unit: unitLabel },
+             { label: "max poles" }, { label: "tolerance" },
+             { label: "passive" }],
+      rows: [{ cells: [
+        { kind: "select", value: kind,
+          options: ["wavelength", "frequency"], rerender: true,
+          onPick: (v) => {
+            meta.window_kind = v;    /* 乐观更新：切完立刻按新单位重渲染 */
+            commitMeta({ window_kind: v });
+          } },
+        numCtrl(dispMin, setMin, "window min", unitKind),
+        numCtrl(dispMax, setMax, "window max", unitKind),
+        numCtrl(Number(meta.max_poles),
+          (v) => commitMeta({ max_poles: v }), "max poles"),
+        numCtrl(Number(meta.tolerance),
+          (v) => commitMeta({ tolerance: v }), "tolerance"),
+        { kind: "select", value: meta.make_passive === true ? "on" : "off",
+          options: ["on", "off"],
+          onPick: (v) => commitMeta(
+            { make_passive: v === "on" ? "True" : "False" }) },
+      ] }],
+    }, sec.body);
+
+    /* ── Fitting preview：Fit now + 每轴子卡（n|k 图 + 该轴报告） ── */
+    const sec2 = this._msec("mat" + i + ":prev", "Fitting preview", false);
+    inner.appendChild(sec2.head); inner.appendChild(sec2.body);
+    /* Fit now = 节头右侧的动作（不占节内纵向空间；点按钮不触发表头折叠）。 */
+    const fitBtn = document.createElement("button");
+    fitBtn.type = "button";
+    fitBtn.className = "mini";
+    fitBtn.textContent = "Fit now";
+    fitBtn.title = "Fit this library material now (genie.fit_material)";
+    fitBtn.style.marginLeft = "auto";
+    fitBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      exec("genie.fit_material(" + JSON.stringify(mt.name) + ")",
+        { echo: true }).catch(() => {});
     });
-    const row = this._row("Display color", inp, auto);
-    row.classList.add("color-row");
-    return row;
+    sec2.head.appendChild(fitBtn);
+    const previewHost = document.createElement("div");
+    previewHost.className = "mat-preview-host";
+    sec2.body.appendChild(previewHost);
+    let selAxis = null;
+    let quantity = "index";
+    const renderPreview = () => {
+      previewHost.innerHTML = "";
+      const plot = materialPlot(mt.name, meta);
+      if (!plot) {
+        requestMaterialPoints(mt.name);
+        previewHost.appendChild(this._el("div", "note", "Loading data…"));
+        return;
+      }
+      const fits = plot.fits || [];
+      if (!fits.length) {
+        previewHost.appendChild(this._el("div", "note", "No data"));
+        return;
+      }
+      const names = fits.map((f) => (f.axes || []).join("/"));
+      if (!names.includes(selAxis)) selAxis = names[0];
+      const isAniso = fits.length > 1;
+      /* Type / axis 做成与卡内其它参数一致的表格（Q94）。 */
+      this._item({}, {
+        type: "table",
+        caption: "preview",
+        cols: [{ label: "" }, { label: "Type" }, { label: "axis" }],
+        rows: [{ cells: [
+          { kind: "select", value: quantity,
+            options: ["index", "permittivity"],
+            onPick: (v) => { quantity = v; renderPreview(); } },
+          { kind: "select", value: isAniso ? "anisotropic" : "isotropic",
+            options: ["isotropic", "anisotropic"], disabled: true },
+          { kind: "select", value: selAxis, options: names,
+            disabled: !isAniso,
+            onPick: (v) => {
+              selAxis = v;
+              renderPreview();
+            } },
+        ] }],
+      }, previewHost);
+      const body = document.createElement("div");
+      body.className = "mat-tab-body";
+      previewHost.appendChild(body);
+      const cur = fits[names.indexOf(selAxis)];
+      const host = document.createElement("div");
+      host.className = "mat-plot";
+      host.innerHTML = plotSvg([cur], plot.mode, plot.band);
+      bindPlot(host, { fits: [cur], mode: plot.mode, band: plot.band, quantity });
+      body.appendChild(host);
+      const ax = (cur.axes || [])[0];
+      const r = meta.quality && ax ? meta.quality[ax] : null;
+      if (r) {
+        /* 拟合结果 = 一张表（Q101/Q102）：poles / ε-RMS / coverage。 */
+        this._item({}, {
+          type: "table",
+          caption: "fitting result",
+          cols: [{ label: "poles" }, { label: "ε-RMS" },
+                 { label: "coverage (%)" }],
+          rows: [{ cells: [
+            { kind: "num", value: Number(r.n_poles) },
+            { kind: "num", value: Number(Number(r.rms).toPrecision(3)) },
+            { kind: "num",
+              value: Number((Number(r.coverage) * 100).toFixed(0)) },
+          ] }],
+        }, body);
+        if (r.warnings && r.warnings.length) {
+          body.appendChild(this._el("div", "note",
+            "⚠ " + r.warnings.join(" · ")));
+        }
+      } else {
+        body.appendChild(this._el("div", "note",
+          "Not fitted yet — press Fit now"));
+      }
+    };
+    renderPreview();
+    const repaint = (e) => {
+      if (!sec2.body.isConnected) {
+        window.removeEventListener("genie-matpoints", repaint);
+        window.removeEventListener("genie-matfit", repaint);
+        return;
+      }
+      if (!e.detail || e.detail.name !== mt.name) return;
+      renderPreview();
+    };
+    window.addEventListener("genie-matpoints", repaint);
+    window.addEventListener("genie-matfit", repaint);
   },
 
   _materials(body) {
@@ -1571,15 +1728,17 @@ export const FormPanel = {
           + literal + ")", { echo: false }).catch(() => {});
       };
       const inner = document.createDocumentFragment();
-      const headChildren = this._objHead("mat_" + mt.type,
-        MAT_TYPE_LABEL[mt.type] || mt.type);
+      const isLib = mt.type === "lorentz" && mt.meta
+        && mt.meta.library;
+      const headChildren = this._objHead(
+        isLib ? "mat_library" : "mat_" + mt.type,
+        isLib ? "Library material" : (MAT_TYPE_LABEL[mt.type] || mt.type));
       headChildren.push(this._delBtn("materials", i));
-      inner.appendChild(this._colorRow(mt, addr));
       if (mt.type === "const") {
-        const bE = this._msec("mat" + i + ":eps", "ε · permittivity", false);
+        const bE = this._msec("mat" + i + ":eps", "permittivity", false);
         inner.appendChild(bE.head); inner.appendChild(bE.body);
         this._item({}, this._matEditor(addr, mt, "eps", "ε"), bE.body);
-        const bM = this._msec("mat" + i + ":mu", "μ · permeability", true);
+        const bM = this._msec("mat" + i + ":mu", "permeability", true);
         inner.appendChild(bM.head); inner.appendChild(bM.body);
         this._item({}, this._matEditor(addr, mt, "mu", "μ"), bM.body);
       } else if (mt.type === "lorentz") {
@@ -1592,93 +1751,9 @@ export const FormPanel = {
           omega_0: 1.8849555921538759e15, delta_eps: 1.0,
           gamma: 1.8849555921538759e13 };
 
-        /* 库材（2026-12-03 站长拍，L-30 解）：来源、拟合参数、结果都在
-         * 这张卡里。参数写腿 = set(addr, band/tolerance/max_poles/
-         * make_passive)（任何改动都作废上次质量）；Fit now = 重拟一次。 */
-        const libMeta = mt.meta || null;
-        if (libMeta && libMeta.library) {
-          const sec = this._msec("mat" + i + ":lib",
-            "Library · " + libMeta.library, false);
-          inner.appendChild(sec.head); inner.appendChild(sec.body);
-          const band = Array.isArray(libMeta.band) && libMeta.band.length === 2
-            ? libMeta.band : null;
-          const loNm = band ? band[0] * 1e9 : 400;
-          const hiNm = band ? band[1] * 1e9 : 800;
-          const commitMeta = (fields) => {
-            const parts = Object.entries(fields)
-              .map(([k, v]) => k + "=" + v).join(", ");
-            exec("genie.set(" + JSON.stringify(addr) + ", " + parts + ")",
-              { echo: false }).catch(() => {});
-          };
-          const commitBand = (lo, hi) => commitMeta({
-            band: "(" + (Number(lo) * 1e-9) + ", " + (Number(hi) * 1e-9) + ")",
-          });
-          const numCtrl = (value, onSet, aria) => ({
-            kind: "num", value, aria,
-            onSet: (v) => { if (typeof v === "number") onSet(v); },
-          });
-          this._item({}, {
-            type: "row", label: "Fit window (nm)",
-            controls: [
-              numCtrl(Number(loNm.toPrecision(6)),
-                (v) => commitBand(v, hiNm), "fit window start (nm)"),
-              numCtrl(Number(hiNm.toPrecision(6)),
-                (v) => commitBand(loNm, v), "fit window end (nm)"),
-            ],
-          }, sec.body);
-          for (const [label, key, hint] of [
-            ["Max poles", "max_poles", null],
-            ["Tolerance", "tolerance", null],
-          ]) {
-            this._item({}, {
-              type: "row", label,
-              controls: [numCtrl(Number(libMeta[key]),
-                (v) => commitMeta({ [key]: v }), label)],
-            }, sec.body);
-          }
-          const passiveOn = libMeta.make_passive === true;
-          const passiveCtrl = document.createElement("input");
-          passiveCtrl.type = "checkbox";
-          passiveCtrl.checked = passiveOn;
-          passiveCtrl.addEventListener("change", () => {
-            commitMeta({ make_passive: passiveCtrl.checked ? "True" : "False" });
-          });
-          sec.body.appendChild(this._row("Make passive", passiveCtrl));
-          this._item({}, {
-            type: "row", label: "Fit",
-            controls: [{ kind: "button", text: "Fit now",
-              title: "Fit this library material now (genie.fit_material)",
-              onClick: () => exec("genie.fit_material("
-                + JSON.stringify(mt.name) + ")", { echo: true }).catch(() => {}) }],
-          }, sec.body);
-          const q = libMeta.quality || null;
-          if (q) {
-            const groups = [];
-            for (const ax of ["x", "y", "z"]) {
-              const r = q[ax];
-              if (!r) continue;
-              const g = groups.find((x) =>
-                x.rms === r.rms && x.n_poles === r.n_poles
-                && x.passive === r.passive);
-              if (g) g.axes.push(ax);
-              else groups.push(Object.assign({ axes: [ax] }, r));
-            }
-            for (const g of groups) {
-              const line = "[" + g.axes.join("/") + "] " + g.n_poles
-                + " pole(s) · ε-RMS " + Number(g.rms).toPrecision(3)
-                + " · " + (g.passive ? "passive" : "NOT passive")
-                + " · coverage " + (Number(g.coverage) * 100).toFixed(0) + "%";
-              sec.body.appendChild(this._el("div", "note", line));
-              if (g.warnings && g.warnings.length) {
-                sec.body.appendChild(this._el("div", "note",
-                  "⚠ " + g.warnings.join(" · ")));
-              }
-            }
-          } else {
-            sec.body.appendChild(this._el("div", "note",
-              "Not fitted yet — press Fit now"));
-          }
-        }
+        if (isLib) {
+          this._libraryCard(inner, mt, i, addr, mt.meta);
+        } else {
 
         /* 每行一个 pole（2026-11-29 站长拍）：列 = kind / ω₀ / ω_p / Δε /
          * γ / ✕。lorentz 行填 ω₀+Δε、drude 行填 ω_p（另一组留空）。
@@ -1731,45 +1806,36 @@ export const FormPanel = {
         };
         const poleSection = (listKey, base, label, title, listNow, open) => {
           const sec = this._msec("mat" + i + ":" + listKey, title, open);
-          if (listNow.length) sec.head.appendChild(
-            this._el("span", "sec-badge", String(listNow.length)));
           inner.appendChild(sec.head); inner.appendChild(sec.body);
           this._item({}, this._matEditor(addr, mt, base, label), sec.body);
-          /* 空表由 kit 画一行完全空白的占位行（无字无灰底） */
-          const rows = listNow.map((pl, j) =>
-            poleRow(listKey, listNow, pl, j));
-          this._item({}, { type: "table", caption: "Poles",
-            cols: POLE_COLS, rows,
-            deleteRow: { title: "Delete this pole", max: listNow.length,
-              onClick: (idx) => writeList(listKey,
-                listNow.filter((p, k2) => k2 !== idx)) },
-            actions: [{ text: "Add pole",
-              title: "Add a pole row (starts as an isotropic Lorentz oscillator at 1 µm)",
-              onClick: () => commit(listKey,
-                py(listNow.concat([DEFAULT_POLE]))) }] }, sec.body);
-          if (!listNow.length) { /* 空表 = 表头 + 一行全空 + Add pole：
-                                 不再补说明文字（2026-11-29 站长拍） */ }
+          const tblHost = document.createElement("div");
+          sec.body.appendChild(tblHost);
+          /* 乐观更新（Q116）：+/✕ 先改本地表再写模型——不用等 cfg 重建，
+           * 点下去立刻看到新行；cfg 到达后整卡重建一次（内容一致）。 */
+          const renderPoles = (cur) => {
+            const rows = cur.map((pl, j) => poleRow(listKey, cur, pl, j));
+            rows.push({
+              cells: POLE_COLS.map(() => this._el("div", "mtx-empty")),
+            });
+            tblHost.innerHTML = "";
+            this._item({}, { type: "table", caption: "Drude-Lorentz components",
+              cols: POLE_COLS, rows,
+              deleteRow: { title: "Delete this pole", max: cur.length,
+                insertTitle: "Add pole",
+                onClick: (idx) => writeList(cur.filter((p, k2) => k2 !== idx)),
+                onInsert: () => writeList(cur.concat([DEFAULT_POLE])) } },
+              tblHost);
+          }
+          const writeList = (newList) => {
+            commit(listKey, py(newList));
+            renderPoles(newList);
+          }
+          renderPoles(listNow);
         };
-        poleSection("poles", "eps_inf", "ε∞",
-          "ε · permittivity (dispersive)", poles, false);
-        poleSection("mu_poles", "mu_inf", "μ∞",
-          "μ · permeability (dispersive)", muPoles, true);
-        /* G20：色散材料卡导出（逃生口，非库正典）。 */
-        if (mt.name) {
-          const dl = document.createElement("button");
-          dl.className = "mini";
-          dl.textContent = "Export .material.json";
-          dl.title = "Download this material node (raw wire JSON)";
-          dl.addEventListener("click", () => {
-            const blob = new Blob([JSON.stringify(mt, null, 2)],
-              { type: "application/json" });
-            const a = document.createElement("a");
-            a.href = URL.createObjectURL(blob);
-            a.download = (mt.name || "material") + ".material.json";
-            a.click();
-            URL.revokeObjectURL(a.href);
-          });
-          inner.appendChild(dl);
+        poleSection("poles", "eps_inf", "ε<sub>∞</sub>",
+          "permittivity", poles, false);
+        poleSection("mu_poles", "mu_inf", "μ<sub>∞</sub>",
+          "permeability", muPoles, true);
         }
       }
       body.appendChild(this._card(headChildren, inner));

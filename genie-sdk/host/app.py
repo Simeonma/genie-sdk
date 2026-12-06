@@ -17,6 +17,7 @@ exec 公开动词（值插值走 static `util.py()` 字面量编码器），host
 from __future__ import annotations
 
 import json
+import zipfile
 import mimetypes
 import os
 import secrets
@@ -27,6 +28,9 @@ from urllib.parse import parse_qs, urlparse
 
 from . import auth, card, cred, dialogs, gw
 from .script import ScriptState
+# archive is stdlib-only (zipfile + json): the one home of the run-history
+# read face — the host purity rule bans genie.core *except* archive
+from genie.core import archive
 from genie import paths
 from genie.net.client import WORKER_TOKEN_HEADER
 from genie.session import Session
@@ -147,12 +151,27 @@ def write_host_workspace(path, workspace) -> None:
     os.replace(tmp, p)
 
 
-# ── App (HTTP surface + session wiring) ────────────────────────────────
+def _runs_of(doc_path) -> list:
+    """A document's run history (stdlib zipfile via archive; unreadable → [])."""
+    try:
+        return archive.read_state(doc_path)["runs"]
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return []
+
+
+def _point_state(doc_path) -> tuple:
+    """(state, job_id) of a point document: its run history's last run-kind
+    entry (archive.last_run — the one definition). Unreadable → (None, None)."""
+    r = archive.last_run(_runs_of(doc_path))
+    return ((r.get("state"), r.get("job_id")) if r else (None, None))
+
 
 def _sweeps(workspace) -> list:
     """Read the sweep accounts off disk: ``parameter_sweep_<name>/index.json``
-    (Q10: the index is non-authoritative and rebuildable; the GUI's table
-    reads it directly). Read-only; never enumerates beyond that pattern."""
+    is a **point manifest** (axes + document names); each point's state is
+    lifted from its own document (Q133 / L-100 ⑦ — one account per fact:
+    the index never carries state). Read-only; never enumerates beyond
+    that pattern."""
     out = []
     try:
         dirs = sorted(Path(workspace).glob("parameter_sweep_*"))
@@ -166,10 +185,15 @@ def _sweeps(workspace) -> list:
             data = json.loads((d / "index.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = None
-        jobs = (data or {}).get("jobs") or []
-        ok = sum(1 for j in jobs if j.get("state") == "done")
-        bad = sum(1 for j in jobs
-                  if j.get("state") not in (None, "done", "running", "queued"))
+        pts = (data or {}).get("points") or (data or {}).get("jobs") or []
+        jobs = []
+        for r in pts:
+            state, jid = _point_state(d / str(r.get("doc")))
+            jobs.append({"i": r.get("i"), "job_id": jid or r.get("job_id"),
+                         "doc": r.get("doc"), "state": state,
+                         "ok": state == "done"})
+        ok = sum(1 for j in jobs if j["state"] == "done")
+        bad = sum(1 for j in jobs if j["state"] not in (None, "done", "running", "queued"))
         out.append({
             "name": (data or {}).get("sweep")
                     or d.name[len("parameter_sweep_"):],
@@ -178,11 +202,10 @@ def _sweeps(workspace) -> list:
             "total": len(jobs),
             "done": ok,
             "failed": bad,
-            "jobs": [{"i": j.get("i"), "job_id": j.get("job_id"),
-                      "doc": j.get("doc"), "state": j.get("state"),
-                      "ok": j.get("ok")} for j in jobs],
+            "jobs": jobs,
         })
     return out
+
 
 _PLACEHOLDER = {                         # content routes still awaiting their content line
     "/manual/": "Genie Manual",
@@ -194,6 +217,12 @@ _PLACEHOLDER = {                         # content routes still awaiting their c
 #: gateways goes through env ``GENIE_BACKEND`` (read at the cli layer).
 DEFAULT_GATEWAY = "https://genie-optics.com"
 
+
+# ── App (HTTP surface + session wiring) ────────────────────────────────
+
+# ── App (HTTP surface + session wiring) ────────────────────────────────
+
+# ── App (HTTP surface + session wiring) ────────────────────────────────
 
 class App:
     """All the wiring of one Studio process. Usage::
@@ -268,7 +297,10 @@ class App:
             on_cancel=self._cancel_via_gw,
             worker_cmd=self.worker_cmd)
         self.session.start()
-        threading.Thread(target=self._srv.serve_forever, daemon=True).start()
+        # poll_interval: serve_forever wakes this often to notice shutdown(); the
+        # 0.5 s default only delays exit (tests start/stop App ~23×).
+        threading.Thread(target=self._srv.serve_forever, daemon=True,
+                     kwargs={"poll_interval": 0.02}).start()
         write_plate(self.plate_path, self.port, self.token)
 
     def stop(self) -> None:
@@ -306,6 +338,16 @@ class App:
                 dirty = bool(((ev.get("cfg") or {}).get("doc") or {})
                              .get("dirty"))
         return dirty
+
+    def result_mode(self) -> bool:
+        """Q134: result mode = a live result is bound to the open document
+        (its last run succeeded and was not voided) and nothing is in
+        flight. Read off the document (stdlib zipfile; the host imports no
+        genie.core) — the session's rollup memory only supplies the
+        in-flight half."""
+        if self.session.inflight:
+            return False
+        return archive.binds_result(_runs_of(self.session.doc_path))
 
     def _cancel_via_gw(self, job_ids) -> None:
         hdrs = gw.upstream_headers(cred.load_token(path=self.cred_path))
@@ -413,7 +455,12 @@ class _RouteHandler(BaseHTTPRequestHandler):
                 epoch, nxt, evs = app.session.events(since)
                 return self._json(200, {"epoch": epoch, "since": nxt,
                                         "events": evs,
-                                        "busy": app.session.busy})
+                                        "busy": app.session.busy,
+                                        # Q134: result mode = the document's
+                                        # binding (last run done & not voided)
+                                        # while nothing is in flight — one
+                                        # truth for GUI, scripts and refresh
+                                        "result": app.result_mode()})
             if path == "/auth":                     # login status (whoami-backed, sanitized)
                 return self._json(200, auth.status(app))
             if path == "/usage":                    # month ledger + quota (gateway /api/usage)
@@ -449,10 +496,16 @@ class _RouteHandler(BaseHTTPRequestHandler):
             return self._json(200,
                               {"id": rid} if rid is not None else {"busy": True})
         if path == "/cancel":                       # job card stop control / genie.cancel, the same entry point
-            return self._json(200, {"canceled": card.stop(app.session)})
+            ids = (body or {}).get("job_ids") or None   # a row's ✕ passes one id (Q133)
+            return self._json(200, {"canceled": card.stop(app.session, ids)})
         if path == "/restart":                      # the "restart worker" entry point
             app.session.restart_worker()
             return self._json(200, {"ok": True})
+        if path == "/edit":                         # Edit 钮 = genie.switch_to_edit()
+            # Q134: the same door a script uses — the worker voids the last
+            # run on the document; the display follows on the next tick
+            app.session.submit_exec("genie.switch_to_edit()", echo=False)
+            return self._json(200, {"result": app.result_mode()})
         if path == "/script":                       # editor buffer write (memory only —
             return self._json(200,                  # no disk; Q57 2026-12-03 站长拍
                 {"version": app.script.write(body.get("text", ""))})

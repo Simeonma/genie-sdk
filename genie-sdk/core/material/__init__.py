@@ -195,17 +195,17 @@ def _parse_entry(entry: dict, src: str):
     """One data entry → (wl_um, n, k); unparseable → ValueError with
     entry context.
 
-    tabulated (``data_lines``): a lower bound of ≥5 valid rows;
-    non-finite rows dropped + warning (``1e999`` overflowing to inf
-    would poison the fit). formula (formula 1 Sellmeier / formula 4
-    extended): default window 0.2–2.0µm, 500 sample points.
+    tabulated (``data_lines``): at least one valid row (a one-point table
+    fits a constant model); non-finite rows dropped + warning (``1e999``
+    overflowing to inf would poison the fit). formula (formula 1 Sellmeier
+    / formula 4 extended): default window 0.2–2.0µm, 500 sample points.
     """
     if entry["saw_data"]:
-        if len(entry["data_lines"]) < 5:
+        if len(entry["data_lines"]) < 1:
             raise ValueError(
                 f"materials file exists but could not be parsed: {src} "
                 f"(tabulated block, direction {entry['direction']!r}, "
-                f"has <5 valid data rows)")
+                f"has no valid data rows)")
         wl, nv, kv, overflow = [], [], [], []
         for dl in entry["data_lines"]:
             parts = dl.split()               # the line regex guarantees ≥3 tokens
@@ -225,10 +225,10 @@ def _parse_entry(entry: dict, src: str):
                 f"materials: dropped {len(overflow)} non-finite data "
                 f"row(s){of} (first: {overflow[0]!r}) — values like 1e999 "
                 f"overflow to inf")
-        if len(wl) < 5:
+        if len(wl) < 1:
             raise ValueError(
                 f"materials file {src}: tabulated block (direction "
-                f"{entry['direction']!r}) has <5 valid data rows")
+                f"{entry['direction']!r}) has no valid data rows")
         return (np.array(wl), np.array(nv), np.array(kv))
 
     coeffs_str = entry["coefficients"]

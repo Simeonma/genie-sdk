@@ -3,10 +3,10 @@ import { login, logout, status, getScript, saveScriptFile, refreshScriptChip } f
 import { SessionSync } from "./term.js";
 import { onBatch, pollOnce } from "../core/ring.js";
 import { exec, post } from "../core/bus.js";
-import { jobProgress, refreshResultChip, resultStatus,
-         setLastJobId } from "./result.js";
+import { enterResult, exitResult, requestEdit,
+         resultMode, runRows, runLocked } from "./result.js";
 import { ingestDatasets } from "./visualize.js";
-import { ingestMatlib } from "../views/material.js";
+import { ingestMatlib, ingestMatfit, ingestMatpoints } from "../views/material.js";
 
 import { $, py } from "./util.js";
 import { genieForgetUser } from "./api.js";
@@ -666,72 +666,37 @@ let _genieAuth = null;
     .catch(show);
 })();
 
-/* 「运行」接线（terminal 战役：整个脚本在 worker 里执行） */
-$("run-py").addEventListener("click", runScript);
+/* 「运行」接线（terminal 战役：整个脚本在 worker 里执行）
+ * Q127：结果态同一个位置换成 Edit——告诉 host 退出结果态（Q131），不再跑。 */
+$("run-py").addEventListener("click", () => {
+  if (resultMode) { requestEdit(); return; }
+  /* 运行中不吞点击（2026-12-05）：Run 可点 = 排队，当前作业跑完
+   * 由 termExec 的单槽队列自动续跑；编辑面仍由 run-lock 锁着。 */
+  runScript();
+});
 /* title 已由 index.html 声明（英文），无需运行期覆盖 */
 
 
 
-/* ── 作业进度卡：rollup → 进度条（P1-21 步进/批形两种喂法）── */
-function feedJobProgress(data) {
-  if (!data) return;
-  const jobs = data.jobs || {};
-  const ids = Object.keys(jobs);
-  const total = Number(data.total) || ids.length;
-  let terminal = 0, failed = Number(data.failed) || 0;
-  for (const id of ids) {
-    const st = (jobs[id] || {}).state;
-    if (st === "done" || st === "failed" || st === "killed" || st === "canceled") {
-      terminal += 1;
-    }
-  }
-  const finished = Math.max((Number(data.done) || 0) + failed, terminal);
-  const allTerminal = total > 0 && finished >= total;
-  if (!allTerminal) {
-    const running = ids.filter((id) => {
-      const st = (jobs[id] || {}).state;
-      return st !== "done" && st !== "failed" && st !== "killed"
-        && st !== "canceled";
-    });
-    const dg = running.length === 1 && jobs[running[0]]
-      && jobs[running[0]].digest || null;
-    const steps = dg && dg.compute && dg.compute.steps;
-    if (dg && steps && Number(steps.total) > 0) {
-      jobProgress({
-        step: Number(steps.done) || 0, n_steps: Number(steps.total),
-        job_id: running[0], digest: dg,
-        batch: total > 1 ? { finished, total } : null,
-      });
-      return;
-    }
-    jobProgress({ step: finished, n_steps: total, job_id: ids[0] || "" });
-    return;
-  }
-  if (ids[0]) setLastJobId(ids[0]);
-  refreshResultChip();
-  const chip = document.getElementById("result-chip");
-  if (chip && !resultStatus) {
-    chip.classList.remove("hidden");
-    chip.textContent = "";
-    const sp = document.createElement("span");
-    sp.className = "jobprog-txt";
-    sp.textContent = (failed > 0 ? "✗ " + failed + " failed · " : "✓ ")
-      + "job " + (ids[0] || "?") + " · results/" + (ids[0] || "?") + ".h5";
-    sp.title = "Result members live in the .gensim";
-    chip.appendChild(sp);
-  }
-}
-
 /* 环批次 → 显示层：终端/表单/树/3D 由 SessionSync 统一收口 */
 onBatch((snap, epochChanged) => {
+  /* 结果态 = host 的事实（Q131）：每拍投影——刷新 / 重连 / 多标签同一真相。
+   * 进 = 一批作业了结，出 = Edit（POST /edit）或新作业进场；显示不猜。 */
+  if (snap.result !== resultMode) {
+    if (snap.result) enterResult(); else exitResult();
+  }
   if (epochChanged) {
     const out = document.getElementById("term-out");
     if (out) out.textContent = "";
   }
-  SessionSync.ingest(snap);
-  if (snap.job_progress) feedJobProgress(snap.job_progress);
-  if (snap.datasets && snap.datasets.length) ingestDatasets(snap.datasets);
+  /* 材料面事件先入缓存，再让 SessionSync 重绘卡片——同一次渲染里
+   * 图就能命中（Q71：拟合前散点、拟合后散点 + 拟合线）。 */
   if (snap.matlib) ingestMatlib(snap.matlib);
+  if (snap.matfit) ingestMatfit(snap.matfit);
+  if (snap.matpoints) ingestMatpoints(snap.matpoints);
+  SessionSync.ingest(snap);
+  if (snap.job_progress) runRows(snap.job_progress);
+  if (snap.datasets && snap.datasets.length) ingestDatasets(snap.datasets);
 });
 
 /* 窗口内刷新（2026-11-22）：Ctrl+R / F5 重载；Ctrl+N/O/S/Shift+S =
@@ -740,6 +705,11 @@ onBatch((snap, epochChanged) => {
 document.addEventListener("keydown", (e) => {
   const ctrl = e.ctrlKey || e.metaKey;
   const k = e.key.toLowerCase();
+  if (ctrl && !e.altKey && (k === "n" || k === "o" || k === "s")
+      && runLocked()) {
+    e.preventDefault();   /* Q125：运行中编辑面已锁，文件快捷键不生效 */
+    return;
+  }
   if ((ctrl && !e.shiftKey && !e.altKey && k === "r") || e.key === "F5") {
     e.preventDefault();
     location.reload();

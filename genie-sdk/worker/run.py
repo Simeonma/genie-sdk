@@ -28,11 +28,8 @@ _gpu``). Composed from chain's primitives — the same machine the
 - The four analysis verbs (add / update / run / delete) — thin delegates to
   ``worker.analysis``.
 - The five material verbs — thin delegates to ``core/material``.
-- Document commands ``_save`` / ``_open`` / ``_dirty`` and the restore
-  entry points ``load_model`` / ``load_sweeps``.
-- Internal primitives ``_submit`` / ``_wait`` / ``_cancel`` — thin
-  delegates to ``worker.chain`` (silent, zero terminal lines; not on the
-  public face).
+- Document commands ``_save`` / ``_open`` / ``_dirty`` (restore is
+  inlined in ``Surface.open`` — a document is opened in one place).
 
 ``genie.lib`` is the package escape hatch (the handle shadows the module
 name ``genie`` inside exec namespaces; everything the package exports is
@@ -59,63 +56,12 @@ from genie.net import TERMINAL_OK, GenieJobError
 
 from . import chain, sweep
 from .api import (Drude as _Drude, Lorentz as _Lorentz,
-                  Rational as _Rational, Surface)
+                  Rational as _Rational, Surface, fit_payload)
 from .chain import (ROW_ANALYSIS_FAILED, ROW_CANCELED, ROW_DONE, ROW_FAILED,
                     ROW_SUBMIT_ONE)
 
-__all__ = ["Genie", "bind", "load_model", "load_sweeps",
-           "load_structures", "ROW_SUBMIT_ONE", "ROW_DONE", "ROW_FAILED",
+__all__ = ["Genie", "bind", "ROW_SUBMIT_ONE", "ROW_DONE", "ROW_FAILED",
            "ROW_CANCELED", "ROW_ANALYSIS_FAILED"]
-
-
-def load_model(doc_path) -> tuple[Model, dict]:
-    """``.gensim`` → (Model, state): the id allocator resumes from max —
-    the single implementation shared by startup restore and ``genie._open``.
-    Unreadable (missing file / not a .gensim / state missing the four
-    fields) → RuntimeError with a one-line message."""
-    try:
-        cfg = archive.read_config(doc_path)
-        state = archive.read_state(doc_path)
-    except Exception as e:                      # noqa: BLE001 — one-line error
-        raise RuntimeError(f"cannot open {str(doc_path)!r}: {e}") from e
-    return Model.from_config(cfg, next_id=state.get("allocator")), state
-
-
-
-def load_sweeps(doc_path) -> dict:
-    """``.gensim`` → the named sweep definitions ``{name: {parameters,
-    mode, n_gpu, on_failure}}``; no document / member absent /
-    unreadable → ``{}`` (restored with the document, like the recipe
-    set)."""
-    if doc_path and os.path.isfile(doc_path):
-        try:
-            return archive.read_sweeps(doc_path)
-        except Exception:                 # noqa: BLE001 — lenient restore
-            return {}
-    return {}
-
-
-def load_structures(doc_path) -> dict:
-    """``.gensim`` → the named structure definitions ``{name: {script,
-    inputs}}`` (Q12); no document / member absent / unreadable → ``{}``
-    (lenient restore, the recipe set's rule). Legacy / partial entries
-    are normalized (missing slots = empty; a non-dict entry = both
-    empty)."""
-    if doc_path and os.path.isfile(doc_path):
-        try:
-            raw = archive.read_structures(doc_path)
-        except Exception:                 # noqa: BLE001 — lenient restore
-            return {}
-        out = {}
-        for name, val in raw.items():
-            val = val if isinstance(val, dict) else {}
-            out[name] = {"script": val.get("script") or "",
-                         "inputs": val.get("inputs") or {},
-                         "position": list(val.get("position")
-                                          or [0.0, 0.0, 0.0]),
-                         "enabled": val.get("enabled")}
-        return out
-    return {}
 
 
 class _SolverHandle:
@@ -132,9 +78,6 @@ class _SolverHandle:
         object.__setattr__(self, "_env", env)
         object.__setattr__(self, "_name", name)
         object.__setattr__(self, "_surface", surface)
-
-    def _solver(self):
-        return self._model.envelope(self._name)
 
     def __getattr__(self, name):
         raise AttributeError(
@@ -329,40 +272,50 @@ class Genie:
         """
         tables = core_material._load_axes(name, user_dir=paths.library())
         seen: dict = {}
-        fits: list = []
+        groups: list = []
         for ax in ("x", "y", "z"):
             key = id(tables[ax])
             if key in seen:
-                fits[seen[key]]["axes"].append(ax)
+                groups[seen[key]][0].append(ax)
                 continue
             wl, n, k = tables[ax]
             fit = self.fit_nk(wl, n, k, band=band, max_poles=max_poles,
                               make_passive=make_passive,
                               tolerance=tolerance)
-            raw = fit.curve()                   # data points inside the band
-            grid = np.linspace(fit.band[0], fit.band[1], 200)
-            smooth = fit.curve(wl=grid)         # the fit on a dense grid
-            seen[key] = len(fits)
-            fits.append({
-                "axes": [ax],
-                "band": [float(fit.band[0]), float(fit.band[1])],
-                "n_poles": int(fit.n_poles),
-                "tolerance": float(tolerance),
-                "summary": fit.summary(),
-                "quality": {k2: (float(v) if isinstance(v, (int, float))
-                                 else v)
-                            for k2, v in fit.quality.items()},
-                "warnings": [str(w) for w in fit.warnings],
-                "wl": [float(x) for x in raw["wl"]],
-                "n": [float(x) for x in raw["n"]],
-                "k": [float(x) for x in raw["k"]],
-                "wl_fit": [float(x) for x in smooth["wl"]],
-                "n_fit": [float(x) for x in smooth["n_fit"]],
-                "k_fit": [float(x) for x in smooth["k_fit"]],
-            })
-        payload = {"name": str(name), "fits": fits}
+            seen[key] = len(groups)
+            groups.append(([ax], fit))
+        payload = fit_payload(name, groups, {
+            "band": band, "tolerance": tolerance,
+            "max_poles": max_poles, "make_passive": make_passive})
         self._env.emit(ipc.out(f"material fit {name}",
                                kind=ipc.OUT_KIND_MATFIT, data=payload))
+        return payload
+
+    def _material_points(self, name):
+        """Library name → raw n-k data per unique axis (no fit) → emits
+        ``out(kind="matpoints")``.
+
+        The material card draws the scattered data before the first fit
+        (Q71 站长拍：拟合前显示数据点，拟合后才叠上拟合线). Read-only:
+        it never touches the model and never fits.
+        """
+        tables = core_material._load_axes(name, user_dir=paths.library())
+        seen: dict = {}
+        axes: list = []
+        for ax in ("x", "y", "z"):
+            key = id(tables[ax])
+            if key in seen:
+                axes[seen[key]]["axes"].append(ax)
+                continue
+            wl, n, k = tables[ax]
+            seen[key] = len(axes)
+            axes.append({"axes": [ax],
+                         "wl": [float(x) for x in wl],
+                         "n": [float(x) for x in n],
+                         "k": [float(x) for x in k]})
+        payload = {"name": str(name), "axes": axes}
+        self._env.emit(ipc.out(f"material data {name}",
+                               kind=ipc.OUT_KIND_MATPOINTS, data=payload))
         return payload
 
     def _material_library(self):
@@ -385,22 +338,21 @@ class Genie:
                                data={"materials": rows}))
         return names
 
-    def _library_import(self, path, name=None, unit="nm", sheet=None):
-        """Manage library → import an n-k file into the user library.
-
-        Emits a fresh ``matlib`` row list so open dialogs refresh; returns
-        the entry name (script / agent).
-        """
+    def _library_delete(self, name):
+        """Library → delete a **user** entry (built-ins refused)."""
         from genie.core.material import userlib
-        got = userlib.import_nk(path, name=name, unit=unit, sheet=sheet,
-                                user_dir=paths.library())
+        got = userlib.remove_user_entry(name, user_dir=paths.library())
         self._material_library()
         return got
 
-    def _library_delete(self, name):
-        """Manage library → delete a **user** entry (built-ins refused)."""
+    def import_material(self, name, rows, mode="iso"):
+        """Create a **user** library entry from entered n-k rows (Q80;
+        the one path the GUI New-material form and scripts share).
+        ``rows`` in µm/n/k: ``[wl, n, k]`` (iso) or
+        ``[wl, nx, kx, ny, ky, nz, kz]`` (aniso). Emits a fresh matlib row
+        list; built-in names are refused."""
         from genie.core.material import userlib
-        got = userlib.remove_user_entry(name, user_dir=paths.library())
+        got = userlib.save_nk(name, rows, mode=mode, user_dir=paths.library())
         self._material_library()
         return got
 
@@ -409,27 +361,6 @@ class Genie:
         return core_material.list_library_materials(paths.library())
 
     # -- internal primitives (for driver orchestration, silent throughout)-------------------
-
-    def _submit(self, cfg_or_cfgs=None, *, n_gpu=None):
-        """Submit and return handles immediately (no staging, no waiting,
-        zero terminal text; single = batch of 1, same shape as the public
-        surface)."""
-        return chain.submit(self._env, self._model, cfg_or_cfgs,
-                            n_gpu=n_gpu)
-
-    def _wait(self, handles):
-        """Wait for a batch of jobs to reach a terminal state, collecting
-        them in completion order; refreshes the progress job card during
-        the wait loop (zero terminal text). Reports terminal states
-        without judging — failure policy belongs to the driver layer.
-        Returns ``[{job_id, state, error?}]`` (completion order)."""
-        return chain.wait(self._env, handles)
-
-    def _cancel(self, handles=None) -> None:
-        """Cancel in-flight jobs (dialed straight through the gateway;
-        zero terminal text). ``handles=None`` = every in-flight job of
-        this f (the inflight tracked on the exec surface)."""
-        chain.cancel(self._env, handles)
 
     # -- document commands (_save + startup restore)--
 
@@ -517,22 +448,24 @@ class Genie:
     def fit_material(self, name):
         return self._surface.fit_material(name)
 
-    def auto_grid(self, solver=None):
-        """Q55：自动网格（规划在内核；详见 Surface.auto_grid）。"""
-        return self._surface.auto_grid(solver=solver)
+    def run_fdtd(self, *, n_gpu=None, auto_grid=False):
+        return self._surface.run_fdtd(n_gpu=n_gpu, auto_grid=auto_grid)
 
-    def run_fdtd(self, *, n_gpu=None):
-        return self._surface.run_fdtd(n_gpu=n_gpu)
-
-    def build_fdtd(self, *, n_gpu=None):
-        """Q35 build 预演（与 run_fdtd 成对；fdtd 专属）。"""
-        return self._surface.build_fdtd(n_gpu=n_gpu)
+    def build_fdtd(self, *, n_gpu=None, auto_grid=False):
+        """Q35 build 预演（与 run_fdtd 成对；fdtd 专属）。``auto_grid=True``
+        = 同一作业里先规划段表再建格（Q55 v2：规划不是独立提交）。"""
+        return self._surface.build_fdtd(n_gpu=n_gpu, auto_grid=auto_grid)
 
     def run_mode(self, name="mode", *, n_gpu=None):
         return self._surface.run_mode(name, n_gpu=n_gpu)
 
-    def run_sweep(self, name):
-        return self._surface.run_sweep(name)
+    def run_sweep(self, name, points=None):
+        return self._surface.run_sweep(name, points=points)
+
+    def switch_to_edit(self):
+        """Leave the result-bound state (Q134): void the last run so the model
+        can be edited again — the GUI's Edit button and scripts share this door."""
+        return self._surface.switch_to_edit()
 
     def run_analysis(self, name=None):
         return self._surface.run_analysis(name)

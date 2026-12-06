@@ -41,7 +41,10 @@ export function refreshScriptChip(s) {
 }
 
 /* ── 取消/重启（会话级动作）──────────────────────────────────── */
-export const cancel = () => post("/cancel", {});
+/* Q133：cancel 按作业寻址——ids 省略 = 全停（Cancel job / Stop），传 ids =
+ * 只停那些（行上的 ✕）。与 run 的寻址对称，不另造词。 */
+export const cancel = (jobIds) =>
+  post("/cancel", jobIds && jobIds.length ? { job_ids: jobIds } : {});
 export const restart = () => post("/restart", {});
 
 /* ── 启动（DOM 就绪后：脚本载入 + 打字进缓冲 + 首拍）──────────── */

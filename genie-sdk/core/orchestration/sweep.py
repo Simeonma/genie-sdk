@@ -3,8 +3,7 @@ over one ``parameter_sweep_<name>/`` directory.
 
 The data is the truth and lives on disk: per-job point documents
 ``p####.gensim`` (plain ``.gensim`` files — openable with ``f._open``)
-plus ``index.json`` (rebuildable, non-authoritative; the GUI reads it
-directly). This handle is only the skin: **zero caching** — every call
+plus ``index.json`` (a point manifest: axes + document names — no state;\nthe GUI reads it\ndirectly). This handle is only the skin: **zero caching** — every call
 re-reads the point documents, scratch is cleaned afterwards (the same
 discipline as the single-run read verbs).
 
@@ -38,8 +37,12 @@ from .. import results as core_results
 __all__ = ["Sweep", "read_index", "write_index", "doc_name"]
 
 INDEX_NAME = "index.json"
-#: index schema version (additive evolution only; v2 adds axis values col)
-INDEX_VERSION = 2
+#: index schema version. v3 (Q133 / L-100 ⑦): the index is a **point
+#: manifest** — {sweep, mode, created, axes, points: [{i, doc}]} — no
+#: per-point state. A point's state lives in its own document (the run
+#: history's last run-kind entry + the results/ member), so cancel /
+#: retry never have to write the index back: one account per fact.
+INDEX_VERSION = 3
 
 
 def doc_name(i: int) -> str:
@@ -120,14 +123,13 @@ class Sweep:
     (``f.run_param_sweep`` returns a subclass that also carries
     ``run_analysis``); this pure base exists so the cube semantics
     are testable with fabricated point documents — no subprocess needed.
-    ``jobs`` = ``{i: row}``; a row = an index line (``i / job_id / doc /
-    state / ok / error? / cfg``)."""
+    ``jobs`` = ``{i: row}``; a row = ``{i, doc, job_id, state, ok,
+    parameters}`` lifted from the point document (not from the index)."""
 
     def __init__(self, dir):
         self.dir = Path(dir)
         idx = read_index(self.dir)
-        self.index = idx                  # raw index (mutating a row's dict
-        #  mutates the account; rewrite via write_index)
+        self.index = idx                  # the manifest (points + axes)
         self.sweep = idx.get("sweep")
         self.mode = idx.get("mode", "product")
         names = [a[0] for a in (idx.get("axes") or [])]
@@ -147,7 +149,31 @@ class Sweep:
             self.grid = tuple(lens)
             self.axis_values = vals
         self.n_points = int(np.prod(self.grid)) if self.grid else 0
-        self.jobs = {int(r["i"]): r for r in idx.get("jobs", [])}
+        # Per-point rows are lifted from the point documents (Q133: the
+        # document is the only account — index carries no state). A row =
+        # {i, doc, state, ok, job_id}; missing / unreadable document →
+        # state None (never ran), ok False.
+        pts = idx.get("points") or idx.get("jobs") or []
+        self.jobs = {int(r["i"]): self._point_row(r) for r in pts}
+
+    def _point_row(self, r) -> dict:
+        doc = self.dir / str(r["doc"])
+        state, jid = None, r.get("job_id")
+        try:
+            runs = archive.read_state(doc)["runs"]
+        except Exception:                 # noqa: BLE001 — not staged / unreadable
+            runs = []
+        last = archive.last_run(runs)             # the one definition
+        err = None
+        if last:
+            state, jid = last["state"], last["job_id"]
+            err = last.get("error")
+        row = {"i": int(r["i"]), "doc": r["doc"], "job_id": jid,
+               "state": state, "ok": state == "done",
+               "parameters": r.get("parameters")}
+        if err:
+            row["error"] = err
+        return row
 
     def __repr__(self):
         return (f"<Sweep {self.sweep!r} {self.dir.name}/ "
@@ -238,12 +264,12 @@ class Sweep:
         if first is None:
             raise RuntimeError(
                 f"all {self.n_points} points of this sweep failed — "
-                f"no results to read (see index.json)")
+                f"no results to read (see the point documents)")
         return self._cube(first, ok)
 
     def _sweep_coords(self) -> dict:
         """The sweep axes' own coordinates: product → the axis values from
-        ``index.json`` (v2); zip → none (the point axis is a tuple, not a
+        the manifest; zip → none (the point axis is a tuple, not a
         vector). A v1 account carries no axis values — the cube refuses it
         in one line (re-run the sweep) rather than hand back unlabelled
         axes."""

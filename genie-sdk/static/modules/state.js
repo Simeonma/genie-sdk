@@ -40,10 +40,14 @@ export function treePreviewKey(kind, i) {
     ? ((fdtdConfig(cfg)[kind] || [])[i] || null)
     : ((cfg && cfg[kind]) ? cfg[kind][i] : null);
   const t = it && it.type;
-  if (kind === "materials")
+  if (kind === "materials") {
+    /* 库材（meta.library，快照下发）= library 图标（Q106 站长拍：三本书）；
+     * const / lorentz 手建卡各用各的。 */
+    if (it && it.meta && it.meta.library) return "mat_library";
     return it && it.type === "const" ? "mat_const"
          : it && it.type === "lorentz" ? "mat_lorentz"
-         : "materials";   /* from_library 渲染已随 Q4=B 退役（R38） */
+         : "materials";
+  }
   if (kind === "monitor") return t ? "mon_" + t : "mon_time";
   if (kind === "source") return t || "soft_source";
   if (kind === "mesh") return "mesh";

@@ -26,7 +26,27 @@ import zipfile
 from pathlib import Path
 from typing import Iterable
 
-__all__ = ["STATE_KEYS", "LegacyDocumentError", "Writer", "save",
+def last_run(runs) -> dict | None:
+    """The last **run-kind** entry of a run history (builds / plans are
+    measurements and never bind the model — Q133/Q134)."""
+    for r in reversed(runs or []):
+        if r.get("kind", "run") == "run":
+            return r
+    return None
+
+
+def binds_result(runs) -> bool:
+    """Does this run history bind a live result to the model? = its last
+    run succeeded and was not voided by ``switch_to_edit`` (Q134). The one
+    definition — worker lock, host projection and the sweep read face all
+    call here."""
+    r = last_run(runs)
+    return bool(r) and r.get("state") == "done" and not r.get("voided")
+
+
+__all__ = ["STATE_KEYS", "RUN_STATES", "RUN_KINDS", "LegacyDocumentError",
+           "lift_state", "last_run", "binds_result",
+           "Writer", "save",
            "inject_result", "read_config",
            "read_state", "result_jobs", "extract_result", "read_recipes",
            "write_recipes", "read_sweeps", "write_sweeps", "inject_analysis",
@@ -64,10 +84,48 @@ _COPY_CHUNK = 1 << 20                      # streaming copy chunk size (used whe
 #: state.json key set: format = format version (key absent = v1 legacy
 #: document), allocator = id allocator value, digest = model fingerprint
 #: at save time (written at staging = staging counts as one save),
-#: inflight = in-flight batch trace (this batch's job id list; cleared on
-#: a successful terminal state, kept on failure / cancel). The job binding
-#: does not go in here — the results/ member's entry name is the binding.
-STATE_KEYS = ("format", "allocator", "digest", "inflight")
+#: runs = the document's **run history** (Q133, format 4): one append-only
+#: entry per submitted job ``{job_id, kind, state, error?, report?,
+#: voided?}``. ``voided: true`` = the user switched to edit after this
+#: run (Q134): its results no longer bind the model. The result-bound
+#: lock = "the last run-kind entry is done and not voided" — a
+#: function of this list, never a flag stored elsewhere.
+#: kind = what the job was: ``run`` (a simulation — its product is the
+#: results/ member), ``build`` / ``plan`` (a measurement of the document
+#: — the product is the digest ``compute`` report, kept on the entry;
+#: no results/ member, and a measurement never invalidates a run's
+#: results). Absent kind = ``run`` (pre-Q133-stage-2 documents). state
+#: uses the SDK wire words (running is the transient pre-refresh state;
+#: terminal words are written back by ``inject_result``'s state argument).
+#: Phase and result-mode are **functions of this list**, never stored.
+#: Predecessor: ``inflight`` (ids only, never written back at terminal —
+#: zero on-disk consumers, replaced).
+#: The job binding does not go in here — the results/ member's entry name
+#: is the binding.
+STATE_KEYS = ("format", "allocator", "digest", "runs")
+#: v4 reader accepts the v3 shape (``inflight`` list) and lifts it: each
+#: id becomes a ``running`` entry (the refresh path asks the gateway once
+#: and settles it). Old writers are refused on the way in — one shape.
+_RUN_STATES = ("running", "done", "failed", "killed", "canceled")
+RUN_KINDS = ("run", "build", "plan")
+RUN_STATES = _RUN_STATES
+
+
+def lift_state(state: dict) -> dict:
+    """Any known state.json shape → the v4 dict (``inflight`` ids become
+    ``running`` run entries). Unknown shapes raise ValueError."""
+    if "runs" in state:
+        return state
+    if "inflight" in state:
+        state = dict(state)
+        ids = state.pop("inflight")
+        if not isinstance(ids, list):
+            raise ValueError("state.json 'inflight' must be a list of job ids")
+        state["runs"] = [{"job_id": str(j), "kind": "run",
+                          "state": "running"} for j in ids]
+        return state
+    raise ValueError(f"state.json keys must be exactly {sorted(STATE_KEYS)}, "
+                     f"got {sorted(state)}")
 
 
 class LegacyDocumentError(RuntimeError):
@@ -77,12 +135,26 @@ class LegacyDocumentError(RuntimeError):
 
 
 def _check_state(state: dict) -> dict:
+    state = lift_state(state)
     if set(state) != set(STATE_KEYS):
         raise ValueError(
             f"state.json keys must be exactly {sorted(STATE_KEYS)}, "
             f"got {sorted(state)}")
-    if not isinstance(state["inflight"], list):
-        raise ValueError("state.json 'inflight' must be a list of job ids")
+    if not isinstance(state["runs"], list):
+        raise ValueError("state.json 'runs' must be a list")
+    for run in state["runs"]:
+        if (not isinstance(run, dict)
+                or set(run) - {"job_id", "kind", "state", "error", "report",
+                               "voided"}
+                or not isinstance(run.get("job_id"), str)
+                or run.get("state") not in _RUN_STATES
+                or run.get("kind", "run") not in RUN_KINDS
+                or ("report" in run and not isinstance(run["report"], dict))
+                or ("voided" in run and not isinstance(run["voided"], bool))):
+            raise ValueError(
+                f"state.json run entries must be {{job_id, kind in "
+                f"{RUN_KINDS}, state in {_RUN_STATES}, error?, report?}}, "
+                f"got {run!r}")
     return state
 
 
@@ -147,8 +219,9 @@ class Writer:
         self._write_small(_CONFIG_MEMBER, cfg)
 
     def write_state(self, state: dict) -> None:
-        """state.json (small member, DEFLATED). Only the four-key shape is
-        accepted (STATE_KEYS)."""
+        """state.json (small member, DEFLATED). Accepted shapes: the v4
+        four-key dict (``runs``) or the v3 one (``inflight`` — lifted on
+        the way in, so a single-shape file is always written)."""
         self._write_small(_STATE_MEMBER, _check_state(state))
 
     def _write_small(self, member: str, obj: dict) -> None:
