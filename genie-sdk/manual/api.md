@@ -235,7 +235,8 @@ sw = genie.run_sweep("scan")     # blocks until the whole batch ends
 sw.get("tr")                     # one Dataset: sweep axes lead the dims
 sw.get("analysis.Q")             # same verb: the stored analysis outputs, lifted
 
-sw.index()                       # per-point account: ids, state, errors
+sw.jobs                          # per-point state: ids, state, errors (from each point's run history)
+sw.index                         # the point list: axes + point documents
 ```
 
 **When each point's results are stored, the analysis runs right there** —

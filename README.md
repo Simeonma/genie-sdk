@@ -2,7 +2,7 @@
 
 Build photonic FDTD simulations in Python: scriptable modeling → one-click
 submission to cloud GPUs → results saved into a portable `.gensim`
-document → custom `post_analyze` post-processing travels with it.
+document → custom analysis recipes (post-processing) travel with it.
 
 ## Install
 
@@ -60,7 +60,8 @@ genie login <your-token>
 genie studio
 ```
 
-Open the printed address in your browser (something like
+Studio opens as a native window (add `--browser` to drive your own browser instead).
+If you launched it with `--browser`, open the printed address (something like
 `http://127.0.0.1:<port>`) — the script editor at the top left drives the
 model directly with Python; exit with `Ctrl+C`. To pick a fixed port use
 `genie studio --port 8777` (by default the system assigns one).
@@ -104,14 +105,16 @@ sw.get("analysis.Q")             # same verb for an analysis output → one Data
 ```
 
 Each point is a plain `.gensim` document under `parameter_sweep_grid/`,
-with an `index.json` account beside them.
+with an `index.json` point list beside them (each point is its own document).
 
 ## Analyses (post-processing)
 
 ```python
 genie.add_analysis(name="Q")
-genie.set("analysis.Q", script="recipes/Q.py", call="calc(L=2e-6)")
-genie.run_analysis("Q")          # result dict → post/Q.npz in the document
+genie.set("analysis.Q", script="recipes/Q.py")
+genie.set("analysis.Q", L=2e-6)          # inputs live in the document
+genie.run_analysis("Q")          # → analysis/Q.h5 (a Dataset) in the document
+genie.get("analysis.Q")          # read it back: fields, axes, units
 ```
 
 ## Command reference
