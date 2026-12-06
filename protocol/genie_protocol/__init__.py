@@ -26,7 +26,7 @@ from __future__ import annotations
 
 # 三仓同号的唯一主人（2026-12-06 站长拍 A）：SDK / tag / Release / 两个
 # pyproject 都等于它；发版时 publish ① 以它为准核其余三处。
-__version__ = "2.1.0a13"
+__version__ = "2.1.0a14"
 
 
 def _forbid_double_owner() -> None:

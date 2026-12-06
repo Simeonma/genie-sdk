@@ -142,9 +142,13 @@ refused with the referencing monitors listed.
 r   = genie.get("fdtd.tr", "result")    # whole object (freq monitor)
 ex  = genie.get("fdtd.tr", "Ex")        # one field array
 f   = genie.get("fdtd.tr", "freqs")     # its frequency axis
-t   = genie.get("fdtd.pt", "result")    # a time monitor: .time, .fields
-ix  = genie.get("fdtd.ix", "result")    # an index monitor: .eps, .mu
 ```
+
+The same three reads work for the other monitor kinds — a time monitor's
+result has `.time` / `.fields`, an index monitor's has `.eps` / `.mu`
+(`genie.get("fdtd.pt", "result")`, `genie.get("fdtd.ix", "result")`) —
+once those monitors exist in your model (the minimal script only has
+`tr`).
 
 Result members per object kind are tabulated in §5.3; the return
 objects in §5.4. Reading before anything ran — or after a new
@@ -156,14 +160,22 @@ travels with the document.
 ### 3.5 Run again with a change
 
 ```python
+genie.switch_to_edit()      # a finished run binds the model — release it first
 genie.set("geometry.wg", size=(0.4e-6, 0.2e-6, 3e-6))
 jid = genie.run_fdtd()
 ```
 
-A submission stages the document first — which **invalidates the
-previous results on the spot** — then waits, then fills in the new
-results. There is one current batch, ever; no state machine, no
-"reopen". The old numbers are gone the moment you submit.
+After a run the document holds a **result bound to the model**: while that
+binding lasts, model writes (`set` / `add_*` / `remove` on geometry,
+materials, sources, monitors, solver fields, `build_fdtd(auto_grid=True)`)
+are refused with "results are bound to the model — call
+`genie.switch_to_edit() first`" — reading (`get`) and analysis verbs stay
+open. `switch_to_edit()` releases the binding (the results stay on disk)
+and is the same door as the GUI's Edit button. A submission stages the
+document first — which **invalidates the previous results on the spot** —
+then waits, then fills in the new results. There is one current batch,
+ever; no state machine, no "reopen". The old numbers are gone the moment
+you submit.
 
 ### 3.6 Cancel a runaway run
 
@@ -173,8 +185,9 @@ genie.cancel            # type it in the terminal — cancels this
 ```
 
 It works while the run is in progress (the one command that does), and
-is the same door as the stop button on the job card. There is no
-per-job cancel — a batch is one unit.
+is the same door as the stop button on the job card. `genie.cancel` stops
+the document's whole in-flight batch; the GUI's per-row ✕ stops one job
+only — addressed like `run` (per document or per job).
 
 ### 3.7 Save / open / share
 
@@ -461,15 +474,14 @@ genie.set("fdtd.m1", center=(0.0, 0.0, 0.0), size=(1e-6, 1e-6, 1e-6),
           factor_x=2, factor_y=2, factor_z=2)    # or absolute dx/dy/dz
 ```
 
-`genie.auto_grid(solver=None)` is a one-shot helper: it submits a
-plan-mode build preview, the kernel planner projects geometry + material
-dispersion onto each axis, and the returned spacing tables are written
-back to the domain — a product you can edit or delete, no hidden
-recompute at submit. Criteria are kernel constants (14 points per
-wavelength, growth 1.2); tune them by hand-filling the tables. The same
-report carries the real per-axis coordinates (the GUI's section grid
-draws them). Needs the gateway (offline users: hand-fill `dx` or the
-tables). fdtd only.
+`genie.build_fdtd(auto_grid=True)` submits a plan-mode build preview: the
+kernel planner projects geometry + material dispersion onto each axis and
+the returned spacing tables are written back to the domain — a product
+you can edit or delete, no hidden recompute at submit (`run_fdtd(auto_grid=True)`
+plans and runs in one job). Criteria are kernel constants (14 points per
+wavelength, growth 1.2); tune them by hand-filling the tables. The
+report is kept on the document's run history (kind `build`). Needs the
+gateway (offline users: hand-fill `dx` or the tables). fdtd only.
 
 ## 5. Reference
 
@@ -550,9 +562,9 @@ genie.Rational(num=(a0, a1, a2), den=(b0, b1), axis=None)   # with zeros
 | `dataset(fields, *, axes=None, dims=None, units=None)` | build an analysis output (the `/3` container); axes order = array order |
 | `remove(addr)` | delete (idempotent) |
 | `fit_material(name)` | fit a library material now (also lazy on run) |
-| `auto_grid(solver)` | one-shot spacing tables (kernel planner) |
-| `run_fdtd(n_gpu)` / `build_fdtd(n_gpu)` / `run_mode(name, n_gpu)` | run (build = dry build) |
-| `run_sweep(name)` | run a defined sweep → handle |
+| `run_fdtd(n_gpu, auto_grid)` / `build_fdtd(n_gpu, auto_grid)` / `run_mode(name, n_gpu)` | run (build = measurement, kept on the run history; `auto_grid=True` plans the spacing tables first) |
+| `run_sweep(name, points=None)` | run a defined sweep → handle; `points=[i, …]` re-runs only those points from their own documents |
+| `switch_to_edit()` | release the result binding (the GUI's Edit); model writes are refused while a result is bound |
 | `build_structure(name)` | rebuild a structure's products (drift converge) |
 | `run_analysis(name=None)` | run the document's recipe(s) (inputs from the document) |
 | `save(path)` / `open(path)` | document commands |
@@ -569,5 +581,5 @@ the log tail.
 
 Attribute reads/writes (`genie.geometry`, `genie.fdtd.domain`,
 `genie.xxx.yyy = 1`), model-method passthroughs, per-job result
-selection, timeouts, validation verbs, per-job cancel. Each had exactly
-one replacement road in §§2–4 — the surface is small on purpose.
+selection, timeouts, validation verbs. Each had exactly one replacement
+road in §§2–4 — the surface is small on purpose.
