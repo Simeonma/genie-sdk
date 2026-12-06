@@ -6,4 +6,6 @@ model entry points**.
 """
 
 #: Kept in sync with the root pyproject.toml in both places (release discipline).
-__version__ = "2.1.0a12"
+# Version single owner (2026-12-06 A): the protocol package. SDK, tag,
+# Release and both pyproject values all equal it — 三仓同号.
+from genie_protocol import __version__  # noqa: E402
