@@ -1,4 +1,4 @@
-"""genie_protocol.resolve — parameter resolution (COMSOL-style parameter
+"""genie.core.param.resolve — parameter resolution (COMSOL-style parameter
 substitution + evaluation-result validation).
 
 Two-stage validation semantics: evaluation must come first (an expression

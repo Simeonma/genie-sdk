@@ -571,7 +571,7 @@ class Model:
 
         **No ``run`` section** (Q38): resources are action parameters
         assembled into the payload at submit, never document state. The
-        caller must then go through ``genie_protocol.resolve.validate_for_ui``
+        caller must then go through ``genie.core.param.validate_for_ui``
         (the single validation surface).
 
         **No default solver** (2026-11-24 站长拍)：``solver=None`` means
@@ -618,7 +618,7 @@ class Model:
         evaluated** (2026-11-29): both halves are walked — ``model``
         (geometry / materials / parameters) and each solver ``config``
         (domain / mesh / source / monitor / boundary) — by the single
-        evaluator ``genie_protocol.resolve``. This is the rendering twin
+        evaluator ``genie.core.param.resolve``. This is the rendering twin
         (3D / derived readouts); the form keeps the document shape. Errors
         propagate (the caller decides whether to ship a twin).
         """
