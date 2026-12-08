@@ -27,36 +27,30 @@ _gpu``). Composed from chain's primitives — the same machine the
   it is rebuilt from ``core/results`` against the h5 /3 containers.
 - The four analysis verbs (add / update / run / delete) — thin delegates to
   ``worker.analysis``.
-- The five material verbs — thin delegates to ``core/material``.
+- The material door ``import_material`` + ``fit_material`` — thin delegates to
+  ``core/material``; the research verbs that used to sit beside them
+  (``fit_nk`` / ``assemble_nk`` / ``load_nk``) retired with Q139 — the
+  library owns the table, the fit owns the poles, the user reads curves.
 - Document commands ``_save`` / ``_open`` / ``_dirty`` (restore is
   inlined in ``Surface.open`` — a document is opened in one place).
 
-``genie.lib`` is the package escape hatch (the handle shadows the module
-name ``genie`` inside exec namespaces; everything the package exports is
-reachable through it). The five terminal rows (constants) live in chain;
-they are re-exported here because this file is the wording surface.
+The five terminal rows (constants) live in chain; they are re-exported
+here because this file is the wording surface.
 """
 from __future__ import annotations
 
-import dataclasses
 import os
-
-import numpy as np
-
-import genie as _genie_pkg
 
 from genie import ipc, paths
 from genie.core import archive
 from genie.core import material as core_material
 from genie.core import results as core_results
-from genie.core.material import C0_SI as C0
 from genie.core.model import Model
 from genie.core.model.draft import digest
 from genie.net import TERMINAL_OK, GenieJobError
 
 from . import chain, sweep
-from .api import (Drude as _Drude, Lorentz as _Lorentz,
-                  Rational as _Rational, Surface, fit_payload)
+from .api import Drude as _Drude, Lorentz as _Lorentz, Surface, library_groups
 from .chain import (ROW_ANALYSIS_FAILED, ROW_CANCELED, ROW_DONE, ROW_FAILED,
                     ROW_SUBMIT_ONE)
 
@@ -116,22 +110,20 @@ class Genie:
     and action implementations live in worker). The only attribute
     surface: a declared solver name resolves to its handle
     (``genie.fdtd`` — or any name declared via ``genie.add_solver``);
-    ``genie.lib`` is the package escape hatch. Everything else — the
-    model collections, field reads — travels through ``genie.get`` /
-    ``genie.set`` / ``add_*`` / ``remove`` (Q54: the read-only attribute
-    sugar is retired).
+    (``genie.fdtd`` — or any name declared via ``genie.add_solver``).
+    Everything else — the model collections, field reads — travels
+    through ``genie.get`` / ``genie.set`` / ``add_*`` / ``remove`` (Q54:
+    the read-only attribute sugar is retired; Q139: ``genie.lib`` too —
+    the package is one ``import genie`` away, no private channel).
     Read / material / analysis / sweep verbs + the document commands;
     **there is no cancel** — public cancel is a session-intercepted
     command, not in worker."""
 
-    __slots__ = ("_model", "_env", "lib", "_surface")
+    __slots__ = ("_model", "_env", "_surface")
 
     def __init__(self, model, env):
         object.__setattr__(self, "_model", model)
         object.__setattr__(self, "_env", env)
-        # the handle shadows the package name inside exec namespaces;
-        # this is the way back to everything the package exports
-        object.__setattr__(self, "lib", _genie_pkg)
         object.__setattr__(self, "_surface", Surface(model, env))
 
     def __getattr__(self, name):
@@ -160,162 +152,18 @@ class Genie:
     def __repr__(self):
         return f"<genie model={self._model!r}>"
 
-    # -- material verbs (implementation lives in core/material, zero terminal lines)------------
-
-    def _source_band(self):
-        """The configured **source band** as a wavelength window [m], or None.
-
-        Lumerical's rule: the material fit range follows the simulation
-        band, not the raw data range. Sources are stored as
-        ``{freq_center, freq_bw}`` in Hz (2026-12-01 词汇统一); the window
-        is the union of ``freq_center ± freq_bw/2`` converted to wavelength
-        (min f → max λ).
-        """
-        try:
-            cfg = self._model.to_config()
-        except Exception:                                   # noqa: BLE001
-            return None
-        lo_hz = hi_hz = None
-        for src in (cfg.get("config") or {}).get("source") or []:
-            if not isinstance(src, dict):
-                continue
-            try:
-                f0 = float(src.get("freq_center", 0.0))
-                bw = float(src.get("freq_bw", 0.0))
-            except (TypeError, ValueError):
-                continue
-            if not (f0 > 0.0):
-                continue
-            lo, hi = f0 - 0.5 * abs(bw), f0 + 0.5 * abs(bw)
-            if not (lo > 0.0):
-                lo = 0.5 * f0                    # guard a band crossing DC
-            lo_hz = lo if lo_hz is None else min(lo_hz, lo)
-            hi_hz = hi if hi_hz is None else max(hi_hz, hi)
-        if lo_hz is None:
-            return None
-        return (C0 / hi_hz, C0 / lo_hz)
-
-    def _fit_band(self, wl, band):
-        """Resolve the fit window: **explicit band, verbatim**; otherwise the
-        simulation source band; otherwise (no source) the data range.
-
-        An explicit ``band`` is never second-guessed: if it holds too few
-        samples the fit raises Lumerical-style ("Only N data points in band
-        … widen band"), because the user asked for exactly that window. The
-        *default* (source band) is a convenience, so it falls back to the
-        data range when it is too sparse — and says so.
-        """
-        if band is not None:
-            return band, None
-        want = self._source_band()
-        if want is None:
-            return None, None
-        w = np.asarray(wl, dtype=float)
-        inside = int(np.count_nonzero((w >= want[0]) & (w <= want[1])))
-        if inside >= 3:
-            return want, None
-        note = (f"source band {want[0] * 1e9:.0f}-{want[1] * 1e9:.0f} nm "
-                f"covers only {inside} data point(s) — fitted over the full "
-                f"data range instead; pass band= to force a window")
-        return None, note
-
-    def fit_nk(self, wl, n, k, band=None, max_poles=10,
-               imaginary_weight=1.0, make_passive=False, tolerance=0.1):
-        """**Single-component** nk → an ``NKFit`` (band · poles · quality ·
-        warnings; the opaque pole payload lives in ``model``).
-
-        The band defaults to the **simulation source band** (fit where you
-        will simulate, as Lumerical does), falling back to the data range
-        when the source band is too sparse. ``max_poles`` is the order-search
-        ceiling (default 10); ``imaginary_weight`` weights the imaginary
-        residual (default 1.0). Iso still goes through ``genie.assemble_nk``."""
-        band, note = self._fit_band(wl, band)
-        fit = core_material.fit_nk(wl, n, k, band=band,
-                                   max_poles=max_poles,
-                                   imaginary_weight=imaginary_weight,
-                                   make_passive=make_passive,
-                                   tolerance=tolerance)
-        if note is not None:
-            fit = dataclasses.replace(fit, warnings=tuple(fit.warnings)
-                                      + (note,))
-        return fit
-
-    def assemble_nk(self, fits, name=None):
-        """Per-component fit_nk results → a single material node (diagonal
-        xx/yy/zz required; the off-diagonal upper triangle mounted under
-        one name and mirrored to keep symmetry; rank-1 = the kernel-native
-        form)."""
-        return core_material.assemble_nk(fits, name=name)
-
-    def load_nk(self, name, axis=None):
-        """Local n-k library → (wl_m, n, k) (iso taken directly;
-        anisotropic materials must name the axis explicitly — single
-        returns directly, multiple errors out)."""
-        return core_material.load_nk(name, axis=axis,
-                                     user_dir=paths.library())
-
-    def _fit_preview(self, name, band=None, max_poles=10, make_passive=False,
-                    tolerance=0.1):
-        """Library name → fit **preview** (emits ``out(kind="matfit")`` and
-        returns the same payload).
-
-        Read-only: it fits and reports the curves, it does **not** touch the
-        model (the GUI's material dialog draws them; 入模走
-        add_material(type='library') + fit_material). ``band`` [m] omitted →
-        the fit follows the simulation source band.
-
-        **Per-axis (L-16)**: every unique axis table gets its own entry
-        (``fits: [{axes, band, summary, wl/n/k, wl_fit/n_fit/k_fit}, …]``) —
-        iso = one entry with all three axes, uniaxial = two, biaxial =
-        three; the GUI draws one plot per entry. Same fit knobs for every
-        table (no per-axis knobs — no consumer).
-        """
-        tables = core_material._load_axes(name, user_dir=paths.library())
-        seen: dict = {}
-        groups: list = []
-        for ax in ("x", "y", "z"):
-            key = id(tables[ax])
-            if key in seen:
-                groups[seen[key]][0].append(ax)
-                continue
-            wl, n, k = tables[ax]
-            fit = self.fit_nk(wl, n, k, band=band, max_poles=max_poles,
-                              make_passive=make_passive,
-                              tolerance=tolerance)
-            seen[key] = len(groups)
-            groups.append(([ax], fit))
-        payload = fit_payload(name, groups, {
-            "band": band, "tolerance": tolerance,
-            "max_poles": max_poles, "make_passive": make_passive})
-        self._env.emit(ipc.out(f"material fit {name}",
-                               kind=ipc.OUT_KIND_MATFIT, data=payload))
-        return payload
-
+    # -- the material library (GUI bridges + the one creation door; implementation lives in core/material, zero terminal lines)----
     def _material_points(self, name):
-        """Library name → raw n-k data per unique axis (no fit) → emits
-        ``out(kind="matpoints")``.
-
-        The material card draws the scattered data before the first fit
-        (Q71 站长拍：拟合前显示数据点，拟合后才叠上拟合线). Read-only:
-        it never touches the model and never fits.
-        """
-        tables = core_material._load_axes(name, user_dir=paths.library())
-        seen: dict = {}
-        axes: list = []
-        for ax in ("x", "y", "z"):
-            key = id(tables[ax])
-            if key in seen:
-                axes[seen[key]]["axes"].append(ax)
-                continue
-            wl, n, k = tables[ax]
-            seen[key] = len(axes)
-            axes.append({"axes": [ax],
-                         "wl": [float(x) for x in wl],
-                         "n": [float(x) for x in n],
-                         "k": [float(x) for x in k]})
-        payload = {"name": str(name), "axes": axes}
+        """Library name → its raw n-k data (no fit) → emits
+        ``out(kind="matfit")`` — the **same payload shape** as
+        ``get(material, "fit")`` before a fit (Q139), for a material that
+        is not in the model and so has no address for ``get`` (the
+        Library dialog's n/k table). Read-only: never touches the model,
+        never fits."""
+        payload = {"name": str(name), "params": None,
+                   "fits": library_groups(name, paths.library())}
         self._env.emit(ipc.out(f"material data {name}",
-                               kind=ipc.OUT_KIND_MATPOINTS, data=payload))
+                               kind=ipc.OUT_KIND_MATFIT, data=payload))
         return payload
 
     def _material_library(self):
@@ -345,14 +193,16 @@ class Genie:
         self._material_library()
         return got
 
-    def import_material(self, name, rows, mode="iso"):
+    def import_material(self, name, rows, mode="iso", wl_unit="um"):
         """Create a **user** library entry from entered n-k rows (Q80;
         the one path the GUI New-material form and scripts share).
-        ``rows`` in µm/n/k: ``[wl, n, k]`` (iso) or
-        ``[wl, nx, kx, ny, ky, nz, kz]`` (aniso). Emits a fresh matlib row
-        list; built-in names are refused."""
+        ``rows`` = ``[wl, n, k]`` (iso) or ``[wl, nx, kx, ny, ky, nz, kz]``
+        (aniso), wavelengths in ``wl_unit`` (``"um"`` | ``"nm"`` — Q139;
+        the library stores µm). Emits a fresh matlib row list; built-in
+        names are refused."""
         from genie.core.material import userlib
-        got = userlib.save_nk(name, rows, mode=mode, user_dir=paths.library())
+        got = userlib.save_nk(name, rows, mode=mode, user_dir=paths.library(),
+                              wl_unit=wl_unit)
         self._material_library()
         return got
 
@@ -417,8 +267,8 @@ class Genie:
         return self._surface.add_solver(name, type)
 
 
-    def set(self, addr, node=None, **fields):
-        return self._surface.set(addr, node, **fields)
+    def set(self, addr, **fields):
+        return self._surface.set(addr, **fields)
 
     def get(self, addr, field=None):
         return self._surface.get(addr, field)
@@ -483,7 +333,6 @@ class Genie:
     # payload constructors (values, not model objects)
     Drude = staticmethod(_Drude)
     Lorentz = staticmethod(_Lorentz)
-    Rational = staticmethod(_Rational)
 
 
 def bind(model, env) -> Genie:

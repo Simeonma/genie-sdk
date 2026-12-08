@@ -258,47 +258,60 @@ through the same write as every other object
 (`genie.set("sweep.scan", name="theta")`); the leaf-character rule
 (letters / digits / `_` / `-`) is the one `add_sweep` enforces.
 
-### 4.2 Materials: const, lorentz, library
+### 4.2 Materials: library first
+
+A tabulated n-k table is the normal way to describe a material. The
+library owns the table; the model only references it by name. Four
+lines take an Excel worth of data to a fit you can inspect — no poles
+to touch:
 
 ```python
-genie.add_material(name="sio2", type="const")
-genie.set("material.sio2", eps=2.1)
+genie.import_material("SiN", rows, wl_unit="nm")   # 1. into the user library
+genie.add_material(name="sin", type="library", library="SiN")   # 2. into the model
+genie.set("material.sin", band=(450e-9, 750e-9), tolerance=0.01)  # 3. fit config
+fit = genie.get("material.sin", "fit")             # 4. what the material card plots
+```
 
-genie.add_material(name="Au", type="lorentz")
-genie.set("material.Au", eps_inf=1.0,
-          poles=[genie.Drude(omega_p=1.37e16, gamma=1.2e14),
-                 genie.Lorentz(omega_0=2.0e15, gamma=1e13, delta_eps=3.5)])
+`rows` are `[wavelength, n, k]` (isotropic) or `[wavelength, nx, kx, ny,
+ky, nz, kz]` (anisotropic, `mode="aniso"`), wavelengths in `wl_unit`
+(`"nm"` or `"um"`). `import_material` is the same door as the
+Studio **New material** form.
 
+`get(..., "fit")` returns `{name, params, fits: [...]}` — one `fits`
+entry per distinct axis table (`axes` says which), each carrying the
+raw data (`wl`, `n`, `k`) and, once fitted, the dense curve
+(`wl_fit`, `n_fit`, `k_fit`) plus `n_poles` / `quality` / `warnings`.
+It never fits and never writes: before the first fit you get the raw
+data only. The fit happens on `genie.fit_material("sin")` (and again
+automatically on run); it returns a short per-axis report
+`{"x": …, "y": …, "z": …}` and leaves the curves to `get`.
+
+A library material is an SDK-side state — the fit is re-done whenever
+you change `band` / `tolerance` / `max_poles` / `imaginary_weight` /
+`make_passive`. The fit band defaults to the **simulation source band**
+(fit where you simulate), falling back to the data range when too
+sparse — with a note.
+
+Built-in library names: `genie.list_library_materials()`.
+
+```python
 genie.add_material(name="Si_fit", type="library", library="Si")
 genie.set("material.Si_fit", band=(1.5e-6, 1.6e-6), tolerance=0.01)
 q = genie.fit_material("Si_fit")     # explicit; also lazy on run
 ```
 
-`poles` only accepts the value constructors `genie.Drude`,
-`genie.Lorentz`, `genie.Rational` (§5.5). A library material is an
-SDK-side state — the fit is deferred until needed (idempotent, re-done
-after you change `band` / `tolerance` / `max_poles` /
-`imaginary_weight` / `make_passive`) and leaves as a plain `lorentz`
-node at submission. The fit band defaults to the **simulation source
-band** (fit where you simulate), falling back to the data range when
-too sparse — with a note. `fit_material` returns a constant three-key
-report `{"x":…, "y":…, "z":…}`; isotropic fits report three equal
-entries.
-
-Full control (anisotropy, custom data) is the research path — fit each
-component, assemble, write whole:
+**Const and Lorentz** are for materials you describe by hand, not by
+a table:
 
 ```python
-wx, nx, kx = genie.load_nk("ZnO", "x")       # iso: no axis needed
-fz = genie.fit_nk(wz, nz, kz, tolerance=0.01)
-node = genie.assemble_nk({"xx": fx, "yy": fx, "zz": fz})
-genie.add_material(name="my_zno", type="lorentz")
-genie.set("material.my_zno", node)           # whole-node write —
-                                              # materials only
+genie.add_material(name="sio2", type="const")
+genie.set("material.sio2", eps=2.1)
 ```
 
-### 4.3 Analyses: post-processing that travels with the document
+Hand-built dispersive materials take pole value constructors (`Drude`,
+`Lorentz`) — §5.5.
 
+### 4.3 Analyses: post-processing that travels with the document
 An analysis is a named recipe — **a real function** stored inside the
 `.gensim` (the document is the authoritative copy; later edits to the
 local file do nothing unless re-imported):
@@ -544,13 +557,27 @@ Config fields answer first; a miss on both tables lists both menus.
 | `ModeExpansionResult` (`get(mon, "expansion")`) | `.freqs`, `.wavelengths`, `.neff`, `.amplitudes`, `.powers`, `.fractions`, `.residual`, `.flux`, `.source_norm`, `.attrs` |
 | analysis output (`get(analysis, "output")`) | the `Dataset`: `.fields {quantity: array}`, `.dims {quantity: [axis, ...]}`, `.coords(quantity) {axis: values}`, `.units` — the same surface as a monitor result |
 
-### 5.5 Pole constructors
+### 5.5 Hand-built dispersive materials
+
+When a paper hands you plasma frequencies and damping constants — not a
+table — you write the poles yourself. Two physical constructors; the
+coefficients behind them are the fit's business.
 
 ```python
-genie.Drude(omega_p=..., gamma=...)
-genie.Lorentz(omega_0=..., gamma=..., delta_eps=..., axis=None)
-genie.Rational(num=(a0, a1, a2), den=(b0, b1), axis=None)   # with zeros
+genie.Drude(omega_p=..., gamma=...)                              # free carriers
+genie.Lorentz(omega_0=..., gamma=..., delta_eps=..., axis=None)  # bound oscillator
+
+genie.add_material(name="Au", type="lorentz")
+genie.set("material.Au", eps_inf=1.0,
+          poles=[genie.Drude(omega_p=1.37e16, gamma=1.2e14),
+                 genie.Lorentz(omega_0=2.0e15, gamma=1e13, delta_eps=3.5)])
 ```
+
+That is the only place poles appear to you. A library material leaves
+as exactly such a `lorentz` node at submission; you never see its
+coefficients. (The research verbs that used to live here — `load_nk` /
+`fit_nk` / `assemble_nk` — are gone from the surface; `import genie`
+reaches the package if you truly need the core.)
 
 ### 5.6 The verb table
 
@@ -558,19 +585,21 @@ genie.Rational(num=(a0, a1, a2), den=(b0, b1), axis=None)   # with zeros
 |---|---|
 | `add_parameter / add_material / add_geometry / add_attribute / add_analysis / add_structure / add_sweep / add_solver` | create (identity + type only) |
 | `<solver>.add_source / add_monitor / add_mesh` | create solver children |
-| `set(addr, **fields)` / `set(addr, node)` | the only write (node: materials only) |
+| `set(addr, **fields)` | the only write |
 | `get(addr[, field])` | the only read — config fields and result members |
 | `dataset(fields, *, axes=None, dims=None, units=None)` | build an analysis output (the `/3` container); axes order = array order |
 | `remove(addr)` | delete (idempotent) |
-| `fit_material(name)` | fit a library material now (also lazy on run) |
+| `import_material(name, rows, mode="iso", wl_unit="um")` | create a **user library** entry from n-k rows (the Studio New-material door); wavelengths in `nm` or `um` |
+| `fit_material(name)` | fit a library material now (also lazy on run) → per-axis report |
+| `get(material, "fit")` | the material card's plot data (raw + fitted curves + report); never fits |
 | `run_fdtd(n_gpu, auto_grid)` / `build_fdtd(n_gpu, auto_grid)` / `run_mode(name, n_gpu)` | run (build = measurement, kept on the run history; `auto_grid=True` plans the spacing tables first) |
 | `run_sweep(name, points=None)` | run a defined sweep → handle; `points=[i, …]` re-runs only those points from their own documents |
 | `switch_to_edit()` | release the result binding (the GUI's Edit); model writes are refused while a result is bound |
 | `build_structure(name)` | rebuild a structure's products (drift converge) |
 | `run_analysis(name=None)` | run the document's recipe(s) (inputs from the document) |
 | `save(path)` / `open(path)` | document commands |
-| `list_library_materials()` / `load_nk(name, axis)` / `fit_nk(...)` / `assemble_nk(fits)` | material research path |
-| `genie.Drude / Lorentz / Rational` | pole value constructors |
+| `list_library_materials()` | built-in + user library names |
+| `genie.Drude / Lorentz` | pole value constructors for hand-built dispersive materials (§5.5) |
 
 Terminal output is exactly five lines, ever: `submitted job {id}`,
 `done job {id}: result saved`, `failed job {id}: {detail}`,

@@ -26,13 +26,20 @@ you must not scan ports.
 Wire the MCP server into the agent runtime (stdio):
 
 ```json
-{"mcpServers": {"genie": {"command": "genie", "args": ["mcp"]}}}
+{"mcpServers": {"genie": {"command": "<absolute path to genie.exe>", "args": ["mcp"]}}}
 ```
 
-## The four tools — and when to use which
+`command` is **this install's absolute path**, not a bare `genie` — the
+agent runtime resolves it on its own PATH, where `genie` may not be. Do not
+retype the line; take the exact one from `genie mcp --print-config` (prints
+it and exits) or from Studio's **Agent** button (shows it with a copy
+button). Both name the same executable.
+
+## The five tools — and when to use which
 
 | tool | what it does | use it when |
 |---|---|---|
+| `read_script()` | the editor buffer as the human sees it (text, bound path, dirty flag) | **before every `edit_script`** — that replace is wholesale, this is the only way to keep what was there |
 | `edit_script(text)` | replaces the editor buffer wholesale (memory; disk untouched) | authoring or rewriting a model; the human sees your text in the editor |
 | `save_script(path=None)` | explicit save: buffer → the bound `script.py` (path = save-as) | the script should survive a host restart, or be the case's record |
 | `run_script()` | runs the buffer with **Run** semantics: fresh namespace, model rebuilt from the script | after `edit_script`, to make the model real |
@@ -49,6 +56,8 @@ Rules that bite:
   Drift between the two is expected and accepted.
 - The buffer is not the file. `edit_script` alone leaves nothing on disk;
   only `save_script` writes `script.py`. Running is not saving.
+- `genie` is already in the session (script and terminal). Never write
+  `import genie` in a script: it shadows the session object and the run fails.
 
 ## Where the knowledge lives
 

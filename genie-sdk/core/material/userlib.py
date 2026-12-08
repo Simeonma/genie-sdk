@@ -10,7 +10,8 @@ user file shadows a bundled one of the same name).
 This module owns the write side only: create a user entry from entered
 n-k rows, delete a user entry, and report where a name comes from. The
 one creation path is ``save_nk`` — the GUI's New-material form and
-``genie.import_material`` call it; there is no file-import path.
+``genie.import_material`` call it; there is no file-import path (Q81;
+rows come from the user, wavelengths in ``wl_unit``).
 
 Rows are µm / n / k (library storage units). All error messages are
 English.
@@ -26,6 +27,9 @@ from . import _DATA_DIR as _BUNDLED_DIR
 from . import _check_material_name
 
 __all__ = ["entry_source", "remove_user_entry", "save_nk"]
+
+# wavelength column of entered rows → library µm
+_WL_SCALE = {"um": 1.0, "nm": 1e-3}
 
 
 def entry_source(name: str, user_dir=None) -> str | None:
@@ -56,10 +60,11 @@ def remove_user_entry(name: str, user_dir=None) -> str:
     return name
 
 
-def save_nk(name, rows, mode="iso", user_dir=None) -> str:
+def save_nk(name, rows, mode="iso", user_dir=None, wl_unit="um") -> str:
     """Create a **user** library entry from entered n-k rows.
 
-    ``rows`` are in µm / n / k (library storage units):
+    ``rows`` carry n / k as they are and wavelengths in ``wl_unit``
+    (``"um"`` | ``"nm"`` — converted here, the library stores µm):
 
     - ``mode="iso"``: each row = ``[wl, n, k]`` (one table, applied to x/y/z);
     - ``mode="aniso"``: each row = ``[wl, nx, kx, ny, ky, nz, kz]`` (three
@@ -81,13 +86,17 @@ def save_nk(name, rows, mode="iso", user_dir=None) -> str:
     if mode not in ("iso", "aniso"):
         raise ValueError(
             f"save: mode {mode!r} is invalid (expected iso | aniso)")
+    scale = _WL_SCALE.get(wl_unit)
+    if scale is None:
+        raise ValueError(
+            f"save: wl_unit {wl_unit!r} is invalid (expected um | nm)")
     if mode == "iso":
         clean = []
         for r in rows:
             vals = [float(v) for v in r]
             if len(vals) != 3:
                 raise ValueError("save: iso rows must be [wavelength, n, k]")
-            clean.append(tuple(vals))
+            clean.append((vals[0] * scale, vals[1], vals[2]))
     else:
         clean = []
         for r in rows:
@@ -96,7 +105,7 @@ def save_nk(name, rows, mode="iso", user_dir=None) -> str:
                 raise ValueError(
                     "save: anisotropic rows must be "
                     "[wavelength, nx, kx, ny, ky, nz, kz]")
-            clean.append(tuple(vals))
+            clean.append((vals[0] * scale, *vals[1:]))
     _check_manual(clean, name, mode)
 
     header = (f"# {name} — created in Studio Material library on "

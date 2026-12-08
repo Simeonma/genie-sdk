@@ -2,9 +2,9 @@
 
 Studio is the one execution surface (Q3.1): the agent edits **the same
 script** and drives **the same terminal** the browser shows. This package is
-only Studio's client — three thin verbs (``edit_script`` / ``run_script`` /
-``run_code``), each one hop over the ``/session/*`` endpoints the browser
-uses, authorised by the local session token.
+only Studio's client — five thin verbs (``read_script`` / ``edit_script`` /
+``save_script`` / ``run_script`` / ``run_code``), each one hop over the
+``/session/*`` endpoints the browser uses, authorised by the local session token.
 
 Connection (Q3.2): read the studio plate (``~/.genie/studio.json``), no
 default port, no port scanning, no plate → "start ``genie studio``". An
@@ -25,8 +25,8 @@ import urllib.request
 
 from ..paths import plate as _plate_path
 
-__all__ = ["connect", "edit_script", "save_script", "run_script", "run_code",
-           "StudioError", "DEFAULT_PLATE", "SESSION_TOKEN_HEADER",
+__all__ = ["connect", "read_script", "edit_script", "save_script", "run_script",
+           "run_code", "StudioError", "DEFAULT_PLATE", "SESSION_TOKEN_HEADER",
            "ENV_URL", "ENV_TOKEN"]
 
 #: Studio's plate and local session-token header. The plate path comes from
@@ -125,12 +125,24 @@ def connect(plate_path: str | None = None) -> dict:
     return {"session": True, "base_url": base, "workspace": ws.get("root")}
 
 
-# ── the three verbs (Q3.1) ────────────────────────────────────────────────
+# ── the verbs (Q3.1) ─────────────────────────────────────────────────────
+
+def read_script(*, plate_path: str | None = None) -> dict:
+    """Read the editor buffer: ``{"ok", "text", "path", "dirty", "version"}``.
+    The read half of :func:`edit_script` (Q140 / L-114, 2026-12-08): a wholesale
+    replace is only safe when the writer can see what it replaces."""
+    try:
+        res = _call("GET", "/session/script?focus=0", plate_path=plate_path)
+    except StudioError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "text": res.get("text", ""), "path": res.get("path"),
+            "dirty": bool(res.get("dirty")), "version": res.get("version")}
+
 
 def edit_script(text: str, *, plate_path: str | None = None) -> dict:
     """Write the editor buffer (the same document the editor shows; last writer
     wins, Q3.5). **Memory only** — the bound ``script.py`` changes only via
-    :func:`save_script` (Q57, 2026-12-03)."""
+    :func:`save_script` (Q57, 2026-12-03). Wholesale: :func:`read_script` first."""
     try:
         res = _call("POST", "/session/script", {"text": str(text)},
                     plate_path=plate_path)
@@ -161,7 +173,7 @@ def run_script(*, plate_path: str | None = None,
                timeout: float | None = None) -> dict:
     """Run the current editor buffer (Run semantics: a fresh namespace, the model is rebuilt)."""
     try:
-        cur = _call("GET", "/session/script", plate_path=plate_path)
+        cur = _call("GET", "/session/script?focus=0", plate_path=plate_path)
     except StudioError as e:
         return {"ok": False, "error": str(e)}
     text = cur.get("text")

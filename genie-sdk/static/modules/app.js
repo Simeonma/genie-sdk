@@ -58,8 +58,27 @@ document.addEventListener("DOMContentLoaded", function () {
       }
       refreshScriptChip(s);
     }).catch(() => {});
+    /* L-95 收口（2026-12-07 站长拍 B）：编辑器跟随缓冲——agent / 终端 /
+     * 另一窗口改了脚本文本，空闲拍回填可见（与环的 2s 节拍同频）。
+     * 双守卫：焦点中（activeElement）不回填；刚打过字 3s 内不回填
+     * （防抖还在飞，用户的字没到缓冲——盖了就丢字）。 */
+    let lastTypedAt = 0;
+    const scriptBackfill = () => {
+      if (document.activeElement === ed) return;      /* 焦点纪律 */
+      if (Date.now() - lastTypedAt < 3000) return;    /* 防抖在飞 */
+      getScript().then((s) => {
+        if (s && typeof s.text === "string" && s.text !== ed.value) {
+          ed.value = s.text;
+          if (typeof hlRefresh === "function") hlRefresh();
+        }
+        refreshScriptChip(s);
+      }).catch(() => {});
+    };
+    setInterval(scriptBackfill, 2000);
+    window.__scriptBackfill = scriptBackfill;   /* 测试钩子：确定性驱动一拍 */
     let timer = null;
     ed.addEventListener("input", () => {
+      lastTypedAt = Date.now();
       refreshScriptChip({ dirty: true });               /* 就地标脏（焦点期服务端 tick 不来） */
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => { saveScript(ed.value).catch(() => {}); }, 400);

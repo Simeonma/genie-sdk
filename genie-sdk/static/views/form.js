@@ -10,7 +10,7 @@ const SRC_TYPE_LABEL = { soft_source: "Soft source", plane_wave: "Plane wave",
 const MON_TYPE_LABEL = { time: "Time monitor", freq: "Frequency monitor",
   index: "Index monitor", mode: "Mode monitor" };
 import { matAutoColor } from "./scene3d.js";
-import { materialPlot, plotSvg, bindPlot, requestMaterialPoints } from "./material.js";
+import { materialPlot, plotSvg, bindPlot, requestMaterialFit } from "./material.js";
 import { KIT } from "./kit.js";
 import { C0 } from "../modules/constants.js";
 /* Genie FDTD service — 参数面板（Phase B2 工作台版，2026-08-30）
@@ -1634,7 +1634,7 @@ export const FormPanel = {
       previewHost.innerHTML = "";
       const plot = materialPlot(mt.name, meta);
       if (!plot) {
-        requestMaterialPoints(mt.name);
+        requestMaterialFit(mt.name, meta, "material." + mt.name);
         previewHost.appendChild(this._el("div", "note", "Loading data…"));
         return;
       }
@@ -1702,14 +1702,12 @@ export const FormPanel = {
     renderPreview();
     const repaint = (e) => {
       if (!sec2.body.isConnected) {
-        window.removeEventListener("genie-matpoints", repaint);
         window.removeEventListener("genie-matfit", repaint);
         return;
       }
       if (!e.detail || e.detail.name !== mt.name) return;
       renderPreview();
     };
-    window.addEventListener("genie-matpoints", repaint);
     window.addEventListener("genie-matfit", repaint);
   },
 

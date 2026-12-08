@@ -470,6 +470,9 @@ class _RouteHandler(BaseHTTPRequestHandler):
             if path == "/workspace":                # the live home (the open doc's
                 return self._json(200,              # directory, else workspace) —
                     {"root": app._doc_dir()})       # external/agent read; no GUI display
+            if path == "/agent-config":             # the MCP config an agent runtime
+                return self._json(200,              # needs — Studio's Agent dialog
+                    {"config": _agent_config()})    # shows it (Q140)
             if path == "/script":                   # editor backfill
                 focused = q.get("focus", ["0"])[0] == "1"
                 return self._json(200, app.script.read(focused=focused))
@@ -574,6 +577,17 @@ class _RouteHandler(BaseHTTPRequestHandler):
         if ctype.startswith("text/"):           # bytes go out as-is; only the label gains a charset
             ctype = ctype + "; charset=utf-8"
         self._send(200, data, ctype, no_cache=True)
+
+
+def _agent_config() -> str:
+    """The MCP config for agent runtimes, verbatim from its one owner
+    (``agent/mcp.client_config`` — the same text ``genie mcp --print-config``
+    prints; ``command`` = this interpreter's ``genie`` executable, so the
+    path the GUI shows names the install that is serving it). Imported on
+    request: a Studio that never opens the Agent dialog never loads the
+    adapter (Q6.6: the adapter is the host's client)."""
+    from ..agent.mcp import client_config_text
+    return client_config_text()
 
 
 def _page(name: str) -> str:

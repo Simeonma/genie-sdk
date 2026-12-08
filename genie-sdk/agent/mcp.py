@@ -1,13 +1,17 @@
-"""genie.agent.mcp — the stdio MCP server (Q6.6): three tools over Studio.
+"""genie.agent.mcp — the stdio MCP server (Q6.6): five tools over Studio.
 
 Entry point is the CLI verb ``genie mcp`` (Q6.9), never a second script
-name. The server speaks MCP on stdio; the tools are the three verbs from
+name. The server speaks MCP on stdio; the tools are the five verbs from
 ``genie.agent`` (thin wrappers over the same host endpoints the browser
 uses — no second execution face, Q3.1).
 
-An agent runtime is configured with something like::
-
-    {"mcpServers": {"genie": {"command": "genie", "args": ["mcp"]}}}
+An agent runtime is wired in with ``client_config()`` (one line of JSON,
+one owner — Q140): ``genie mcp --print-config`` prints it, Studio's Agent
+dialog shows it, ``SKILL.md`` documents its shape. ``command`` is the
+**absolute path** of this install's ``genie`` executable (站长拍 A,
+2026-12-08): an agent runtime resolves ``command`` on *its own* PATH, and a
+bare ``genie`` is not on PATH unless Python was installed with "Add to
+PATH" (L-113, measured) — a path works everywhere.
 
 ``GENIE_STUDIO_URL`` (+ ``GENIE_STUDIO_TOKEN``) overrides the studio plate;
 otherwise the adapter follows ``~/.genie/studio.json`` (Q3.2).
@@ -22,17 +26,56 @@ import sys
 from . import ENV_TOKEN, ENV_URL
 from . import connect as _connect
 from . import edit_script as _edit_script
+from . import read_script as _read_script
 from . import run_script as _run_script
 from . import save_script as _save_script
 from . import run_code as _run_code
-from . import run_script as _run_script
 
-__all__ = ["build", "main", "INSTRUCTIONS"]
+__all__ = ["build", "main", "INSTRUCTIONS", "client_config",
+           "client_config_text", "genie_command", "MANUAL"]
+
+#: The manual, as a path inside the installed package (``genie/manual/api.md``).
+MANUAL = "genie/manual/api.md"
+
+
+def genie_command() -> str:
+    """This install's ``genie`` executable, absolute (Q140 / L-113).
+
+    Resolved next to the running interpreter — the one that is running
+    ``genie mcp`` (CLI) or ``genie studio`` (the host serving the GUI), so
+    dev venv and user-side install each name their own. Layouts: a venv
+    keeps ``genie.exe`` beside ``python.exe``; a system Python keeps it in
+    the ``Scripts/`` (Windows) or ``bin/`` subdir. Nothing found → the bare
+    name, i.e. whatever the agent's PATH gives (the pre-L-113 behaviour).
+    """
+    base = os.path.dirname(sys.executable or "")
+    names = ("genie.exe", "genie") if os.name == "nt" else ("genie",)
+    for d in (base, os.path.join(base, "Scripts"), os.path.join(base, "bin")):
+        for n in names:
+            p = os.path.join(d, n)
+            if base and os.path.isfile(p):
+                return p
+    return "genie"
+
+
+def client_config() -> dict:
+    """What an agent runtime needs in its MCP config to drive this Studio
+    (Q140). The one owner of that text: the CLI prints it, the host serves
+    it to the GUI, ``SKILL.md`` documents the shape."""
+    return {"mcpServers": {"genie": {"command": genie_command(),
+                                     "args": ["mcp"]}}}
+
+
+def client_config_text() -> str:
+    """``client_config()`` as the one line a human pastes (same bytes from
+    every door on a given install)."""
+    return json.dumps(client_config())
+
 
 #: Handed to the agent at handshake: how to connect, when to use which verb,
 #: where the knowledge lives. Deliberately no API list / field names (Q6.5:
 #: the manual is the single source; this text only routes).
-INSTRUCTIONS = """\
+INSTRUCTIONS = f"""\\
 GENIE Studio is a local photonic-FDTD workbench. You drive the same script
 and the same terminal the human sees in the browser — not a copy.
 
@@ -41,9 +84,14 @@ Connection: the human runs `genie studio` first; it writes the studio plate
 human to start Studio; do not invent a port.
 
 Tools and when to use them:
+- `read_script()` — the editor buffer as the human sees it (text, bound path,
+  dirty flag). Read it before `edit_script`: that replace is wholesale, so
+  it is the only way to keep what was there.
 - `edit_script(text)` — replace the editor buffer wholesale. Use it to author
   or rewrite a model. The browser editor shows your text. Buffer only — the
-  bound `script.py` on disk changes only via `save_script`.
+  bound `script.py` on disk changes only via `save_script`. The `genie` object
+  is already in the session: never `import genie` in a script (it shadows the
+  session object and the run fails).
 - `save_script(path=None)` — explicit save: buffer → the bound `script.py`
   (path given = save-as). Call it whenever the script should survive a host
   restart / be the record of the case.
@@ -56,22 +104,28 @@ Every call blocks until the run reaches its terminal state and returns the
 tail of the terminal output. While a run is in progress any further write is
 rejected as busy (the call returns `busy: true`); reads are not.
 
-Read the API: the manual is the single source of truth for the `f` surface.
-Until `manual/` ships, use the Studio UI and the terminal: `dir(f)` and
-`help(f.<name>)` inside `run_code` answer most questions.
+Read the API: the single source of truth is the manual at `{MANUAL}`,
+installed with the package. First step in any session: `run_code("dir(genie)")`
+to see the public surface, then `run_code("help(genie.<verb>)")` for one
+signature.
 """
 
 
 def build(server_factory=None):
-    """Wire the three verbs onto an MCP server (``server_factory`` is a test seam)."""
+    """Wire the five verbs onto an MCP server (``server_factory`` is a test seam)."""
     if server_factory is None:
         from mcp.server.mcpserver import MCPServer       # lazy: verbs work without mcp
         server_factory = MCPServer
     server = server_factory("genie", instructions=INSTRUCTIONS)
 
+    @server.tool(name="read_script")
+    def read_script() -> str:
+        """Read the editor buffer (text, path, dirty, version) — read before edit_script."""
+        return _as_text(_read_script())
+
     @server.tool(name="edit_script")
     def edit_script(text: str) -> str:
-        """Replace the editor buffer with `text` (the editor shows it; disk untouched)."""
+        """Replace the editor buffer wholesale with `text` (read_script first; disk untouched)."""
         return _as_text(_edit_script(text))
 
     @server.tool(name="save_script")
@@ -100,10 +154,18 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(
         prog="genie mcp",
-        description="stdio MCP server exposing Studio's three verbs")
+        description="stdio MCP server exposing Studio's five verbs "
+                    "(read_script / edit_script / save_script / run_script / run_code)")
     ap.add_argument("--url", help="Studio base URL (overrides the studio plate)")
     ap.add_argument("--token", help="local session token (with --url)")
+    ap.add_argument("--print-config", action="store_true",
+                    help="print the MCP config for your agent runtime and exit "
+                         "(command = this install's absolute genie path; "
+                         "no server is started; Studio need not be running)")
     args = ap.parse_args(argv)
+    if args.print_config:
+        print(client_config_text())
+        return 0
     if args.url:
         os.environ[ENV_URL] = args.url
     if args.token:

@@ -24,9 +24,31 @@ __all__ = ["main", "studio_main", "VERBS"]
 
 VERBS = ("login", "logout", "connect", "studio", "mcp")
 
+#: `genie --help` (Q140): one line per verb. The agent's MCP config is
+#: `genie mcp --print-config` — the verb must be listed here or a command-line
+#: user never learns it exists.
+HELP = """\
+usage: genie <verb> [options]
+
+  studio              start GENIE Studio (bare `genie` = `genie studio`)
+                        --port N    fixed port (default: system-assigned)
+                        --browser   serve in a browser tab instead of the native window
+  login <token>       store the cloud token
+  logout              clear the cloud token
+  connect             print the running Studio's base URL + session token (JSON)
+  mcp                 stdio MCP server: lets an AI agent operate the running Studio
+                        --url / --token   override the studio plate (~/.genie/studio.json)
+  mcp --print-config  print the MCP config to add to your agent, then exit (no server;
+                        command = this install's absolute genie.exe path, so it works
+                        even when `genie` is not on the agent's PATH)
+"""
+
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in ("--help", "-h", "help"):
+        print(HELP, end="")
+        return 0
     verb = argv[0] if argv else "studio"          # bare genie is the same as studio
     rest = argv[1:]
     if verb == "login":

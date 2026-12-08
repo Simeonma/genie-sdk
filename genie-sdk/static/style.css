@@ -1960,6 +1960,14 @@ body.auth-locked #v2-conn { background: transparent; }
 .tab-action svg { width: 13px; height: 13px; flex: none; }
 .tab-action:hover { color: var(--accent); background: rgba(255, 255, 255, 0.62); }
 .tab-action:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+/* Agent 配置浮层（Q140）：一段可直接选中的等宽 JSON + 复制钮。 */
+.agent-cfg {
+  margin: 8px 0 4px; padding: 10px 12px; white-space: pre-wrap; word-break: break-all;
+  user-select: text; cursor: text;
+  font: 12px/1.5 var(--font-mono); color: var(--text-primary);
+  background: var(--bg-tertiary); border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 3px);
+}
 
 /* 每个页签一条 ribbon：页内**单行组**（内容顶对齐、组名钉底），窄窗横滑
    不换行——单行组之间不再有"掉到第二行"的错位。页高固定，切页不跳。 */

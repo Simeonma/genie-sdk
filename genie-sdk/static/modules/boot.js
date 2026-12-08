@@ -2,15 +2,16 @@ import { runScript } from "./script.js";
 import { login, logout, status, getScript, saveScriptFile, refreshScriptChip } from "./app.js";
 import { SessionSync } from "./term.js";
 import { onBatch, pollOnce } from "../core/ring.js";
-import { exec, post } from "../core/bus.js";
+import { exec, get, post } from "../core/bus.js";
 import { enterResult, exitResult, requestEdit,
          resultMode, runRows, runLocked } from "./result.js";
 import { ingestDatasets } from "./visualize.js";
-import { ingestMatlib, ingestMatfit, ingestMatpoints } from "../views/material.js";
+import { ingestMatlib, ingestMatfit } from "../views/material.js";
 
 import { $, py } from "./util.js";
 import { genieForgetUser } from "./api.js";
 import { Dock } from "./dock.js";
+import { modal, btn } from "../core/modal.js";
 import { FormPanel } from "../views/form.js";
 import { iconEl } from "../icons.js";
 import { renderInspector } from "./inspector.js";
@@ -271,9 +272,55 @@ Dock.init();   /* dock 工作台（2026-10-15）：面板收养 + splitter + 布
   activate(TABS.includes(saved) ? saved : "design");
 })();
 
-/* Agent（2026-10-17 迁顶栏右端）：宿主模式才有真面板，本地 Studio 先提示。 */
-$("agent-open-btn")?.addEventListener("click", () => {
-  toast("Agent 面板：阶段 6 宿主模式提供（本地 Studio 暂无）", "info");
+/* Agent（2026-12-08，Q140）：MCP 接入说明。本地 Studio 没有内置对话面板——
+ * 「Agent」= 外部 agent 运行时经 `genie mcp` 操作这扇 Studio。这里给出它
+ * 需要的那一段配置：GUI 不持文本，单源 = `agent/mcp.client_config()`
+ * （`genie mcp --print-config` 打的是同一段），经 `GET /agent-config` 取。 */
+function openAgentDialog(cfg) {
+  const dlg = modal("Agent", {});
+  const note = document.createElement("p");
+  note.className = "dlg-note";
+  note.textContent = "把这段配置加到你的 agent 里，即可让 agent 操作当前 Studio。";
+  const pre = document.createElement("pre");
+  pre.className = "agent-cfg";
+  pre.id = "agent-config";
+  pre.textContent = cfg;
+  dlg.body.appendChild(note);
+  dlg.body.appendChild(pre);
+  dlg.acts.appendChild(btn("复制", true, async () => {
+    const ok = await copyText(cfg);
+    dlg.close();
+    toast(ok ? "Agent 配置已复制" : "复制失败——请手动选中复制", ok ? "ok" : "err");
+  }));
+  dlg.acts.appendChild(btn("关闭", false, dlg.close));
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) {
+    /* 非安全上下文 / 权限被拒：退回选中 + execCommand */
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+
+$("agent-open-btn")?.addEventListener("click", async () => {
+  try {
+    const j = await get("/agent-config");
+    openAgentDialog(String((j && j.config) || ""));
+  } catch (e) {
+    toast("读取 Agent 配置失败：" + (e && e.message || e), "err");
+  }
 });
 
 /* Domain / Mesh 直达钮已删（2026-11-24 站长拍）：入口在左树，直达是冗余。 */
@@ -693,7 +740,6 @@ onBatch((snap, epochChanged) => {
    * 图就能命中（Q71：拟合前散点、拟合后散点 + 拟合线）。 */
   if (snap.matlib) ingestMatlib(snap.matlib);
   if (snap.matfit) ingestMatfit(snap.matfit);
-  if (snap.matpoints) ingestMatpoints(snap.matpoints);
   SessionSync.ingest(snap);
   if (snap.job_progress) runRows(snap.job_progress);
   if (snap.datasets && snap.datasets.length) ingestDatasets(snap.datasets);

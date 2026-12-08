@@ -24,23 +24,19 @@ export function snapshot(batch) {
   const lines = [];
   const datasets = [];
   let cfg = null, resolved = null, cfgSeq = (batch.since || 0),
-      lastProgress = null, matlib = null, matfit = null, matpoints = null;
+      lastProgress = null, matlib = null, matfit = null;
   for (let i = 0; i < evs.length; i++) {
     const ev = evs[i], seq = base + i;
     if (ev.ev === "out") {
       const kind = ev.kind || null;
-      /* 材料面事件（Q70/Q71）：matlib = 库行，matpoints = 拟合前的原始
-       * 数据点，matfit = 拟合结果（数据点 + 拟合线）。三者都进材料卡。 */
+      /* 材料面事件：matlib = 库行，matfit = 库材的 n/k 数据 + 拟合曲线
+       * （卡片与 Library 弹窗同一份 payload，Q139）。 */
       if (kind === "matlib") {
         matlib = ev.data || null;
         continue;
       }
       if (kind === "matfit") {
         matfit = ev.data || null;
-        continue;
-      }
-      if (kind === "matpoints") {
-        matpoints = ev.data || null;
         continue;
       }
       /* 画图取数（Q68）：结构化数据不走终端，只交给 Visualize 面板 */
@@ -80,7 +76,6 @@ export function snapshot(batch) {
     datasets,
     matlib,
     matfit,
-    matpoints,
   };
 }
 

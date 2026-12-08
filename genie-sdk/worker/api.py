@@ -38,6 +38,7 @@ refinement boxes.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import io
 import os
 import re
@@ -132,18 +133,48 @@ class _Target:
         return self.name
 
 
-def fit_payload(name, groups, meta):
-    """(name, [(axes, NKFit)], meta) → the ``matfit`` event payload.
+def library_groups(name, user_dir):
+    """Library name → the raw n-k data grouped by **unique table**
+    (iso = one group owning x/y/z; uniaxial = two; biaxial = three —
+    Q39 identity de-dup). The one grouping for every material read:
+    ``[{axes, wl, n, k}]``, lists of floats, metres."""
+    tables = core_material._load_axes(name, user_dir=user_dir)
+    groups: list = []
+    seen: dict = {}
+    for ax in ("x", "y", "z"):
+        tab = tables[ax]
+        if id(tab) not in seen:
+            seen[id(tab)] = len(groups)
+            groups.append({"axes": [ax], "wl": [float(x) for x in tab[0]],
+                           "n": [float(x) for x in tab[1]],
+                           "k": [float(x) for x in tab[2]]})
+        else:
+            groups[seen[id(tab)]]["axes"].append(ax)
+    return groups
 
-    One shape for the model's fit (``fit_material``) and the read-only
-    preview (``_fit_preview``): every unique table gets
+
+def fit_params(meta):
+    """The knobs a fit ran with (the ``params`` half of the payload)."""
+    band = meta.get("band")
+    return {
+        "band": [float(band[0]), float(band[1])] if band else None,
+        "tolerance": float(meta.get("tolerance", 0.1)),
+        "max_poles": int(meta.get("max_poles", 10)),
+        "make_passive": bool(meta.get("make_passive", False)),
+    }
+
+
+def fit_payload(name, groups, meta):
+    """(name, [(axes, NKFit)], meta) → the ``matfit`` event payload —
+    the one shape behind the material card's plot **and** the public
+    read ``get(addr, "fit")`` (Q139: GUI and API are the same surface).
+
+    Every unique table gets
     ``{axes, band, n_poles, tolerance, summary, quality, warnings,
     wl/n/k (raw data inside the band), wl_fit/n_fit/k_fit (dense grid)}``
     plus the knobs it ran with in ``params`` — the GUI draws the plot
     from this one payload and never fits a second time for it.
     """
-    band = meta.get("band")
-    band = [float(band[0]), float(band[1])] if band else None
     fits = []
     for axes, fit in groups:
         raw = fit.curve()
@@ -167,12 +198,7 @@ def fit_payload(name, groups, meta):
         })
     return {
         "name": str(name),
-        "params": {
-            "band": band,
-            "tolerance": float(meta.get("tolerance", 0.1)),
-            "max_poles": int(meta.get("max_poles", 10)),
-            "make_passive": bool(meta.get("make_passive", False)),
-        },
+        "params": fit_params(meta),
         "fits": fits,
     }
 
@@ -477,37 +503,14 @@ class Surface:
     # the single write channel
     # ══════════════════════════════════════════════════════════════
 
-    def set(self, addr, node=None, **fields):
-        """The one write channel, two granularities: keyword fields, or —
-        **material addresses only** — one whole node dict (the output of
-        ``assemble_nk`` / a fit pipeline; 整装入住, Q1.4's exception
-        reborn in the Q25 API). The node's ``type`` must match the
-        declared type; ``name`` is ignored (the address decides)."""
+    def set(self, addr, **fields):
+        """The one write channel: keyword fields (Q139 — the whole-node
+        material exception is retired with the research verbs; a library
+        material's poles are the fit's business, a hand-built one takes
+        ``poles=[genie.Drude(...), genie.Lorentz(...)]`` like any field)."""
         t = self._resolve(addr)
         if t.kind in _MODEL_KINDS:
             self._guard_result_bound()           # Q134: writes only
-        if node is not None:
-            if fields:
-                raise ValueError(
-                    f"set({addr!r}): pass either a whole node or "
-                    f"keyword fields, not both")
-            if t.kind != "material":
-                raise ValueError(
-                    f"set({addr!r}, node): whole-node writes are a "
-                    f"material exception — use keyword fields here")
-            if not isinstance(node, dict):
-                raise ValueError(
-                    f"set({addr!r}, node): expected a node dict, "
-                    f"got {type(node).__name__}")
-            n = {k: v for k, v in node.items() if k not in ("name",)}
-            ntype = n.pop("type", None)
-            declared = getattr(t.obj, "type", None)
-            if ntype is not None and declared is not None \
-                    and ntype != declared:
-                raise ValueError(
-                    f"set({addr!r}, node): node type {ntype!r} does "
-                    f"not match the declared type {declared!r}")
-            fields = n
         if not fields:
             raise ValueError(f"set({addr!r}): no fields given")
         writer = getattr(self, f"_set_{t.kind}")
@@ -596,6 +599,7 @@ class Surface:
                             f"n-k library")
                 meta[k] = v
                 meta["quality"] = None          # invalidate the fit
+                meta.pop("fits", None)          # …and its curves (Q139)
                 continue
             setattr(draft, k, v)
 
@@ -948,7 +952,32 @@ class Surface:
             return snap.get("enabled") is not False
         if t.kind == "analysis" and field == "output":
             return self._analysis_output(t)
+        if t.kind == "material" and field == "fit":
+            return self._material_fit_payload(t)
         raise ValueError(self._miss_msg(t, field))
+
+    def _material_fit_payload(self, t):
+        """``get(material, "fit")`` — the material card's plot data as a
+        public read (Q139): fitted → the same ``fit_payload`` the
+        ``matfit`` event carries (curves + report; read back from the
+        fit the material node already holds — never a refit); not
+        fitted yet → the raw data alone (no ``*_fit`` keys). Read-only:
+        never fits, never touches the model. Emits the ``matfit`` event
+        too, so a GUI-driven read refreshes the card."""
+        meta = self._mat_meta.get(t.name)
+        if meta is None:
+            raise ValueError(
+                f"{t.addr()}.fit: not a library material (add it with "
+                f"add_material(type='library', library=...))")
+        groups = meta.get("fits")
+        payload = (fit_payload(t.name, groups, meta) if groups
+                   else {"name": t.name, "params": fit_params(meta),
+                         "fits": library_groups(meta["library"],
+                                                paths.library())})
+        self._env.emit(ipc.out(
+            f"material fit {t.name}", kind=ipc.OUT_KIND_MATFIT,
+            data=payload))
+        return payload
 
     def _miss_msg(self, t, field):
         config = ", ".join(sorted(
@@ -1084,14 +1113,19 @@ class Surface:
     def _get_global_monitor(self, t):
         return copy.deepcopy(self._model._global_monitor)
 
+    # what a library material exposes as config: the knobs the user sets
+    # plus the fit report — never the fitted pole coefficients (those are
+    # the implementation; the curve is read with get(…, "fit"), Q139)
+    _LIB_META_KEYS = ("library", "band", "window_kind", "tolerance",
+                      "max_poles", "imaginary_weight", "make_passive",
+                      "quality")
+
     def _get_material(self, t):
-        snap = {k: getattr(t.obj, k) for k in type(t.obj).model_fields
-                if getattr(t.obj, k, None) is not None}
         meta = self._mat_meta.get(t.name)
         if meta is not None:
-            snap.update({k: meta[k] for k in
-                         ("library", "band", "tolerance", "quality")})
-        return snap
+            return {k: meta[k] for k in self._LIB_META_KEYS if k in meta}
+        return {k: getattr(t.obj, k) for k in type(t.obj).model_fields
+                if getattr(t.obj, k, None) is not None}
 
     def _get_geometry(self, t):
         return {k: getattr(t.obj, k) for k in type(t.obj).model_fields
@@ -1241,13 +1275,27 @@ class Surface:
             raise ValueError(
                 f"fit_material({name!r}): not a library material (add it with "
                 f"add_material(type='library', library=...))")
-        band = meta.get("band") or self._source_band()
-        if band is None:
-            raise ValueError(
-                f"material.{name}: no fit window — set band=(lo, hi) in "
-                f"metres, or add a simulation source first")
+        band = meta.get("band")
+        note = None
         lib = meta["library"]
         tables = core_material._load_axes(lib, user_dir=paths.library())
+        if band is None:
+            band = self._source_band()
+            if band is None:
+                raise ValueError(
+                    f"material.{name}: no fit window — set band=(lo, hi) in "
+                    f"metres, or add a simulation source first")
+            # The Lumerical rule, now on the one road: an explicit band is
+            # never second-guessed; the *source-band default* falls back to
+            # the data range when the source covers too little of it.
+            w = np.asarray(tables["x"][0])
+            inside = int(np.count_nonzero((w >= band[0]) & (w <= band[1])))
+            if inside < 3:
+                note = (f"source band {band[0] * 1e9:.0f}-{band[1] * 1e9:.0f} nm "
+                        f"covers only {inside} data point(s) — fitted over "
+                        f"the full data range instead; set band to force a "
+                        f"window")
+                band = None
         # Q39: three axes, one fit each — the same table object fits once
         # (iso); the report is the constant three-key dict {"x","y","z"}.
         fitted: dict = {}
@@ -1263,6 +1311,10 @@ class Surface:
                     max_poles=int(meta.get("max_poles", 10)),
                     imaginary_weight=float(meta.get("imaginary_weight", 1.0)),
                     make_passive=bool(meta.get("make_passive", False)))
+                if note is not None:
+                    fitted[id(t)] = dataclasses.replace(
+                        fitted[id(t)],
+                        warnings=tuple(fitted[id(t)].warnings) + (note,))
                 groups.append(([ax], fitted[id(t)]))
             else:
                 groups[-1][0].append(ax)
@@ -1283,6 +1335,7 @@ class Surface:
         draft.poles = node["poles"]
         meta["band"] = band
         meta["quality"] = report
+        meta["fits"] = groups             # kept for get(…, "fit") — no refit
         # The card's plot rides this one event (Q71): one fit, one
         # payload — the GUI never fits a second time for the curve.
         self._env.emit(ipc.out(
@@ -1632,15 +1685,5 @@ def Lorentz(*, omega_0, gamma, delta_eps, axis=None):
     if axis is not None:
         if axis not in ("x", "y", "z"):
             raise ValueError(f"Lorentz axis {axis!r}: expected x | y | z")
-        node["axis"] = axis
-    return node
-
-
-def Rational(*, num, den, axis=None):
-    if len(num) != 3 or len(den) != 2:
-        raise ValueError("Rational(num=..., den=...): num is 3 coefficients "
-                         "(a0, a1, a2), den is 2 (b0, b1)")
-    node = _payload("rational", num=list(num), den=list(den))
-    if axis is not None:
         node["axis"] = axis
     return node

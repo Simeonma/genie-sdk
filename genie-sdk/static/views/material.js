@@ -7,6 +7,8 @@
  * `GENIE_HOME/library/`，唯一的新增入口）。
  * 列表数据 = worker `genie._material_library()` 的 matlib 事件（唯一来源，
  * 与脚本面同一条：库文件就是事实）。GUI 不算颜色以外的任何东西。
+ * 材料卡的 n/k 图 = 公开读面 `genie.get('material.<name>', 'fit')`（Q139：
+ * 与脚本读到的是同一份）；弹窗里未入模材料的原始表才走 `_material_points`。
  */
 "use strict";
 
@@ -97,9 +99,10 @@ function uniqueName(taken, base) {
  * 左：材料列表（名字 / 颜色 / 来源）→ 选中 → Add to model（主）/ Delete
  * （仅 user 行、二次确认）；New material 手工录入 → 用户库。
  * 右：选中材料的原始 n/k 数据表（波长 µm / n / k；各向异性按唯一轴分块）。
- * 列表 = worker 的 matlib 事件；数值 = `_material_points` 的 matpoints 事件
- * （库文件唯一真相，GUI 不算数）。双击行 = Add。 */
-let _libCtl = null;                      /* 打开的 Library 弹窗（matpoints 到达时重绘） */
+ * 列表 = worker 的 matlib 事件；数值 = `_material_points` 的 matfit 事件
+ * （与卡片 / `get(…,'fit')` 同一份形状，Q139；库文件唯一真相，GUI 不算数）。
+ * 双击行 = Add。 */
+let _libCtl = null;                      /* 打开的 Library 弹窗（matfit 到达时重绘） */
 
 export function openLibraryDialog() {
   const w = modal("Material library", { wide: true });
@@ -223,7 +226,7 @@ export function openLibraryDialog() {
     editMode = mode === "edit";
     left.classList.toggle("locked", editMode);
     right.innerHTML = "";
-    const pts = editMode ? null : _points.get(currentName || "");
+    const pts = editMode ? null : _fits.get("lib:" + (currentName || ""));
 
     const bar = document.createElement("div");
     bar.className = "lib-mode";
@@ -302,11 +305,11 @@ export function openLibraryDialog() {
       return;
     }
     if (!pts) {
-      requestMaterialPoints(currentName);
+      requestLibraryPoints(currentName);
       right.appendChild(note("Loading n/k data…"));
       return;
     }
-    const groups = pts.axes || [];
+    const groups = pts.fits || [];
     const byAxis = {};
     for (const g of groups) {
       for (const a of (g.axes || [])) byAxis[a] = g;
@@ -367,7 +370,8 @@ export function openLibraryDialog() {
     if (!rows.length) { toastErr("no data rows"); return; }
     try {
       await exec("genie.import_material(" + py(name) + ", " + py(rows)
-        + ", mode=" + py(mode) + ")", { echo: true });
+        + ", mode=" + py(mode) + ", wl_unit=" + py("um") + ")",
+        { echo: true });
       toastErr("");
       editMode = false;
       currentName = name;
@@ -494,29 +498,18 @@ export function openLibraryDialog() {
   return w;
 }
 
-/* ── 材料卡图（Q71）：拟合前 = 数据散点，拟合后 = 散点 + 拟合线 ────
- * 数据 = worker 事件（matpoints / matfit，按 name 缓存）；图只画事实，
- * 不猜。散点抽到 ≤600 点（Si 那种 4001 点全画会卡渲染）。 */
-const _points = new Map();       // name → {axes: [{axes, wl, n, k}]}
-const _fits = new Map();         // name → {params, fits: [...]}
-
-export function ingestMatpoints(data) {
-  if (data && data.name) {
-    _points.set(data.name, data);
-    _retry.delete(data.name);
-  }
-  if (_libCtl && _libCtl.onPoints) _libCtl.onPoints();
-}
-
-export function ingestMatfit(data) {
-  if (data && data.name) _fits.set(data.name, data);
-}
+/* ── 材料卡图（Q71/Q139）：拟合前 = 数据散点，拟合后 = 散点 + 拟合线 ──
+ * 数据 = 公开读面 `genie.get('material.<name>', 'fit')` 的 matfit 事件
+ * （与脚本读到的同一份 payload，按 name 缓存）；图只画事实，不猜。
+ * 散点抽到 ≤600 点（Si 那种 4001 点全画会卡渲染）。 */
+const _fits = new Map();         // name → {params, fits: [...]}（Q139：
+                                 // 未拟合时 fits 条目无 *_fit 键）
 
 function _close(a, b) {
   return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
 }
 
-/* 缓存里的拟合线只在参数与卡上 meta 完全一致时才算数（改参数 = 作废）。 */
+/* 缓存里的曲线只在参数与卡上 meta 完全一致时才算数（改参数 = 作废）。 */
 function _sameParams(p, meta) {
   if (!p || !meta) return false;
   const bandOk = Array.isArray(p.band) && p.band.length === 2
@@ -529,34 +522,75 @@ function _sameParams(p, meta) {
     && !!p.make_passive === !!meta.make_passive;
 }
 
-/* 卡上画什么：拟合线（参数匹配）→ 数据散点 → 还没到货（null）。 */
+/* 卡上画什么：参数匹配的缓存 → 有曲线画线、没曲线画散点；还没到货 = null。 */
 export function materialPlot(name, meta) {
   const f = _fits.get(name);
   if (f && _sameParams(f.params, meta)) {
-    return { mode: "fit", fits: f.fits || [], band: f.params.band };
+    const fits = f.fits || [];
+    const hasCurve = fits.some((x) => x.wl_fit && x.wl_fit.length);
+    return { mode: hasCurve ? "fit" : "points", fits, band: f.params.band };
   }
-  const p = _points.get(name);
-  if (p) return { mode: "points", fits: p.axes || [], band: meta.band };
   return null;
 }
 
-/* 打开库材卡时拉一次原始数据（每个 name 一次；exec 后快照重渲染命中缓存）。
- * host 在 worker 忙时可能把 exec 静默丢弃（L-50）——没拿到数据就退避重试
- * 几次（总量有限，不无限打）。 */
-const _pending = new Set();
-const _retry = new Map();
-export function requestMaterialPoints(name) {
-  if (_points.has(name) || _pending.has(name)) return;
-  const tries = _retry.get(name) || 0;
-  if (tries > 3) return;
-  _pending.add(name);
+export function ingestMatfit(data) {
+  if (data && data.name) {
+    /* 弹窗条目（未入模，params=null）与卡片条目分 key——库名可以与
+     * 模型里的材料名相同，共用一个 key 会互相覆盖、来回重拉。 */
+    _fits.set(data.params ? data.name : "lib:" + data.name, data);
+    if (!data.params && _libCtl && _libCtl.onPoints) _libCtl.onPoints();
+  }
+}
+
+/* 弹窗打开某材料时拉一次原始表（每个 name 一次）；exec 被丢就退避重试。 */
+const _libPending = new Set();
+const _libRetry = new Map();
+function requestLibraryPoints(name) {
+  const key = "lib:" + name;
+  if (_fits.has(key) || _libPending.has(name)) return;
+  const tries = _libRetry.get(name) || 0;
+  if (tries > 20) return;
+  _libPending.add(name);
   exec("genie._material_points(" + py(name) + ")", { echo: false })
     .catch(() => {})
     .finally(() => {
+      _libPending.delete(name);
+      if (!_fits.has(key)) {
+        _libRetry.set(name, tries + 1);
+        setTimeout(() => requestLibraryPoints(name),
+                   Math.min(1000 * 2 ** tries, 60000));
+      } else {
+        _libRetry.delete(name);
+      }
+    });
+}
+
+/* 打开库材卡时读一次 `get(…,'fit')`（每个 name 一次；只读、不重拟，worker
+ * 回 matfit 事件后重画）。host 在 worker 忙时可能把 exec 静默丢弃（L-50）
+ * ——没拿到数据就退避重试几次（总量有限，不无限打）。 */
+/* 卡片取数：缓存与卡上 meta 一致就不重读；参数改了（缓存作废）再读一次
+ * ——worker 回的未拟合 payload 就是散点。 */
+const _pending = new Set();
+const _retry = new Map();
+export function requestMaterialFit(name, meta, addr) {
+  const f = _fits.get(name);
+  if (f && _sameParams(f.params, meta)) return;
+  if (_pending.has(name)) return;
+  const tries = _retry.get(name) || 0;
+  if (tries > 20) return;
+  _pending.add(name);
+  exec("genie.get(" + py(addr || ("material." + name)) + ", 'fit')",
+       { echo: false })
+    .catch(() => {})
+    .finally(() => {
       _pending.delete(name);
-      if (!_points.has(name)) {
+      const now = _fits.get(name);
+      if (!(now && _sameParams(now.params, meta))) {
         _retry.set(name, tries + 1);
-        setTimeout(() => requestMaterialPoints(name), 600);
+        setTimeout(() => requestMaterialFit(name, meta, addr),
+                   Math.min(1000 * 2 ** tries, 60000));
+      } else {
+        _retry.delete(name);
       }
     });
 }
