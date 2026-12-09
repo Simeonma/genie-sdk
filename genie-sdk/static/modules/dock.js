@@ -9,13 +9,14 @@ export const Dock = (function () {
   /* 结构｜属性工作面（2026-10 站长裁决）：tree/config 结构上合为
    * #struct-panel 一个原件（内部 42:58 + 拖拽分割），dock 只认它。 */
   const PANEL_IDS = ["struct-panel", "scene-panel", "json-panel",
-                     "visualize-panel"];
+                     "visualize-panel", "agent-panel"];
   const TITLE = { "struct-panel": "Objects",
                   "scene-panel": "3D Scene", "json-panel": "Script",
-                  "visualize-panel": "Visualize" };
+                  "visualize-panel": "Visualize", "agent-panel": "Agent" };
 
   const DESKTOP_MIN = { "struct-panel": 310, "scene-panel": 200,
-                        "json-panel": 200, "visualize-panel": 320 };
+                        "json-panel": 200, "visualize-panel": 320,
+                        "agent-panel": 340 };
   const MIN = DESKTOP_MIN;
   /* 默认布局 = 两列（2026-11-25 站长拍）：左半 = Objects（树+属性）与
    * Script 合叶堆叠，右半 = 3D Scene / Visualize 合叶（Q68）；Terminal 贴底。
@@ -29,7 +30,7 @@ export const Dock = (function () {
       Math.max(OBJECTS_MIN, Math.round(w * OBJECTS_SHARE)),
       Math.max(DESKTOP_MIN["struct-panel"], w - DESKTOP_MIN["scene-panel"] - 8));
     return norm({ dir: "row", sizes: [left, null], children: [
-      { stack: ["struct-panel", "json-panel"], active: 0 },
+      { stack: ["struct-panel", "json-panel", "agent-panel"], active: 0 },
       { stack: ["scene-panel", "visualize-panel"], active: 0 },
     ] });
   }
@@ -467,10 +468,20 @@ export const Dock = (function () {
 
   function renderAll() {
     render(tree, document.getElementById("main-layout"));
+    /* 通用事件：重建后把各页签的当前面板广播出去（面板自己决定是否恢复视图状态）。 */
+    (function walk(n) {
+      if (isLeaf(n)) { announce(n.stack[n.active]); return; }
+      n.children.forEach(walk);
+    })(tree);
   }
   /* 把某面板顶到前台（激活其所在叶的对应页签）。Plot 新建时调——
    * Visualize 可能不是当前活动页签，甚至被预设精简掉了：找不到时
    * 合堆进 3D 所在叶（Plot 的语义近邻），再退而求全局第一叶。 */
+  function announce(id) {
+    /* 通用事件：某面板被显示/重建（面板自己决定要不要在此时恢复视图状态）。 */
+    try { document.dispatchEvent(new CustomEvent("dock-panel-activated", { detail: { id } })); } catch {}
+  }
+
   function activatePanel(id) {
     let host = null;
     (function walk(n) {

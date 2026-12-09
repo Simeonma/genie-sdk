@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import threading
+from pathlib import Path
 
 from .. import paths
 from . import cred, logfile
@@ -22,11 +23,9 @@ from .app import (DEFAULT_GATEWAY, DEFAULT_HOST_STATE, DEFAULT_PLATE, App,
 
 __all__ = ["main", "studio_main", "VERBS"]
 
-VERBS = ("login", "logout", "connect", "studio", "mcp")
+VERBS = ("login", "logout", "connect", "studio", "mcp", "agent")
 
-#: `genie --help` (Q140): one line per verb. The agent's MCP config is
-#: `genie mcp --print-config` — the verb must be listed here or a command-line
-#: user never learns it exists.
+#: `genie --help` (Q140) and the agent verb (Q141 M2).
 HELP = """\
 usage: genie <verb> [options]
 
@@ -41,6 +40,12 @@ usage: genie <verb> [options]
   mcp --print-config  print the MCP config to add to your agent, then exit (no server;
                         command = this install's absolute genie.exe path, so it works
                         even when `genie` is not on the agent's PATH)
+  agent "<task>"      run the GENIE agent on a task, in this case directory
+                        --case DIR        case directory (default: current directory)
+                        --preset NAME     first shift's preset (default: explorer)
+                        --max-shifts N    stop after N shifts (resume by running again)
+                        --session ID      which conversation (default: <case>/agent/current.json)
+                        --model NAME / --base-url URL   override ~/.genie/model.json
 """
 
 
@@ -61,6 +66,8 @@ def main(argv=None) -> int:
         return _studio(rest)
     if verb == "mcp":
         return _mcp(rest)
+    if verb == "agent":
+        return _agent(rest)
     print(f"unknown verb {verb!r} (available: {' / '.join(VERBS)})")
     return 2
 
@@ -181,6 +188,33 @@ def _studio(rest) -> int:
                 width=int(min(1440, sw * 0.92)),
                 height=int(min(900, sh * 0.92)),
                 menu=[menu])               # pywebview 6: a list, not one Menu
+
+            # 会话在跑时关窗口会中断它（进程退出 = 引擎停）——先问一句
+            # （站长 2026-12-09 拍 A）。confirm 只问一次，确认后不再拦。
+            closing_ok = {"v": False}
+
+            def _on_closing():
+                if closing_ok["v"]:
+                    return True
+                from .campaign import any_running
+                try:
+                    busy = bool(any_running(studio.workspace))
+                except Exception:            # noqa: BLE001 — never block close on a bug
+                    busy = False
+                if not busy:
+                    return True
+                try:
+                    ok = win.create_confirmation_dialog(
+                        "会话还在跑",
+                        "Agent 这一轮还没结束。关闭窗口会中断它；"
+                        "已经做完的动作都落在盘上，重开后可以接着跑。\n\n要关闭吗？")
+                except Exception:            # noqa: BLE001 — dialog unavailable
+                    return True
+                if ok:
+                    closing_ok["v"] = True
+                return bool(ok)
+
+            win.events.closing += _on_closing
     print(f"Genie Studio: {url}"
           f" (genie {_version_text()}; workspace: {studio.workspace};"
           f" plate: {studio.plate_path}"
@@ -246,3 +280,66 @@ def _mcp(rest) -> int:
     """
     from ..agent.mcp import main as agent_main
     return agent_main(rest)
+
+
+def _agent(rest) -> int:
+    """``genie agent "<task>"`` — the shift machine (Q141 M2).
+
+    Parse + read the model config + hand off; the loop itself lives in
+    ``genie.agent.runner`` (imported lazily, same reason as ``mcp``).
+    """
+    case, task, first, cap, session = ".", None, "explorer", None, None
+    over: dict[str, str] = {}
+    usage = ("usage: genie agent \"<task>\" [--case DIR] [--preset NAME] "
+             "[--max-shifts N] [--model NAME] [--base-url URL]")
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("--case", "--preset", "--max-shifts", "--model", "--base-url",
+                 "--session"):
+            if i + 1 >= len(rest):
+                print(usage)
+                return 2
+            v = rest[i + 1]
+            i += 2
+            if a == "--case":
+                case = v
+            elif a == "--preset":
+                first = v
+            elif a == "--session":
+                session = v
+            elif a == "--max-shifts":
+                try:
+                    cap = int(v)
+                except ValueError:
+                    print(usage)
+                    return 2
+            else:
+                over["model" if a == "--model" else "base_url"] = v
+        elif a.startswith("-"):
+            print(usage)
+            return 2
+        elif task is None:
+            task = a
+            i += 1
+        else:
+            print(usage + "  (the task is one argument; quote it)")
+            return 2
+    if task is None:
+        from .campaign import current as _current, sessions as _sessions
+        sid = session or _current(case)
+        if sid is None:
+            print("genie agent: no conversation — pass a task "
+                  "(genie agent \"<task>\")")
+            return 2
+        from pathlib import Path as _Path
+        d = _Path(case) / "agent" / "sessions" / sid
+        if not (d / "task.md").is_file() and not (d / "inbox.md").is_file():
+            print("genie agent: nothing to do — this conversation has no task "
+                  "and no new message")
+            return 2
+    cfg = cred.load_model()
+    cfg.update({k: v for k, v in over.items() if v})
+    from ..agent.runner import main as run_agent
+    return run_agent(case, task=task, model_cfg=cfg, first_preset=first,
+                     max_shifts=cap, session=session)

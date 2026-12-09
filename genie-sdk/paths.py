@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 
-__all__ = ["home", "plate", "host_state", "cred", "studio_log",
+__all__ = ["home", "plate", "host_state", "cred", "model", "studio_log",
            "library"]
 
 _DEFAULT_HOME = os.path.join("~", ".genie")
@@ -36,6 +36,13 @@ def host_state() -> str:
 def cred() -> str:
     """云端 token 仓（0600）。"""
     return os.path.join(home(), "credentials.json")
+
+
+def model() -> str:
+    """大模型接入配置（`base_url` / `api_key` / `model`，0600；Q141：用户自己的 key）。
+
+    与云 token 分开住：一个是网关身份，一个是模型身份，清一个不该带走另一个。"""
+    return os.path.join(home(), "model.json")
 
 
 def studio_log() -> str:

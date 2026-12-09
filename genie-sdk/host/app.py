@@ -27,6 +27,11 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlparse
 
 from . import auth, card, cred, dialogs, gw
+from .campaign import campaign, say as campaign_say, start as campaign_start, \
+    stop as campaign_stop, current as campaign_current, \
+    sessions as campaign_sessions, new_session as campaign_new_session, \
+    select as campaign_select, rename_session as campaign_rename, \
+    delete_session as campaign_delete
 from .script import ScriptState
 # archive is stdlib-only (zipfile + json): the one home of the run-history
 # read face — the host purity rule bans genie.core *except* archive
@@ -470,9 +475,13 @@ class _RouteHandler(BaseHTTPRequestHandler):
             if path == "/workspace":                # the live home (the open doc's
                 return self._json(200,              # directory, else workspace) —
                     {"root": app._doc_dir()})       # external/agent read; no GUI display
-            if path == "/agent-config":             # the MCP config an agent runtime
-                return self._json(200,              # needs — Studio's Agent dialog
-                    {"config": _agent_config()})    # shows it (Q140)
+            if path == "/sessions":                 # the rail: conversations in
+                return self._json(200,              # this workspace (Q141 M4n)
+                    {"sessions": campaign_sessions(app.workspace),
+                     "current": campaign_current(app.workspace)})
+            if path == "/campaign":                 # the agent's work as files
+                return self._json(200,              # on disk (Q141 M4a: the
+                    campaign(app.workspace))        # Studio panel watches it)
             if path == "/script":                   # editor backfill
                 focused = q.get("focus", ["0"])[0] == "1"
                 return self._json(200, app.script.read(focused=focused))
@@ -563,6 +572,36 @@ class _RouteHandler(BaseHTTPRequestHandler):
             app.script = ScriptState(target)        # script.py 跟随（项目语义）
             write_host_workspace(app.state_path, target)   # 下次启动就落这儿
             return self._json(200, {"ok": True, "root": app.workspace})
+        if path == "/sessions/new":                 # start an empty conversation
+            return self._json(200, {"ok": True,
+                                    "session": campaign_new_session(app.workspace)})
+        if path == "/sessions/rename":
+            res = campaign_rename(app.workspace,
+                                  str((body or {}).get("session") or ""),
+                                  str((body or {}).get("title") or ""))
+            return self._json(200 if res.get("ok") else 400, res)
+        if path == "/sessions/delete":
+            res = campaign_delete(app.workspace,
+                                  str((body or {}).get("session") or ""))
+            return self._json(200 if res.get("ok") else 400, res)
+        if path == "/sessions/select":              # switch the panel's conversation
+            res = campaign_select(app.workspace,
+                                  str((body or {}).get("session") or ""))
+            return self._json(200 if res.get("ok") else 400, res)
+        if path == "/campaign/start":               # the panel's Start (Q141 M4b):
+            res = campaign_start(                    # one child = `genie agent`
+                app.workspace, str((body or {}).get("task") or ""),
+                preset=str((body or {}).get("preset") or "explorer"))
+            return self._json(200 if res.get("ok") else 409, res)
+        if path == "/campaign/say":                 # the human speaks — the host
+            res = campaign_say(app.workspace,        # decides new/continue/steer
+                               str((body or {}).get("text") or ""))
+            return self._json(200 if res.get("ok") else 400, res)
+        if path == "/campaign/inbox":               # the human speaks mid-shift
+            res = campaign_say(app.workspace, str((body or {}).get("text") or ""))
+            return self._json(200 if res.get("ok") else 400, res)
+        if path == "/campaign/stop":                # stop after the current action
+            return self._json(200, campaign_stop(app.workspace))
         return self._json(404, {"error": "no route"})
 
     def _static(self, rel: str):
@@ -577,17 +616,6 @@ class _RouteHandler(BaseHTTPRequestHandler):
         if ctype.startswith("text/"):           # bytes go out as-is; only the label gains a charset
             ctype = ctype + "; charset=utf-8"
         self._send(200, data, ctype, no_cache=True)
-
-
-def _agent_config() -> str:
-    """The MCP config for agent runtimes, verbatim from its one owner
-    (``agent/mcp.client_config`` — the same text ``genie mcp --print-config``
-    prints; ``command`` = this interpreter's ``genie`` executable, so the
-    path the GUI shows names the install that is serving it). Imported on
-    request: a Studio that never opens the Agent dialog never loads the
-    adapter (Q6.6: the adapter is the host's client)."""
-    from ..agent.mcp import client_config_text
-    return client_config_text()
 
 
 def _page(name: str) -> str:

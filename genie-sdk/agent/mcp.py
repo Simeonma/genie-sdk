@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import sys
+import sysconfig
 
 from . import ENV_TOKEN, ENV_URL
 from . import connect as _connect
@@ -38,22 +39,35 @@ __all__ = ["build", "main", "INSTRUCTIONS", "client_config",
 MANUAL = "genie/manual/api.md"
 
 
+def _script_dirs() -> tuple[str, ...]:
+    """Where pip puts console scripts for the running interpreter — asked of
+    ``sysconfig``, not guessed: the default scheme (a venv → its ``Scripts`` /
+    ``bin``; a system Python → ``<python dir>\\Scripts``) and then the *user*
+    scheme (``pip install --user`` lands in ``%APPDATA%\\Python\\Python3xx\\Scripts``
+    — the case a non-admin install into a protected Python falls back to)."""
+    dirs: list[str] = []
+    for scheme in (sysconfig.get_default_scheme(), f"{os.name}_user"):
+        try:
+            d = sysconfig.get_path("scripts", scheme)
+        except KeyError:                      # user scheme absent (user site disabled)
+            continue
+        if d and d not in dirs:
+            dirs.append(d)
+    return tuple(dirs)
+
+
 def genie_command() -> str:
     """This install's ``genie`` executable, absolute (Q140 / L-113).
 
-    Resolved next to the running interpreter — the one that is running
-    ``genie mcp`` (CLI) or ``genie studio`` (the host serving the GUI), so
-    dev venv and user-side install each name their own. Layouts: a venv
-    keeps ``genie.exe`` beside ``python.exe``; a system Python keeps it in
-    the ``Scripts/`` (Windows) or ``bin/`` subdir. Nothing found → the bare
-    name, i.e. whatever the agent's PATH gives (the pre-L-113 behaviour).
-    """
-    base = os.path.dirname(sys.executable or "")
+    Resolved for the interpreter that is running ``genie mcp`` (CLI) or
+    ``genie studio`` (the host serving the GUI), so dev venv and user-side
+    install each name their own. Nothing found → the bare name, i.e.
+    whatever the agent's PATH gives (the pre-L-113 behaviour)."""
     names = ("genie.exe", "genie") if os.name == "nt" else ("genie",)
-    for d in (base, os.path.join(base, "Scripts"), os.path.join(base, "bin")):
+    for d in _script_dirs():
         for n in names:
             p = os.path.join(d, n)
-            if base and os.path.isfile(p):
+            if os.path.isfile(p):
                 return p
     return "genie"
 
@@ -67,8 +81,8 @@ def client_config() -> dict:
 
 
 def client_config_text() -> str:
-    """``client_config()`` as the one line a human pastes (same bytes from
-    every door on a given install)."""
+    """``client_config()`` as the one line a config file takes (``genie mcp
+    --print-config``; same bytes from every door on a given install)."""
     return json.dumps(client_config())
 
 

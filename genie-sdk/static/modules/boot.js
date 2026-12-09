@@ -11,8 +11,7 @@ import { ingestMatlib, ingestMatfit } from "../views/material.js";
 import { $, py } from "./util.js";
 import { genieForgetUser } from "./api.js";
 import { Dock } from "./dock.js";
-import { modal, btn } from "../core/modal.js";
-import { FormPanel } from "../views/form.js";
+import { maybeShowAgentPanel } from "./agentpanel.js";import { FormPanel } from "../views/form.js";
 import { iconEl } from "../icons.js";
 import { renderInspector } from "./inspector.js";
 import { previewEl } from "../views/previews.js";
@@ -272,56 +271,9 @@ Dock.init();   /* dock 工作台（2026-10-15）：面板收养 + splitter + 布
   activate(TABS.includes(saved) ? saved : "design");
 })();
 
-/* Agent（2026-12-08，Q140）：MCP 接入说明。本地 Studio 没有内置对话面板——
- * 「Agent」= 外部 agent 运行时经 `genie mcp` 操作这扇 Studio。这里给出它
- * 需要的那一段配置：GUI 不持文本，单源 = `agent/mcp.client_config()`
- * （`genie mcp --print-config` 打的是同一段），经 `GET /agent-config` 取。 */
-function openAgentDialog(cfg) {
-  const dlg = modal("Agent", {});
-  const note = document.createElement("p");
-  note.className = "dlg-note";
-  note.textContent = "把这段配置加到你的 agent 里，即可让 agent 操作当前 Studio。";
-  const pre = document.createElement("pre");
-  pre.className = "agent-cfg";
-  pre.id = "agent-config";
-  pre.textContent = cfg;
-  dlg.body.appendChild(note);
-  dlg.body.appendChild(pre);
-  dlg.acts.appendChild(btn("复制", true, async () => {
-    const ok = await copyText(cfg);
-    dlg.close();
-    toast(ok ? "Agent 配置已复制" : "复制失败——请手动选中复制", ok ? "ok" : "err");
-  }));
-  dlg.acts.appendChild(btn("关闭", false, dlg.close));
-}
-
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch (e) {
-    /* 非安全上下文 / 权限被拒：退回选中 + execCommand */
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    let ok = false;
-    try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
-    ta.remove();
-    return ok;
-  }
-}
-
-$("agent-open-btn")?.addEventListener("click", async () => {
-  try {
-    const j = await get("/agent-config");
-    openAgentDialog(String((j && j.config) || ""));
-  } catch (e) {
-    toast("读取 Agent 配置失败：" + (e && e.message || e), "err");
-  }
-});
+/* Agent（Q141 M4e）：入口 = dock 里的 AGENT 页签（与 Objects/Script 同列），
+ * 顶栏不再留一个重复的钮；这个 case 里有 campaign 时，进页面直接把面板露出来。 */
+setTimeout(() => { maybeShowAgentPanel(); }, 600);
 
 /* Domain / Mesh 直达钮已删（2026-11-24 站长拍）：入口在左树，直达是冗余。 */
 

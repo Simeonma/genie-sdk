@@ -14,9 +14,11 @@ import os
 
 from genie import paths
 
-__all__ = ["save_token", "load_token", "clear", "DEFAULT_PATH"]
+__all__ = ["save_token", "load_token", "clear", "DEFAULT_PATH",
+           "save_model", "load_model", "MODEL_PATH"]
 
 DEFAULT_PATH = paths.cred()            # 唯一主人 = genie/paths.py（GENIE_HOME）
+MODEL_PATH = paths.model()             # 模型接入配置（用户自己的 key，Q141）
 
 
 def _write_store(path: str, data: dict) -> None:
@@ -48,3 +50,30 @@ def clear(*, path: str | None = None) -> None:
     p = path or DEFAULT_PATH
     if os.path.exists(p):
         os.remove(p)
+
+
+#: Environment overrides for the model config (dev / tests / CI; a value here
+#: wins over the file, like every other Genie knob).
+MODEL_ENV = {"base_url": "GENIE_MODEL_BASE_URL", "api_key": "GENIE_MODEL_KEY",
+             "model": "GENIE_MODEL_NAME"}
+
+
+def save_model(cfg: dict, *, path: str | None = None) -> None:
+    """Write the model config (base_url / api_key / model) — 0600, same single writer."""
+    _write_store(path or MODEL_PATH, {k: str(v) for k, v in cfg.items() if v})
+
+
+def load_model(*, path: str | None = None) -> dict:
+    """Read the model config; environment wins per field (see ``MODEL_ENV``)."""
+    cfg: dict = {}
+    p = path or MODEL_PATH
+    if os.path.isfile(p):
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                cfg = {k: v for k, v in json.load(fh).items() if isinstance(v, str)}
+        except (OSError, ValueError):
+            cfg = {}
+    for key, env in MODEL_ENV.items():
+        if os.environ.get(env):
+            cfg[key] = os.environ[env]
+    return cfg

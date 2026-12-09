@@ -58,16 +58,7 @@
     <button class="app-tab" id="tab-fdtd" type="button" role="tab" data-page="fdtd"
       aria-selected="false" aria-controls="page-fdtd" tabindex="-1">FDTD</button>
     <button class="app-tab" id="tab-mode" type="button" role="tab" data-page="mode"
-      aria-selected="false" aria-controls="page-mode" tabindex="-1">MODE</button>
-    <!-- Agent（站长裁决 2026-10-19）：与 FDTD 同级——页签行右端，非页面页签
-         故独立类 .tab-action（不入 TABS 激活逻辑）。2026-12-08（Q140）：
-         点击弹 MCP 配置（JSON + 复制），给外部 agent 运行时接入用。 -->
-    <button id="agent-open-btn" class="tab-action" type="button" title="Agent：把 MCP 配置加到你的 agent，让它操作当前 Studio">
-      <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor"
-        stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M8 2 L9.6 6.4 L14 8 L9.6 9.6 L8 14 L6.4 9.6 L2 8 L6.4 6.4 Z"/>
-      </svg><span>Agent</span>
-    </button>
+      aria-selected="false" aria-controls="page-mode" tabindex="-1">MODE</button>
   </nav>
 
   <!-- 连接设置对话框（由 modules/boot.js connDialog 动态构建；
@@ -238,6 +229,12 @@
       <div id="viz-tabs" class="viz-tabs hidden" role="tablist"
            aria-label="Plots"></div>
       <div id="viz-body" class="viz-body"></div>
+    </div>
+
+    <!-- Agent（Q141 M4b）：班次机的脸。人在这里**看着它干活、给它说话、喊停**。
+         内容由 modules/agentpanel.js 渲染；数据只读 `<case>/agent/`（GET /campaign）。 -->
+    <div id="agent-panel">
+      <div id="agent-body"></div>
     </div>
 
     <!-- 工作区文件面板已删（2026-11-24 清理）：上传/列表是 v1 遗产，

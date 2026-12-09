@@ -32,8 +32,7 @@ Wire the MCP server into the agent runtime (stdio):
 `command` is **this install's absolute path**, not a bare `genie` — the
 agent runtime resolves it on its own PATH, where `genie` may not be. Do not
 retype the line; take the exact one from `genie mcp --print-config` (prints
-it and exits) or from Studio's **Agent** button (shows it with a copy
-button). Both name the same executable.
+it and exits).
 
 ## The five tools — and when to use which
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "genie-sdk"
-version = "2.1.0a17"
+version = "2.1.0a18"
 description = "GENIE SDK v2 — build photonic FDTD simulations in Python, submit them to cloud GPUs, and keep results plus custom post_analyze in one portable .gensim document; local Studio included"
 # PEP 639 SPDX form requires setuptools>=77; LICENSE ships with the repo and the wheel.
 license = "Apache-2.0"
@@ -72,7 +72,7 @@ genie = ["resources/materials/*.yml", "resources/structures/*.py",
          # 品牌与 PNG 图标（2026-12-01：发布轮漏装 → 仿真侧 GUI 掉图标/无品牌，
          # 本地 editable 掩盖；门的静态对账已改成"static/ 下所有文件"）
          "static/brand/*", "static/assets/icons/*.png",
-         "agent/*.md",
+         "agent/*.md", "agent/presets/*.md",
          "manual/*.md"]
 
 [tool.pytest.ini_options]
