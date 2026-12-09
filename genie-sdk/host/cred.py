@@ -15,7 +15,7 @@ import os
 from genie import paths
 
 __all__ = ["save_token", "load_token", "clear", "DEFAULT_PATH",
-           "save_model", "load_model", "MODEL_PATH"]
+           "save_model", "load_model", "load_model_file", "MODEL_PATH"]
 
 DEFAULT_PATH = paths.cred()            # 唯一主人 = genie/paths.py（GENIE_HOME）
 MODEL_PATH = paths.model()             # 模型接入配置（用户自己的 key，Q141）
@@ -63,16 +63,26 @@ def save_model(cfg: dict, *, path: str | None = None) -> None:
     _write_store(path or MODEL_PATH, {k: str(v) for k, v in cfg.items() if v})
 
 
-def load_model(*, path: str | None = None) -> dict:
-    """Read the model config; environment wins per field (see ``MODEL_ENV``)."""
-    cfg: dict = {}
+def load_model_file(*, path: str | None = None) -> dict:
+    """The file as written — no environment overlay.
+
+    ``save_model`` merges into this one: the env vars are for development and
+    must never get baked into the user's file by a save.
+    """
     p = path or MODEL_PATH
-    if os.path.isfile(p):
-        try:
-            with open(p, "r", encoding="utf-8") as fh:
-                cfg = {k: v for k, v in json.load(fh).items() if isinstance(v, str)}
-        except (OSError, ValueError):
-            cfg = {}
+    if not os.path.isfile(p):
+        return {}
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            return {k: v for k, v in json.load(fh).items() if isinstance(v, str)}
+    except (OSError, ValueError):
+        return {}
+
+
+def load_model(*, path: str | None = None) -> dict:
+    """What the brain uses: the file, then the environment wins per field
+    (see ``MODEL_ENV``)."""
+    cfg = dict(load_model_file(path=path))
     for key, env in MODEL_ENV.items():
         if os.environ.get(env):
             cfg[key] = os.environ[env]

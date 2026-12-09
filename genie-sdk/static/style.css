@@ -2211,6 +2211,37 @@ body.auth-locked #v2-conn { background: transparent; }
 .ag-sendbtn.stop .ag-sendicon { display: none; }
 .ag-sendbtn.stop .ag-stopicon { display: block; }
 
+/* 模型接入：入口在左栏标题行，没配好时点一下亮（warn = 缺 key 的提醒）。
+   key 只写不读——输入框永远空着，占位符给 mask。 */
+.ag-rail-set { margin-left: auto; border: 0; background: transparent; color: var(--ag-tertiary);
+  cursor: pointer; font: 12px/20px var(--ag-font); padding: 0 6px; border-radius: 8px; }
+.ag-rail-set:hover { background: var(--ag-hover); color: var(--ag-secondary); }
+.ag-rail-set.warn { color: #b45309; }
+.ag-rail-set.warn::after { content: "·"; margin-left: 2px; font-weight: 700; }
+.ag-modal { position: absolute; inset: 0; z-index: 20; display: flex; align-items: center;
+  justify-content: center; background: rgba(17, 24, 39, 0.18); }
+.ag-modal-card { width: min(460px, calc(100% - 48px)); background: #fff; border-radius: 16px;
+  border: 0.5px solid var(--ag-line1); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.12);
+  padding: 20px 22px 18px; display: flex; flex-direction: column; gap: 10px;
+  font: 13px/20px var(--ag-font); color: var(--ag-ink); }
+.ag-modal-title { margin: 0; font-size: 15px; font-weight: 600; }
+.ag-modal-hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--ag-tertiary); }
+.ag-modal-hint.warn { color: #b45309; }
+.ag-modal-field { display: flex; flex-direction: column; gap: 4px; }
+.ag-modal-field > span { font-size: 12px; color: var(--ag-tertiary); }
+.ag-modal-field input { height: 32px; padding: 0 10px; border-radius: 8px;
+  border: 0.5px solid var(--ag-line1); background: #fff; color: var(--ag-ink);
+  font: 13px/32px var(--ag-mono); outline: none; }
+.ag-modal-field input:focus { border-color: var(--ag-blue);
+  box-shadow: 0 0 0 2px rgba(65, 118, 230, 0.18); }
+.ag-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.ag-modal-btn { height: 30px; padding: 0 14px; border-radius: 15px; cursor: pointer;
+  border: 0.5px solid var(--ag-line1); background: #fff; color: var(--ag-ink);
+  font: 12px/28px var(--ag-font); }
+.ag-modal-btn:hover { background: var(--ag-hover); }
+.ag-modal-btn.primary { border-color: var(--ag-blue); background: var(--ag-blue); color: #fff; }
+.ag-modal-btn.primary:hover { filter: brightness(1.05); }
+
 /* 每个页签一条 ribbon：页内**单行组**（内容顶对齐、组名钉底），窄窗横滑
    不换行——单行组之间不再有"掉到第二行"的错位。页高固定，切页不跳。 */
 #workspace-bar .obj-toolbar { border-bottom: none; width: 100%; align-items: stretch; }

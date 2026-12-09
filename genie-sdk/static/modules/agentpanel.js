@@ -26,6 +26,7 @@ let sig = "";
 let pinned = true;
 const reading = new Map();     /* session id → {top, pinned}（切回来时恢复） */
 let shownSession = null;
+let modelCfg = null;           /* GET /model 的投影：configured / base_url / model / key_mask / env */
 
 function el(tag, cls, text) {
   const d = document.createElement(tag);
@@ -571,6 +572,13 @@ function build() {
   const rail = el("aside", "ag-rail");
   const railHead = el("div", "ag-rail-head");
   railHead.appendChild(el("span", "ag-rail-title", "对话"));
+  const gear = el("button", "ag-rail-set", "设置");
+  gear.id = "ag-rail-set";
+  gear.type = "button";
+  gear.title = "模型接入：填你自己的 API key";
+  gear.setAttribute("aria-label", "模型接入设置");
+  gear.addEventListener("click", () => openModel());
+  railHead.appendChild(gear);
   const fresh = el("button", "ag-rail-new", "＋ 新会话");
   fresh.classList.add("ag-rail-newbar");
   fresh.type = "button";
@@ -699,6 +707,11 @@ function build() {
     const text = String(ta.value || "").trim();
     if (!text) return;
     const running = $("ag-send").classList.contains("stop");
+    /* 只有"开一班"需要模型接入；已经在跑时这句只是插话，不再查 key。 */
+    if (!running && (!modelCfg || !modelCfg.configured)) {
+      openModel("先填模型接入（你自己的 key），再开一班");
+      return;
+    }
     try {
       if (running) {
         await post("/campaign/inbox", { text });
@@ -730,6 +743,100 @@ function build() {
     document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
   }
   refresh();
+  loadModel();
+}
+
+/* ── 模型接入（用户自己的 key）──────────────────────────────────────────────
+ *
+ * 唯一主人还是 `~/.genie/model.json`（host 的 cred 写，0600）；这里只是入口：
+ * 读 GET /model（key 只回 mask），写 POST /model（空字段 = 不改）。
+ * 没配好就开班会先弹这个框——不给"排半天测不出来"的悬念。
+ */
+async function loadModel() {
+  try { modelCfg = await get("/model"); } catch (e) { modelCfg = null; }
+  const gear = $("ag-rail-set");
+  if (gear) gear.classList.toggle("warn", !(modelCfg && modelCfg.configured));
+}
+
+function openModel(reason) {
+  if ($("ag-model")) return;
+  const env = (modelCfg && modelCfg.env) || [];
+  const mask = modelCfg && modelCfg.key_mask;
+
+  const wrap = el("div", "ag-modal");
+  wrap.id = "ag-model";
+  const card = el("div", "ag-modal-card");
+  card.setAttribute("role", "dialog");
+  card.setAttribute("aria-modal", "true");
+  card.setAttribute("aria-label", "模型接入");
+  card.appendChild(el("h2", "ag-modal-title", "模型接入"));
+  card.appendChild(el("p", "ag-modal-hint",
+    "用你自己的 API key。它只写进本机的 ~/.genie/model.json（0600），不回显，也不进任何日志。"));
+  if (reason) card.appendChild(el("p", "ag-modal-hint warn", reason));
+  if (env.length) card.appendChild(el("p", "ag-modal-hint warn",
+    "环境变量正在覆盖：" + env.join(" / ") + " —— 改文件不会生效，先去掉它。"));
+
+  const field = (label, id, type, value, placeholder) => {
+    const lab = el("label", "ag-modal-field");
+    lab.appendChild(el("span", "", label));
+    const inp = document.createElement("input");
+    inp.id = id;
+    inp.type = type;
+    inp.value = value || "";
+    if (placeholder) inp.placeholder = placeholder;
+    inp.spellcheck = false;
+    lab.appendChild(inp);
+    return lab;
+  };
+  card.appendChild(field("Base URL", "ag-m-url", "text",
+    modelCfg && modelCfg.base_url, "https://api.deepseek.com/v1"));
+  card.appendChild(field("模型", "ag-m-name", "text",
+    modelCfg && modelCfg.model, "deepseek-flash"));
+  card.appendChild(field("API Key", "ag-m-key", "password", "",
+    mask ? "已保存 " + mask + "（留空 = 不改）" : "sk-…"));
+
+  const row = el("div", "ag-modal-actions");
+  const cancel = el("button", "ag-modal-btn", "取消");
+  cancel.type = "button";
+  const save = el("button", "ag-modal-btn primary", "保存");
+  save.type = "button";
+  row.appendChild(cancel);
+  row.appendChild(save);
+  card.appendChild(row);
+  wrap.appendChild(card);
+
+  const close = () => wrap.remove();
+  cancel.addEventListener("click", close);
+  wrap.addEventListener("click", (e) => { if (e.target === wrap) close(); });
+  document.addEventListener("keydown", function esc(e) {
+    if (e.key !== "Escape") return;
+    document.removeEventListener("keydown", esc);
+    close();
+  });
+
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try {
+      modelCfg = await post("/model", {
+        base_url: $("ag-m-url").value.trim(),
+        model: $("ag-m-name").value.trim(),
+        api_key: $("ag-m-key").value.trim(),
+      });
+      const ok = modelCfg && modelCfg.configured;
+      close();
+      const gear = $("ag-rail-set");
+      if (gear) gear.classList.toggle("warn", !ok);
+      toast(ok ? "模型接入已保存" : "还差字段没填（三项都要）", ok ? "ok" : "err");
+      if (ok) sig = "";               /* 下一拍重画（失败行会消失） */
+    } catch (e) {
+      save.disabled = false;
+      toast("保存失败：" + (e && e.message || e), "err");
+    }
+  });
+
+  $("agent-body").appendChild(wrap);
+  const first = $("ag-m-url");
+  if (first) first.focus();
 }
 
 /* 进页面时：这个 case 里有 campaign 就把它露出来（站长 2026-12-08：刷新后

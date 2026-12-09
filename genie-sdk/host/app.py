@@ -31,7 +31,7 @@ from .campaign import campaign, say as campaign_say, start as campaign_start, \
     stop as campaign_stop, current as campaign_current, \
     sessions as campaign_sessions, new_session as campaign_new_session, \
     select as campaign_select, rename_session as campaign_rename, \
-    delete_session as campaign_delete
+    delete_session as campaign_delete, any_running as campaign_running
 from .script import ScriptState
 # archive is stdlib-only (zipfile + json): the one home of the run-history
 # read face — the host purity rule bans genie.core *except* archive
@@ -241,8 +241,8 @@ class App:
     """
 
     def __init__(self, workspace, *, gateway_url=None, port: int = 0,
-                 plate_path=None, cred_path=None, worker_cmd=None,
-                 state_path=None):
+                 plate_path=None, cred_path=None, model_path=None,
+                 worker_cmd=None, state_path=None):
         self.state_path = str(state_path) if state_path else None
         # 持久化的 workspace 优先（唯一锚）；没有才退回调用方给的目录（= 进程 cwd）。
         # state_path=None = 不读写持久化（测试/内嵌用）。
@@ -252,6 +252,7 @@ class App:
         self.port_hint = port
         self.plate_path = str(plate_path) if plate_path else DEFAULT_PLATE
         self.cred_path = str(cred_path) if cred_path else cred.DEFAULT_PATH
+        self.model_path = str(model_path) if model_path else cred.MODEL_PATH
         self.worker_cmd = worker_cmd
         self.token = secrets.token_hex(16)          # local session token (per-start random)
         self.worker_token = secrets.token_hex(16)   # random at spawn
@@ -430,6 +431,12 @@ class _RouteHandler(BaseHTTPRequestHandler):
         if path.startswith("/session/"):
             if self.headers.get(SESSION_TOKEN_HEADER) != app.token:
                 return self._json(401, {"error": "session token required"})
+            if path == "/session/model":
+                # 模型 key 是**人的**配置，不是 agent 的动词：外部 harness 走
+                # /session/* 拿不到它，也不许改它（Q141 两扇门的边界）。
+                return self._json(403, {"error": (
+                    "the model key is the human's — set it in Studio "
+                    "(Agent panel → Settings)")})
             return self._verbs(app, method,
                                path[len("/session"):] or "/", parsed)
         if method == "POST":                        # cross-site guard on the browser surface (same-origin sends none)
@@ -475,6 +482,8 @@ class _RouteHandler(BaseHTTPRequestHandler):
             if path == "/workspace":                # the live home (the open doc's
                 return self._json(200,              # directory, else workspace) —
                     {"root": app._doc_dir()})       # external/agent read; no GUI display
+            if path == "/model":                    # the user's own model access
+                return self._json(200, _model_view(app))
             if path == "/sessions":                 # the rail: conversations in
                 return self._json(200,              # this workspace (Q141 M4n)
                     {"sessions": campaign_sessions(app.workspace),
@@ -572,6 +581,8 @@ class _RouteHandler(BaseHTTPRequestHandler):
             app.script = ScriptState(target)        # script.py 跟随（项目语义）
             write_host_workspace(app.state_path, target)   # 下次启动就落这儿
             return self._json(200, {"ok": True, "root": app.workspace})
+        if path == "/model":                        # save the human's own key
+            return self._json(200, _model_save(app, body))
         if path == "/sessions/new":                 # start an empty conversation
             return self._json(200, {"ok": True,
                                     "session": campaign_new_session(app.workspace)})
@@ -588,6 +599,15 @@ class _RouteHandler(BaseHTTPRequestHandler):
             res = campaign_select(app.workspace,
                                   str((body or {}).get("session") or ""))
             return self._json(200 if res.get("ok") else 400, res)
+        if path in ("/campaign/start", "/campaign/say", "/campaign/inbox"):
+            # 起一班要模型接入（用户自己的 key）。已在跑时的插话不拦——那时配置
+            # 早就在用了；这一层挡的是"子进程起来 0.3 秒就死、面板毫无回执"的
+            # 那种失败（2026-12-09 实测：装好的客户端打字像没反应）。
+            if not _model_view(app)["configured"] and not campaign_running(app.workspace):
+                return self._json(409, {
+                    "error": ("还差模型接入：在 Agent 面板的「设置」里填你自己的 "
+                              "API key（Base URL / 模型 / API Key 三项）"),
+                    "code": "model"})
         if path == "/campaign/start":               # the panel's Start (Q141 M4b):
             res = campaign_start(                    # one child = `genie agent`
                 app.workspace, str((body or {}).get("task") or ""),
@@ -616,6 +636,43 @@ class _RouteHandler(BaseHTTPRequestHandler):
         if ctype.startswith("text/"):           # bytes go out as-is; only the label gains a charset
             ctype = ctype + "; charset=utf-8"
         self._send(200, data, ctype, no_cache=True)
+
+
+def _model_view(app) -> dict:
+    """The user's own model access, **redacted**: the key never leaves the disk.
+
+    ``configured`` = all three fields present (file or env); ``env`` names the
+    env fields overriding the file, so the dialog can say why a save looks
+    ignored. ``key_mask`` is the only form the browser ever sees.
+    """
+    cfg = cred.load_model(path=app.model_path)
+    key = str(cfg.get("api_key") or "")
+    return {
+        "configured": all(str(cfg.get(k) or "").strip()
+                          for k in ("base_url", "api_key", "model")),
+        "base_url": str(cfg.get("base_url") or ""),
+        "model": str(cfg.get("model") or ""),
+        "key_mask": (key[:4] + "…" + key[-4:]) if len(key) > 10 else ("…" if key else ""),
+        "env": [k for k, env in cred.MODEL_ENV.items() if os.environ.get(env)],
+    }
+
+
+def _model_save(app, body) -> dict:
+    """Merge what the dialog sent into the model file (0600; one writer).
+
+    An empty field keeps what is there — the dialog shows the key only masked,
+    so it cannot round-trip a value; it sends what the human retyped. The file
+    is merged from disk (not ``load_model``): env vars are dev-only and must
+    not be baked in by a save.
+    """
+    cfg = cred.load_model_file(path=app.model_path)
+    for field in ("base_url", "model", "api_key"):
+        value = str((body or {}).get(field) or "").strip()
+        if value:
+            cfg[field] = value
+    if cfg:
+        cred.save_model(cfg, path=app.model_path)
+    return _model_view(app)
 
 
 def _page(name: str) -> str:
