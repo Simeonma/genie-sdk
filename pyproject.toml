@@ -73,6 +73,9 @@ genie = ["resources/materials/*.yml", "resources/structures/*.py",
          # 本地 editable 掩盖；门的静态对账已改成"static/ 下所有文件"）
          "static/brand/*", "static/assets/icons/*.png",
          "agent/*.md", "agent/presets/*.md",
+         # reference dishes (Q143): the presets point at them by path and the
+         # brain reads one on demand — the pointer is dead without the file.
+         "agent/school/disciplines/*.md",
          "manual/*.md"]
 
 [tool.pytest.ini_options]

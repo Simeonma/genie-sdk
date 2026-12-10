@@ -73,11 +73,12 @@ TOOLS = [
             "required": ["path"]}}},
     {"type": "function", "function": {
         "name": "switch",
-        "description": "END THIS SHIFT: hand over to a successor preset with one "
-                       "line of handoff (what is settled / what is next / evidence).",
+        "description": "END THIS SHIFT: hand over to a successor preset with the "
+                       "four-field handoff (ROOT / SETTLED / TRIED / NEXT).",
         "parameters": {"type": "object", "properties": {
             "to": {"type": "string", "description": "successor preset id"},
-            "handoff": {"type": "string", "description": "one line"}},
+            "handoff": {"type": "string",
+                        "description": "ROOT (task verbatim) / SETTLED / TRIED / NEXT"}},
             "required": ["to", "handoff"]}}},
     {"type": "function", "function": {
         "name": "deliver",
@@ -111,7 +112,7 @@ Preset: {name}
 
 ## Closing
 A shift ends only through a tool call:
-- `switch(to=<preset>, handoff=<one line>)` — hand over to a successor;
+- `switch(to=<preset>, handoff=<ROOT / SETTLED / TRIED / NEXT>)` — hand over;
 - `deliver(report=<answer with evidence>)` — the campaign is done.
 Never state a number you did not read back from the session. If a run fails,
 quote the error and adapt; do not invent results.

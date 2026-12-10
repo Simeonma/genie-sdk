@@ -1,14 +1,14 @@
 """genie.agent.loop — the shift loop (Q141, M1).
 
 A **shift** is one clean model session with one preset. The shift ends with
-exactly two verbs: ``Switch`` (hand over to a successor preset, one line of
+exactly two verbs: ``Switch`` (hand over to a successor preset, four-field
 handoff) or ``Deliver`` (report to the human, the campaign is over). The
 brain picks its successor; the loop only checks the allow list.
 
 Long-horizon = everything lives on disk under ``<case>/agent/``::
 
     task.md                     the requirement (written once)
-    handoff.md                  one line, overwritten at each switch
+    handoff.md                  ROOT / SETTLED / TRIED / NEXT, overwritten at each switch
     shifts/0001/preset.md       the preset used, verbatim (provenance)
     shifts/0001/transcript.jsonl
     shifts/0001/close.json      {"verb": "switch"|"deliver", ...}
@@ -59,7 +59,7 @@ class Read:
 
 @dataclass(frozen=True)
 class Switch:
-    """Hand this shift over: the successor preset + one line of handoff."""
+    """Hand this shift over: the successor preset + the four-field handoff."""
     to: str
     handoff: str
     thought: str = ""
@@ -394,7 +394,7 @@ def _switch_problem(action: Switch, preset: Preset, preset_map: dict) -> str | N
         return (f"switch target {action.to!r} is not on this preset's allow list "
                 f"({', '.join(preset.allow)})")
     if not action.handoff.strip():
-        return "switch needs a one-line handoff (what is settled, what is next)"
+        return "switch needs a handoff (ROOT / SETTLED / TRIED / NEXT)"
     return None
 
 
