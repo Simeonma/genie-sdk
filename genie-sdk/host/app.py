@@ -22,6 +22,8 @@ import mimetypes
 import os
 import secrets
 import threading
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlparse
@@ -431,9 +433,10 @@ class _RouteHandler(BaseHTTPRequestHandler):
         if path.startswith("/session/"):
             if self.headers.get(SESSION_TOKEN_HEADER) != app.token:
                 return self._json(401, {"error": "session token required"})
-            if path == "/session/model":
+            if path == "/session/model" or path.startswith("/session/model/"):
                 # 模型 key 是**人的**配置，不是 agent 的动词：外部 harness 走
-                # /session/* 拿不到它，也不许改它（Q141 两扇门的边界）。
+                # /session/* 拿不到它、不许改它，也不许借 host 当探测代理
+                # （/session/model/discover 会带着用户的 key 去连任意端点）。
                 return self._json(403, {"error": (
                     "the model key is the human's — set it in Studio "
                     "(Agent panel → Settings)")})
@@ -583,6 +586,9 @@ class _RouteHandler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "root": app.workspace})
         if path == "/model":                        # save the human's own key
             return self._json(200, _model_save(app, body))
+        if path == "/model/discover":               # "获取可用模型" (the human's
+            res = _model_discover(app, body)        # own key; never echoed)
+            return self._json(200 if "models" in res else 400, res)
         if path == "/sessions/new":                 # start an empty conversation
             return self._json(200, {"ok": True,
                                     "session": campaign_new_session(app.workspace)})
@@ -673,6 +679,44 @@ def _model_save(app, body) -> dict:
     if cfg:
         cred.save_model(cfg, path=app.model_path)
     return _model_view(app)
+
+
+def _model_discover(app, body) -> dict:
+    """``GET {base_url}/models`` — the "获取可用模型" button (DSH: discoverModels).
+
+    The draft fields win (the human may be typing a key for the first time);
+    otherwise the stored ones are used. The key goes into one Authorization
+    header and nowhere else: not into the reply, not into a log line.
+    """
+    cfg = cred.load_model(path=app.model_path)
+    base = str((body or {}).get("base_url") or cfg.get("base_url") or "").strip().rstrip("/")
+    key = str((body or {}).get("api_key") or cfg.get("api_key") or "").strip()
+    if not base:
+        return {"error": "还没有 Base URL"}
+    if not key:
+        return {"error": "还没有 API Key"}
+    req = urllib.request.Request(base + "/models",
+                                 headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            payload = json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")[:200]
+        return {"error": f"端点回了 HTTP {e.code}：{detail}"}
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return {"error": f"连不上 {base}（{type(e).__name__}: {e}）"}
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if rows is None and isinstance(payload, dict):
+        rows = payload.get("models")
+    ids = []
+    for row in rows or []:
+        if isinstance(row, dict):
+            name = str(row.get("id") or row.get("name") or "").strip()
+        else:
+            name = str(row or "").strip()
+        if name:
+            ids.append(name)
+    return {"models": sorted(set(ids)), "base_url": base}
 
 
 def _page(name: str) -> str:

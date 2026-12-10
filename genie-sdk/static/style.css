@@ -2241,6 +2241,24 @@ body.auth-locked #v2-conn { background: transparent; }
 .ag-modal-btn:hover { background: var(--ag-hover); }
 .ag-modal-btn.primary { border-color: var(--ag-blue); background: var(--ag-blue); color: #fff; }
 .ag-modal-btn.primary:hover { filter: brightness(1.05); }
+.ag-modal-sec { margin: 2px 0 0; font-size: 12px; font-weight: 600; color: var(--ag-secondary); }
+.ag-modal-inline { display: flex; gap: 8px; }
+.ag-modal-inline input { flex: 1 1 auto; min-width: 0; }
+.ag-modal-field select { height: 32px; padding: 0 8px; border-radius: 8px;
+  border: 0.5px solid var(--ag-line1); background: #fff; color: var(--ag-ink);
+  font: 13px/30px var(--ag-font); outline: none; }
+.ag-modal-field select:focus { border-color: var(--ag-blue);
+  box-shadow: 0 0 0 2px rgba(65, 118, 230, 0.18); }
+.ag-pick-card { width: min(420px, calc(100% - 48px)); max-height: 72%; }
+.ag-pick-q { height: 32px; padding: 0 10px; border-radius: 8px;
+  border: 0.5px solid var(--ag-line1); font: 13px/32px var(--ag-font); outline: none; }
+.ag-pick-list { overflow: auto; display: flex; flex-direction: column; gap: 2px;
+  min-height: 60px; max-height: 46vh; }
+.ag-pick-row { text-align: left; border: 0; background: transparent; cursor: pointer;
+  font: 12px/26px var(--ag-mono); color: var(--ag-ink); padding: 0 8px; border-radius: 8px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-pick-row:hover { background: var(--ag-hover); }
+.ag-pick-empty { padding: 8px; font-size: 12px; color: var(--ag-tertiary); }
 
 /* 每个页签一条 ribbon：页内**单行组**（内容顶对齐、组名钉底），窄窗横滑
    不换行——单行组之间不再有"掉到第二行"的错位。页高固定，切页不跳。 */

@@ -10,7 +10,7 @@ from __future__ import annotations
 import sys
 
 from . import run_code
-from .loop import ShiftError, run_case
+from .loop import ShiftError, replay_messages, run_case
 from .model import ChatModel, ModelConfig, ModelError
 
 __all__ = ["StudioSession", "main"]
@@ -100,37 +100,14 @@ def _replay(root):
     trailing ``request`` is harmless: its messages are in the rebuilt list, and
     the model will simply be asked again.
     """
-    import json
     from pathlib import Path
 
-    sd = None
-    for p in sorted((Path(root) / "shifts").glob("[0-9][0-9][0-9][0-9]"),
-                    key=lambda x: x.name):
-        sd = p
-    if sd is None:
+    sds = sorted((Path(root) / "shifts").glob("[0-9][0-9][0-9][0-9]"),
+                 key=lambda x: x.name)
+    if not sds:
         return None, []
-    f = sd / "model.jsonl"
-    if not f.is_file():
-        return None, []
-    messages = []
-    for line in f.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if ev.get("ev") not in ("request", "call"):
-            continue
-        appended = ev.get("appended") or []
-        if appended and appended[0].get("role") == "system":
-            messages = list(appended)        # a shift always starts with system
-        else:
-            messages.extend(appended)
-    if not messages:
-        return None, []
-    return int(sd.name), messages
+    messages = replay_messages(sds[-1])
+    return (int(sds[-1].name), messages) if messages else (None, [])
 
 
 def _recorder(root):

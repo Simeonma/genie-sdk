@@ -294,6 +294,11 @@ def _project(workspace, sid) -> dict:
                     continue
                 if ev.get("ev") == "open" and not shift["preset"]:
                     shift["preset"] = ev.get("preset")
+                if ev.get("ev") == "resume":
+                    # 续班（Q142：人的一句话续同一班）是记账，不是给用户看的动作；
+                    # 面板上它不该变成一张空卡片。
+                    shift["preset"] = shift["preset"] or ev.get("preset")
+                    continue
                 shift["actions"].append({k: _clip(k, v) for k, v in ev.items()
                                          if k in _FEED_KEYS})
         cl = sd / "close.json"

@@ -28,6 +28,14 @@ const reading = new Map();     /* session id → {top, pinned}（切回来时恢
 let shownSession = null;
 let modelCfg = null;           /* GET /model 的投影：configured / base_url / model / key_mask / env */
 
+/* 提供商 = 一张"把 base_url 填好"的快捷表（DSH 的目录提供商在这里只剩三家：
+   契约只有 OpenAI 兼容三键，多一个下拉只是省一次手抄地址）。 */
+const PROVIDERS = [
+  { id: "deepseek", label: "DeepSeek", url: "https://api.deepseek.com/v1" },
+  { id: "openai", label: "OpenAI", url: "https://api.openai.com/v1" },
+  { id: "custom", label: "自定义（OpenAI 兼容）", url: "" },
+];
+
 function el(tag, cls, text) {
   const d = document.createElement(tag);
   if (cls) d.className = cls;
@@ -788,17 +796,80 @@ function openModel(reason) {
     lab.appendChild(inp);
     return lab;
   };
-  card.appendChild(field("Base URL", "ag-m-url", "text",
-    modelCfg && modelCfg.base_url, "https://api.deepseek.com/v1"));
-  card.appendChild(field("模型", "ag-m-name", "text",
-    modelCfg && modelCfg.model, "deepseek-flash"));
+  /* DSH 的顺序：主字段是密钥，连接参数在下面。提供商只负责把 base_url 填好，
+     改打法是改地址，不是多一个"注册"动作。 */
   card.appendChild(field("API Key", "ag-m-key", "password", "",
     mask ? "已保存 " + mask + "（留空 = 不改）" : "sk-…"));
+  card.appendChild(el("div", "ag-modal-sec", "连接"));
+
+  const provLab = el("label", "ag-modal-field");
+  provLab.appendChild(el("span", "", "提供商"));
+  const prov = document.createElement("select");
+  prov.id = "ag-m-provider";
+  for (const p of PROVIDERS) {
+    const o = document.createElement("option");
+    o.value = p.id;
+    o.textContent = p.label;
+    prov.appendChild(o);
+  }
+  const known = PROVIDERS.find((p) => p.url && modelCfg && p.url === modelCfg.base_url);
+  prov.value = known ? known.id : "custom";
+  prov.addEventListener("change", () => {
+    const p = PROVIDERS.find((x) => x.id === prov.value);
+    const urlEl = $("ag-m-url");
+    if (!p || !p.url || !urlEl) return;
+    const cur = urlEl.value.trim();
+    /* 只在"空着、或还是某个预设"时覆盖——人手填过的地址不被下拉清掉 */
+    if (!cur || PROVIDERS.some((x) => x.url && x.url === cur)) urlEl.value = p.url;
+  });
+  provLab.appendChild(prov);
+  card.appendChild(provLab);
+
+  card.appendChild(field("Base URL", "ag-m-url", "text",
+    modelCfg && modelCfg.base_url, "https://api.deepseek.com/v1"));
+
+  const modelLab = el("label", "ag-modal-field");
+  modelLab.appendChild(el("span", "", "模型"));
+  const modelRow = el("div", "ag-modal-inline");
+  const nameIn = document.createElement("input");
+  nameIn.id = "ag-m-name";
+  nameIn.type = "text";
+  nameIn.value = (modelCfg && modelCfg.model) || "";
+  nameIn.placeholder = "deepseek-flash";
+  nameIn.spellcheck = false;
+  const fetchBtn = el("button", "ag-modal-btn", "获取可用模型");
+  fetchBtn.id = "ag-m-fetch";
+  fetchBtn.type = "button";
+  fetchBtn.title = "问端点它提供哪些模型，并从列表里挑一个";
+  fetchBtn.addEventListener("click", async () => {
+    fetchBtn.disabled = true;
+    fetchBtn.textContent = "获取中…";
+    try {
+      const res = await post("/model/discover", {
+        base_url: $("ag-m-url").value.trim(),
+        api_key: $("ag-m-key").value.trim(),
+      });
+      const models = (res && res.models) || [];
+      if (!models.length) toast("端点没返回可用模型", "err");
+      else openPicker(models);
+    } catch (e) {
+      toast("获取失败：" + (e && e.message || e), "err");
+    } finally {
+      fetchBtn.disabled = false;
+      fetchBtn.textContent = "获取可用模型";
+    }
+  });
+  modelRow.appendChild(nameIn);
+  modelRow.appendChild(fetchBtn);
+  modelLab.appendChild(modelRow);
+  card.appendChild(modelLab);
 
   const row = el("div", "ag-modal-actions");
   const cancel = el("button", "ag-modal-btn", "取消");
+  cancel.id = "ag-m-cancel";
   cancel.type = "button";
   const save = el("button", "ag-modal-btn primary", "保存");
+  save.id = "ag-m-save";
   save.type = "button";
   row.appendChild(cancel);
   row.appendChild(save);
@@ -835,8 +906,57 @@ function openModel(reason) {
   });
 
   $("agent-body").appendChild(wrap);
-  const first = $("ag-m-url");
+  const first = $("ag-m-key");
   if (first) first.focus();
+}
+
+/* "获取可用模型"的回复 = 可搜索列表（DSH: 回复开选择器，点一下才写进草稿）。
+   我们只用一个模型，所以单选，点行即回填。 */
+function openPicker(models) {
+  if ($("ag-model-pick")) return;
+  const wrap = el("div", "ag-modal");
+  wrap.id = "ag-model-pick";
+  const card = el("div", "ag-modal-card ag-pick-card");
+  card.appendChild(el("h2", "ag-modal-title", "可用模型（" + models.length + "）"));
+  const q = document.createElement("input");
+  q.id = "ag-pick-q";
+  q.className = "ag-pick-q";
+  q.placeholder = "搜索模型 id";
+  q.spellcheck = false;
+  card.appendChild(q);
+  const list = el("div", "ag-pick-list");
+  const paint = () => {
+    const needle = q.value.trim().toLowerCase();
+    list.innerHTML = "";
+    let n = 0;
+    for (const id of models) {
+      if (needle && !id.toLowerCase().includes(needle)) continue;
+      n += 1;
+      const row = el("button", "ag-pick-row", id);
+      row.type = "button";
+      row.title = id;
+      row.addEventListener("click", () => {
+        const target = $("ag-m-name");
+        if (target) target.value = id;
+        wrap.remove();
+      });
+      list.appendChild(row);
+    }
+    if (!n) list.appendChild(el("div", "ag-pick-empty", "没有匹配的模型"));
+  };
+  q.addEventListener("input", paint);
+  paint();
+  card.appendChild(list);
+  const row = el("div", "ag-modal-actions");
+  const cancel = el("button", "ag-modal-btn", "取消");
+  cancel.type = "button";
+  cancel.addEventListener("click", () => wrap.remove());
+  row.appendChild(cancel);
+  card.appendChild(row);
+  wrap.appendChild(card);
+  wrap.addEventListener("click", (e) => { if (e.target === wrap) wrap.remove(); });
+  $("agent-body").appendChild(wrap);
+  q.focus();
 }
 
 /* 进页面时：这个 case 里有 campaign 就把它露出来（站长 2026-12-08：刷新后

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .preset import Preset, PresetError, available as _available
+from .preset import parse as _parse_preset
 
 __all__ = ["Exec", "Read", "Switch", "Deliver", "ShiftError", "run_case",
            "agent_dir", "shifts", "handoff_text", "read_document"]
@@ -106,6 +107,35 @@ def _last_close(root) -> dict | None:
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def replay_messages(sd: Path) -> list[dict]:
+    """One shift's model context, rebuilt from its write-ahead log (model.jsonl).
+
+    A ``request`` line carries the messages **appended since the previous line**
+    (the request is a superset of the last one), so the file replays by
+    concatenation; a ``call`` line is the same shape from an older writer.
+    """
+    f = Path(sd) / "model.jsonl"
+    if not f.is_file():
+        return []
+    messages: list[dict] = []
+    for line in f.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("ev") not in ("request", "call"):
+            continue
+        appended = ev.get("appended") or []
+        if appended and appended[0].get("role") == "system":
+            messages = list(appended)        # a shift always starts with system
+        else:
+            messages.extend(appended)
+    return messages
 
 
 def _log(fh, ev: str, **fields) -> None:
@@ -191,6 +221,25 @@ def run_case(root, session, brain, *, task: str | None = None,
         open_shift = sd
     # 上次被中断（有班次但没有 close）→ 接着它跑（同一条对话，上下文原样）
     resume_shift, resume_messages = resume if resume else (None, [])
+    # 人的一句话**不新开班**（站长 2026-12-10 拍）：交过班、交付过之后用户再说话，
+    # 回到最后一次开班的那条会话里继续说，preset 还是那一班的——不然用户每说一句
+    # 就被重置回第一班，等于把长程对话拆成一问一答。
+    all_shifts = shifts(case)
+    tail = all_shifts[-1] if all_shifts else None
+    resume_tail = False
+    resume_report = ""
+    tail_close: dict | None = None
+    if tail is not None and (tail / "close.json").is_file():
+        try:
+            tail_close = json.loads((tail / "close.json").read_text(encoding="utf-8"))
+        except ValueError:
+            tail_close = None
+    # 交班（switch）除外：接班的那一班还没跑，人的话不能把它顶掉。
+    if task is not None and tail is not None and (tail_close or {}).get("verb") != "switch":
+        resume_report = _last_report(case)   # 关掉的 close 会被删，正文先留一份
+        open_shift = tail
+        resume_tail = True
+        (tail / "close.json").unlink(missing_ok=True)       # 这一班重新开着
     if last and last.get("verb") == "deliver" and not _has_unread(case):
         # 这一轮已交付、也没人再说话：幂等返回（CLI 重跑不空转）
         return {"report": last.get("report"), "shifts": len(shifts(case)),
@@ -203,20 +252,37 @@ def run_case(root, session, brain, *, task: str | None = None,
         if preset is None:
             raise ShiftError(f"unknown preset {next_preset!r} "
                              f"(known: {', '.join(sorted(preset_map))})")
-        continuing = bool(open_shift) and resume_shift == int(open_shift.name)
+        continuing = bool(open_shift) and (
+            resume_tail or resume_shift == int(open_shift.name))
         n = int(open_shift.name) if continuing else len(shifts(case)) + 1
         sd = adir / "shifts" / f"{n:04d}"
         if continuing:
             if not (sd / "preset.md").is_file():
                 _write(sd / "preset.md", preset.text)
+            else:
+                # 续跑用**这一班自己落的快照**：人的话不换班，也就不换 preset。
+                try:
+                    preset = _parse_preset(
+                        (sd / "preset.md").read_text(encoding="utf-8"),
+                        source="preset.md")
+                except PresetError:
+                    pass                     # 快照坏了就用计划里那个，不炸
         else:
             sd.mkdir(parents=True)
             _write(sd / "preset.md", preset.text)           # provenance, verbatim
+        open_shift = None                    # 只续这一次；下一班由 brain 决定
+        resume_tail = False
 
+        previous = _last_report(case)
+        if continuing and not previous:
+            # 续的那一班：它的 close 刚被删掉（重新开着），上一轮的交付正文在内存里。
+            # 只给这一班；之后由 brain 开的新班只看盘上的 close（否则会把旧报告
+            # 当成"上一轮"，2026-12-10 审计实测到过）。
+            previous = resume_report
         ctx = {"shift": n, "preset": preset, "task": task_text,
                "handoff": handoff_text(case), "observations": [], "inbox": [],
-               "previous": _last_report(case),
-               "resume": resume_messages if continuing else None}
+               "previous": previous,
+               "resume": (resume_messages or replay_messages(sd)) if continuing else None}
         seen_file = adir / "inbox.seen"
         seen = int(seen_file.read_text(encoding="utf-8") or 0) if seen_file.is_file() else 0
         mode = "a" if continuing else "w"
