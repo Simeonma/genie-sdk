@@ -1,16 +1,3 @@
-
-/* 对象 / 文件 / 控制 / 视图 图标（2026-11-24 定型；后续 Study/视图族续补）。
- *
- * 两路来源，同一个入口 previewEl():
- *   1) PNG 素材：static/assets/icons/<key>.png（3D 渲染那套 = 对象族；
- *      2D 浅色那套 = 文件/控制/视图）——绝大多数 key 走这条；
- *   2) 内联 SVG 回退：还没有成品的 7 个 key（layout / params / domain /
- *      视图 proj·wire·ruler·shot）继续用旧线条图，功能不丢。
- *
- * 全部素材统一用界面 accent #1F62B0；控制与视图是"裸记号、无卡片底"
- * （遵 style.css「按钮不带盒」）。语义由按钮 aria-label / 相邻文本承担，
- * 图标本身一律 aria-hidden。用法：btn.appendChild(previewEl("box"))
- */
 "use strict";
 
 export const GEO_TYPE_LABEL = {
@@ -19,54 +6,18 @@ export const GEO_TYPE_LABEL = {
   polygon_z: "Polygon", polygon_swept: "Swept",
 };
 
-/* key → 素材相对路径（相对 index.html 所在目录） */
-export const ICON_SRC = {
-  "materials": "/static/assets/icons/materials.png",
-  "mat_const": "/static/assets/icons/mat_const.png",
-  "mat_lorentz": "/static/assets/icons/mat_lorentz.png",
-  "mat_library": "/static/assets/icons/mat_library.png",
-  "mon_time": "/static/assets/icons/mon_time.png",
-  "mon_freq": "/static/assets/icons/mon_freq.png",
-  "mon_index": "/static/assets/icons/mon_index.png",
-  "mon_mode": "/static/assets/icons/mon_mode.png",
-  "soft_source": "/static/assets/icons/soft_source.png",
-  "plane_wave": "/static/assets/icons/plane_wave.png",
-  "gaussian_beam": "/static/assets/icons/gaussian_beam.png",
-  "mode": "/static/assets/icons/mode.png",
-  "box": "/static/assets/icons/box.png",
-  "sphere": "/static/assets/icons/sphere.png",
-  "cylinder": "/static/assets/icons/cylinder.png",
-  "ring_z": "/static/assets/icons/ring_z.png",
-  "ngon_z": "/static/assets/icons/ngon_z.png",
-  "polygon_z": "/static/assets/icons/polygon_z.png",
-  "polygon_swept": "/static/assets/icons/polygon_swept.png",
-  "structure": "/static/assets/icons/structure.png",
-  /* Study 族（2026-12-03）：抽象流程对象，石墨灰玻璃 + 品牌蓝发光——
-   * 不占色相，与四族有色对象靠"无彩 + 形状"区分（DECISIONS Q66）。 */
-  "analysis": "/static/assets/icons/analysis.png",
-  "sweep": "/static/assets/icons/sweep.png",
-  "parameters": "/static/assets/icons/parameters.png",
-  "pso": "/static/assets/icons/pso.png",
-  "file_new": "/static/assets/icons/file_new.png",
-  "file_open": "/static/assets/icons/file_open.png",
-  "file_save": "/static/assets/icons/file_save.png",
-  "file_save_as": "/static/assets/icons/file_save_as.png",
-  "file_workspace": "/static/assets/icons/file_workspace.png",
-  "play": "/static/assets/icons/play.png",
-  /* 结果态按钮（2026-12-03）：从结果视图回到设置 = 朝左实心三角。
-   * 与 play 是同一枚零件的镜像，成对使用。2026-12-05 Q127：结果态的
-   * 工具栏 Run 与脚本头 Run 都换成这枚 Edit，按回编辑后恢复 Run。 */
-  "switch_back": "/static/assets/icons/switch_back.png",
-  "build": "/static/assets/icons/build.png",
-  "edit_mode": "/static/assets/icons/edit_mode.png",
-  "mesh": "/static/assets/icons/mesh.png",
-  "solver_fdtd": "/static/assets/icons/solver_fdtd.png",
-  "solver_mode": "/static/assets/icons/solver_mode.png",
-  "view_fit": "/static/assets/icons/view_fit.png",
-  "view_section": "/static/assets/icons/view_section.png",
-  "view_xray": "/static/assets/icons/view_xray.png",
-  "ellipse_z": "/static/assets/icons/cylinder.png",
-};
+/* key → 素材相对路径（相对 index.html 所在目录）；ellipse_z 借用 cylinder 的素材 */
+const PNG = (key) => `/static/assets/icons/${key}.png`;
+export const ICON_SRC = Object.fromEntries([
+  "materials", "mat_const", "mat_lorentz", "mat_library",
+  "mon_time", "mon_freq", "mon_index", "mon_mode",
+  "soft_source", "plane_wave", "gaussian_beam", "mode",
+  "box", "sphere", "cylinder", "ring_z", "ngon_z", "polygon_z", "polygon_swept",
+  "structure", "analysis", "sweep", "parameters", "pso",
+  "file_new", "file_open", "file_save", "file_save_as", "file_workspace",
+  "play", "switch_back", "build", "edit_mode", "mesh", "solver_fdtd", "solver_mode",
+  "view_fit", "view_section", "view_xray", "ellipse_z",
+].map((key) => [key, PNG(key === "ellipse_z" ? "cylinder" : key)]));
 
 /* 还没有成品素材、继续用内联 SVG 的 7 个 key */
 export const PREVIEW_PATHS = {
@@ -81,7 +32,6 @@ export const PREVIEW_PATHS = {
 
 export const _previewCache = {};
 
-/* PNG 素材 → <img>（缓存后 clone，避免重复解码） */
 function _imgEl(key) {
   let el = _previewCache["img:" + key];
   if (!el) {
@@ -96,7 +46,6 @@ function _imgEl(key) {
   return el.cloneNode(false);
 }
 
-/* 内联 SVG 回退 → 解析一次后 clone */
 function _svgEl(key) {
   if (!_previewCache[key]) {
     _previewCache[key] = new DOMParser()
@@ -107,27 +56,9 @@ function _svgEl(key) {
   return pv;
 }
 
-/* 取一个图标元素：优先 PNG 素材，其次内联 SVG，彻底未知才退到 box 的素材。
- * 两条路径都 aria-hidden（语义由按钮 aria-label / 相邻文本承担）。 */
+// 取一个图标元素：优先 PNG 素材，其次内联 SVG，彻底未知才退到 box 的素材。
 export function previewEl(key) {
   if (ICON_SRC[key]) return _imgEl(key);
   if (PREVIEW_PATHS[key]) return _svgEl(key);
   return _imgEl("box");
 }
-
-(function installPreviewDefs() {
-  if (!document.body) return;
-  if (document.getElementById("preview-defs-sprite")) return;
-  const NS = "http://www.w3.org/2000/svg";
-  const sprite = document.createElementNS(NS, "svg");
-  sprite.id = "preview-defs-sprite";
-  sprite.setAttribute("aria-hidden", "true");
-  sprite.setAttribute("focusable", "false");
-  sprite.style.cssText = "position:absolute;width:0;height:0;overflow:hidden";
-  for (const src of Object.values(PREVIEW_PATHS)) {
-    const doc = new DOMParser().parseFromString(src, "image/svg+xml");
-    for (const defs of doc.querySelectorAll("defs"))
-      sprite.appendChild(doc.adoptNode(defs.cloneNode(true)));
-  }
-  document.body.prepend(sprite);
-})();

@@ -1,52 +1,4 @@
-"""genie_protocol._wire — the single source of truth for the SimConfig
-wire format (all pydantic models).
-
-> The kernel side is a thin shell (re-exports + resource guards +
-> translate); the SDK and the kernel import the **same class objects** —
-> no synchronization problem exists.
->
-> **Wire-format constants** (FACES / MAX_GPU_PER_RUN / field-name sets)
-> live here with the models; **deployment policy thresholds** (MAX_CELLS
-> / MAX_STEPS / MAX_MONITORS / MAX_MONITOR_SAMPLES) are configuration of
-> the server-side resource guards and stay in the kernel serve layer, out
-> of the SDK.
->
-> Lazy-loading discipline: this module is loaded on demand by this
-> package's ``__init__.py`` ``__getattr__`` — ``import
-> genie_protocol.expr`` must not pull in pydantic.
-
-Example wire-format JSON shape (2.0.1a1 nested house, Q17)::
-
-    {
-      "model": {                       # structure — shared by every solver
-        "materials": [{"name": "sio2", "type": "const", "eps": 2.10}],
-        "geometry":  [{"type": "box", "material": "sio2", "priority": 1,
-                       "center": [0, 0, 0], "size": [1e-6, 1e-6, 0.2e-6]}],
-        "parameters": {"L": 2e-6}},
-      "solver": "fdtd",                # solver selection (open set; omit = fdtd)
-      "config": {                      # that solver's envelope
-        "domain":   {"center": [0, 0, 0], "size": [2e-6, 2e-6, 2e-6],
-                      "dx": 20e-9,
-                      "total_time": 60e-15, "cfl": 0.9,
-                      "boundary": {"z_min": {"kind": "pml", "layers": 12}}},
-        "mesh":     [{"name": "core", "center": [0, 0, 0],
-                      "size": [0.4e-6, 0.4e-6, 2e-6],
-                      "factor_x": 2, "factor_y": 2}],   # named refine boxes
-        "source":   [{"type": "soft_source", "freq_center": 300e12,
-                      "freq_bw": 60e12,
-                      "name": "s0", "center": [0, 0, -0.3e-6],
-                      "polarization": [1, 0, 0]}],
-        "monitor":  [{"type": "freq", "name": "sp", "center": [0, 0, 0.2e-6],
-                      "size": [0, 0, 0], "field": "Ey",
-                      "freq_center": 300e12, "freq_bw": 120e12,
-                      "freq_n": 200}]},
-      "run": {"n_gpu": 1}              # orchestration-level (top level)
-    }
-
-**Executable content of any kind is forbidden**: models accept only
-numbers/strings/lists/dicts, there is no eval/exec/pickle, and complex
-polarization values are expressed as [re, im] pairs. All values are SI.
-"""
+'genie_protocol._wire — the single source of truth for the SimConfig wire format (all pydantic models).'
 from __future__ import annotations
 
 import math
@@ -70,12 +22,7 @@ from pydantic import (
 
 from ._paramname import param_name_error, valid_param_name
 
-
 def _walk_finite(v, path: str) -> None:
-    """Full isfinite walk over numeric values: floats are checked one
-    by one; containers recurse;
-    None/str/bool/nested models are skipped (models carry this guard
-    themselves)."""
     if v is None or isinstance(v, (bool, str)):
         return
     if isinstance(v, float):
@@ -88,29 +35,11 @@ def _walk_finite(v, path: str) -> None:
         for x in v.values():
             _walk_finite(x, path)
 
-
 # The only exemption to the full isfinite walk: the (nan, nan) sentinel
 # pair of vertices (_ser_vertices_json serializes it as [null,null]).
 _NAN_OK_FIELDS = frozenset({"vertices"})
 
-
 class _StrictModel(BaseModel):
-    """Wire-format discipline: unknown fields are always rejected with
-    422.
-
-    The pydantic default ``extra="ignore"`` would let a misspelled
-    optional field (e.g. ``prioraty``) be **silently dropped** and the
-    simulation run to the end on defaults — silently wrong physics.
-    Strict mode makes all clients (curl/UI/SDK/agent) fail loudly and
-    uniformly.
-
-    Full isfinite over numeric fields: NaN/Inf are always rejected —
-    ``gt/ge`` constraints cannot stop inf (``inf > 0`` holds), and NaN
-    comparisons are all False, caught only incidentally by fields that
-    "happen to have a numeric constraint". The only exemption = the
-    (nan, nan) sentinel pair of ``vertices`` (serialized as
-    [null, null])."""
-
     model_config = ConfigDict(extra="forbid")
 
     @model_validator(mode="after")
@@ -121,27 +50,17 @@ class _StrictModel(BaseModel):
             _walk_finite(getattr(self, name), name)
         return self
 
-
 # ---------------------------------------------------------------------------
 # Wire-format constants (resource guard thresholds stay in the kernel
 # serve layer)
 # ---------------------------------------------------------------------------
 
-
 def _env_int(name: str, default: int) -> int:
-    """Read a positive integer from an environment variable (the
-    canonical source of kernel serve's MAX_CELLS / MAX_STEPS).
-
-    Lower-bound foolproofing: a misconfiguration such as
-    FDTD_MAX_SWEEP_POINTS=-1 would pass through and 422 every request —
-    non-positive values fall back to the default. (The kernel still
-    consumes this helper.)"""
     try:
         v = int(os.environ.get(name, default))
     except (TypeError, ValueError):
         return default
     return v if v >= 1 else default
-
 
 # Cap on GPU cards per job. fdtd serve demand.MAX_RANKS imports the same
 # value — the cap has a single source, and one change takes effect on
@@ -164,19 +83,10 @@ LIBRARY_FIT_DEFAULTS = {
     "maxfev": 5000,
 }
 _FIELD_SET = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz", "all")
-#: the six Yee components — the legal members of a field subset list
-#: (L-66). "all" is str-only; a list containing it is a 422.
 _COMPONENTS = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
 _INDEX_FIELD_SET = ("eps", "mu", "both")
 
-
 def _check_mon_field(v):
-    """time/freq monitor field (L-66): str ("all" | one component —
-    legacy, unchanged) or a subset list. List rules: non-empty, no
-    duplicates, members ∈ the six components, "all" not allowed inside.
-    Round-trip identity — a full-six list is NOT rewritten to "all"
-    (that normalization is the GUI write leg's business, never the
-    wire's)."""
     if isinstance(v, str):
         if v not in _FIELD_SET:
             raise ValueError(f"field {v!r} not in {_FIELD_SET}")
@@ -197,7 +107,6 @@ def _check_mon_field(v):
         seen.add(item)
     return list(v)
 
-
 # ---------------------------------------------------------------------------
 # Basic types
 # ---------------------------------------------------------------------------
@@ -216,7 +125,6 @@ OptVec3 = tuple[Optional[float], Optional[float], Optional[float]]
 # parameters (PoleSpec) are pure scalars: iso (no axis) | axis-mounted
 # ('x'|'y'|'z').
 
-
 def _check_range(v: tuple[float, float]) -> tuple[float, float]:
     lo, hi = float(v[0]), float(v[1])
     if not (hi > lo) or not (math.isfinite(lo) and math.isfinite(hi)):
@@ -225,15 +133,7 @@ def _check_range(v: tuple[float, float]) -> tuple[float, float]:
             f"finite)")
     return (lo, hi)
 
-
 def _check_finite_pos(v):
-    """Per-value guard for the eps/mu family (scalar base + per-axis
-    diagonal named keys): **finite and > 0** (isfinite included: eps=inf
-    passes ">0", would silently build, and then NaN-pollute the whole
-    simulation).  Invalid values fail with an early 422 here instead of at
-    driver time.  (Protocol a16: the positional diagonal and the full
-    tensor form are gone from the wire; a rotated diagonal rides a
-    matrix_frame attribute, so positivity is checked per scalar value.)"""
     if v is None:
         return v
     if not (math.isfinite(v) and v > 0):
@@ -241,15 +141,7 @@ def _check_finite_pos(v):
             f"must be finite and positive, got {v!r}")
     return v
 
-
 def _check_finite_real(v):
-    """Per-value guard for ``eps_inf``/``mu_inf`` (base + per-axis named
-    keys): finite, **any sign**.
-
-    There is no physical requirement that the high-frequency constant be
-    positive — a negative constant is an ordinary rational model and metals
-    routinely fit to one.  Only non-finite values are rejected.
-    """
     if v is None:
         return v
     if not math.isfinite(v):
@@ -257,15 +149,7 @@ def _check_finite_real(v):
             f"must be finite (any sign), got {v!r}")
     return v
 
-
 def _check_hex_color(v):
-    """Material display color (optional): ``#RRGGBB`` / ``RRGGBB``,
-    normalized to the uppercase form prefixed with #.
-
-    A purely presentational field (the 3D view colors by material), not
-    consumed by the solver; invalid values fail early, avoiding the
-    silent drift of "color typo → silent fallback to palette" (same
-    spirit as _StrictModel)."""
     if v is None:
         return v
     s = str(v).strip()
@@ -275,29 +159,14 @@ def _check_hex_color(v):
         raise ValueError(f"color must be '#RRGGBB' or 'RRGGBB', got {v!r}")
     return "#" + s.upper()
 
-
 def _check_pos(v):
-    """omega_0/omega_p > 0 (pole parameters are pure scalars).
-    Finiteness is not checked here: the local pole path already fails
-    early on isfinite at VectorPole construction. gain = omega_p_sq < 0
-    (negative oscillator strength) is accepted semantics, while
-    gamma < 0 (negative damping) is not a gain channel and is
-    hard-rejected by the kernel's ade_coeffs — the schema mirrors
-    current values and invents no guard."""
     if v is None:
         return v
     if not v > 0:
         raise ValueError(f"must be > 0, got {v!r}")
     return v
 
-
 def _check_num(v):
-    """Rational-pole numerator (a0, a1, a2) — coefficients of 1, s, s².
-
-    Finiteness is covered by _StrictModel's isfinite walk. An identically
-    zero numerator is a pole with no dispersion at all (it would ship a
-    silent no-op), so it fails early and points at the forms: a0 alone =
-    the lorentz strength Δε·ω₀², a0+a1s = a pole with one zero."""
     if v is None:
         return v
     if len(v) != 3:
@@ -311,13 +180,7 @@ def _check_num(v):
             "one zero, a2 is the instantaneous term)")
     return (float(v[0]), float(v[1]), float(v[2]))
 
-
 def _check_den(v):
-    """Rational-pole denominator (b0, b1) of s² + b1·s + b0 — b0 = ω₀²,
-    b1 = γ. Mirrors the kernel's hard rejects exactly: γ < 0 is not a
-    gain channel (ade_coeffs raises), and b0 = 0 is the legal Drude
-    limit. (0, 0) is a bare double integrator — no restoring force, no
-    damping, infinite DC gain."""
     if v is None:
         return v
     if len(v) != 2:
@@ -340,13 +203,25 @@ def _check_den(v):
             "(infinite DC gain, unstable)")
     return (b0, b1)
 
+def _req(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+def _no_dups(names, template):
+    if len(names) != len(set(names)):
+        raise ValueError(template.format(
+            dups=sorted({n for n in names if names.count(n) > 1})))
+
+def _slots_positive(head, tail=""):
+    def check(v):
+        if v is not None:
+            bad = [s for s in v if s is not None and not s > 0.0]
+            if bad:
+                raise ValueError(f"{head} got non-positive values {bad}{tail}")
+        return v
+    return check
 
 class _BoxVocab(_StrictModel):
-    """放置词汇 v2（2.0.6a1 断代，站长拍）：三轴 ``x/y/z_range``
-    (min, max) 拼写退役，统一为 ``center`` + ``size``（三轴正长度）——
-    与 source / monitor / 几何对象同一心智。``_RangeModel`` 退役；
-    ``center`` 三槽必填（无域回落、无默认——放置是用户的决定）。"""
-
     center: Vec3
     size: Vec3
 
@@ -361,25 +236,12 @@ class _BoxVocab(_StrictModel):
     def axis_range(self, axis: str) -> tuple[float, float]:
         return (self.lo(axis), self.hi(axis))
 
-    @field_validator("size", mode="after")
-    @classmethod
-    def _size_positive(cls, v):
-        bad = [s for s in v if not s > 0.0]
-        if bad:
-            raise ValueError(
-                f"size slots must be positive lengths, got non-positive "
-                f"values {bad} — a zero-width box is not a physical object "
-                f"(monitors/sources use a null slot for that; domains and "
-                f"geometry boxes do not)")
-        return v
-
+    _size_positive = field_validator("size", mode="after")(_slots_positive(
+        "size slots must be positive lengths,",
+        " — a zero-width box is not a physical object (monitors/sources "
+        "use a null slot for that; domains and geometry boxes do not)"))
 
 def _window_pair_check(center, size):
-    """放置词汇 v2 的 mode 侧槽对联合校验（2.0.6a1，ModeDomain /
-    ModeMesh 的 model_validator 调用）：center/size 都是三元组、槽级
-    null = 该轴无窗口；同槽位只给一半 = 半个真相 → 422；size 槽非
-    null 必须 > 0。传播轴槽禁令在各自 spec / 组合层（单段物化不知
-    道哪根轴是传播轴）。"""
     if center is None and size is None:
         return
     if (center is None) != (size is None):
@@ -397,13 +259,7 @@ def _window_pair_check(center, size):
             raise ValueError(
                 f"slot {a!r}: size must be a positive length, got {s!r}")
 
-
 def _norm_polarization(v):
-    """[1,0,0] or [[1,0],[0,0],[0,0]] → stored uniformly as [[re,im]×3].
-
-    Zero vectors are rejected (an all-zero polarization carries no
-    field and is a breeding ground for typos); non-finite components
-    are caught by _StrictModel's full isfinite walk."""
     if v is None:
         v = [[1.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
     elif len(v) != 3:
@@ -424,11 +280,9 @@ def _norm_polarization(v):
             "no field)")
     return v
 
-
 # ---------------------------------------------------------------------------
 # Domain / Mesh
 # ---------------------------------------------------------------------------
-
 
 class BoundarySpec(_StrictModel):
     kind: Literal["pec", "pmc", "periodic", "pml", "bloch"]
@@ -455,37 +309,21 @@ class BoundarySpec(_StrictModel):
                 "from_source=true")
         return self
 
-
 # ---------------------------------------------------------------------------
 # Domain / Mesh
 # ---------------------------------------------------------------------------
 
-
 class _Identified:
-    """v2 item identity: a globally unique number issued by the system —
-    immutable, never reused after deletion; the item collections
-    (geometry / materials / source / monitor / mesh) share one id
-    allocator. **Not consumed by the kernel** (not in translate);
-    SDK-only bookkeeping; save / open / submit all carry it."""
-
     id: Optional[int] = None
 
-
 class SpacingSegmentSpec(_StrictModel):
-    """非均匀基准网格的**一段**（Q31，2.0.1a18）：区间 [lo, hi] 内
-    用间距 ``d`` 落格，段边界两侧由 ``growth_rate`` 渐变过渡
-    （1.0 = 硬跳；几何与 refine zone 同一渐变语义）。段表 = 段的
-    有序列表，**无缝覆盖该轴全域**（守卫住 DomainSpec——洞没有
-    语义，auto_grid 的产物天然全轴覆盖）。"""
-
+    '非均匀基准网格的**一段**（Q31，2.0.1a18）：区间 [lo, hi] 内 用间距 ``d`` 落格，段边界两侧由 ``growth_rate`` 渐变过渡 （1.0 = 硬跳；几何与 refine zone 同一渐变语义）。段表 = 段的 有序列表，**无缝覆盖该轴全域**（守卫住 …'
     lo: float
     hi: float                          # lo < hi 在 _check_spacing 判（域可负坐标）
     d: float = Field(gt=0)
     growth_rate: float = Field(default=1.2, ge=1.0)
 
-
 def _check_spacing(axis: str, segments, rng) -> None:
-    """单轴段表守卫（DomainSpec 用）：无缝覆盖 + 递增 + 段间距。"""
     lo, hi = rng
     for i, s in enumerate(segments):
         if not s.lo < s.hi:
@@ -504,22 +342,8 @@ def _check_spacing(axis: str, segments, rng) -> None:
             f"[{segments[0].lo:.6g}, {segments[-1].hi:.6g}] (holes carry "
             f"no meaning; give a coarse segment for empty regions)")
 
-
 class DomainSpec(_BoxVocab):
-    """fdtd 域 = 仿真世界的**全部标定**（Q30，2.0.1a17；Q31 a18）：三轴
-    范围 + 时间/CFL/边界 + **基础网格**。基准每轴二选一（Q31）：
-
-    - 均匀：``dx``（``dy``/``dz`` 缺省继承 dx——三轴共享一份写法）；
-    - 非均匀段表：``x/y/z_spacing`` = 段列表（区间+间距+growth），
-      **无缝覆盖全域**、与 ``dx`` 全局互斥（一旦某轴用段表，三轴各自
-      必填——段表不跨轴继承，不留"dx 部分生效"的隐晦）。
-
-    mesh 段只放带名加密区对象（叠加在基准上的手动层）。auto_grid
-    （SDK 动词，Q31）的产物 = 三张段表。
-
-    ``auto_shutoff``（P1-22）：场能量比早停阈值，缺省 None = 关
-    （0 同义），推荐 1e-6——判据与终报词见 docs/DIGEST.md 铁律 4。"""
-
+    'fdtd 域 = 仿真世界的**全部标定**（Q30，2.0.1a17；Q31 a18）：三轴 范围 + 时间/CFL/边界 + **基础网格**。基准每轴二选一（Q31）：'
     dx: Optional[float] = Field(default=None, gt=0)
     dy: Optional[float] = Field(default=None, gt=0)
     dz: Optional[float] = Field(default=None, gt=0)
@@ -529,12 +353,6 @@ class DomainSpec(_BoxVocab):
     total_time: float = Field(gt=0)
     cfl: float = Field(default=0.9, gt=0, le=1)
     boundary: dict[str, BoundarySpec] = Field(default_factory=dict)
-    # P1-22（2.0.1a19，additive）：场能量衰减自动收工阈值——内核在每
-    # 个进度节拍对照 digest 的 energy_ratio（全域含 PML 总场能 ÷ 历史
-    # 峰，docs/DIGEST.md 铁律 4），降到阈值以下即优雅早停（终报
-    # termination="autoshutoff"，steps.done 如实 < steps.total）。
-    # **载荷缺省 None = 关**（旧载荷零扰动）；0 = 显式关；(0,1] 生效。
-    # 推荐值 1e-6（站长拍 2026-11-20）。
     auto_shutoff: Optional[float] = Field(default=None, ge=0, le=1)
 
     @model_validator(mode="after")
@@ -543,10 +361,6 @@ class DomainSpec(_BoxVocab):
             if face not in FACES:
                 raise ValueError(
                     f"unknown face {face!r} (expected one of: {FACES})")
-        # ── Q31 基准网格守卫：每轴「均匀 d 或段表」二选一 ──
-        # dx 与任何 spacing 同给 = 422（dx 是三轴共享的均匀写法；一旦
-        # 某轴用段表，三轴各自必填——段表不跨轴继承，不留"dx 部分生
-        # 效"的隐晦）。段表必须无缝覆盖该轴全域。
         spacings = {"x": self.x_spacing, "y": self.y_spacing,
                     "z": self.z_spacing}
         any_spacing = any(v is not None for v in spacings.values())
@@ -571,36 +385,25 @@ class DomainSpec(_BoxVocab):
                 _check_spacing(a, segs, self.axis_range(a))
         return self
 
-
 class _NamedMesh(_Identified):
-    """mesh 对象的命名身份（Q30，2.0.1a17）：``name`` = 地址
-    （``<solver>.<name>``），集合内唯一（config 层守卫）；``id`` 与
-    其他集合共池——SDK 记账专用，内核不消费（not in translate）。"""
-
     name: str = Field(min_length=1)
-    # 作者格式（2026-11-30）：False = 提交时不出现；内核无此概念。
     enabled: Optional[bool] = None
 
+def _check_factor_or_d(mesh):
+    # 同轴互斥判「值」不判「显式给」：model_dump() 会把默认值全部
+    # 物化（factor=1 / dx=None 都进 dump），fields_set 在 JSON 往返
+    # 后失真——往返恒等是硬契约。factor=1 是空操作，与绝对覆盖并存
+    # = 一个真相（绝对生效）；两个**有意义**的定义同给才 422。
+    for a in ("x", "y", "z"):
+        factor = getattr(mesh, f"factor_{a}")
+        if factor != 1 and getattr(mesh, f"d{a}") is not None:
+            raise ValueError(
+                f"mesh {mesh.name!r}: axis {a!r} has both factor_{a}="
+                f"{factor} and d{a} — a factor and an absolute spacing "
+                f"are two truths for one axis, give exactly one")
 
 class MeshSpec(_BoxVocab, _NamedMesh):
-    """fdtd mesh = **带名加密区对象**（Q30，2.0.1a17 断代）：一个 box
-    区间（三轴 range）+ 该区间自己的间距定义——**每轴二选一**：
-
-    - 倍率 ``factor_x/y/z``：相对 domain 基础间距，>= 1，缺省 1 =
-      该轴基础间距；
-    - 绝对值 ``dx/dy/dz``：Lumerical override 式覆盖，必须 <= 该轴
-      基础间距（mesh 只加密不粗化；FdtdConfigSpec 组合层校验——
-      单段物化时没有 domain 判据）。
-
-    同轴两个**有意义**的定义同给（factor≠1 且绝对值非 None）= 两个真相
-    （422）；factor=1 是空操作，与绝对覆盖并存 = 一个真相（绝对生效）
-    ——判值不判 fields_set，JSON 往返恒等才闭合。**全 factor=1 = 合法
-    无操作区**（Q30 改裁 Q22 的「全 1 拒绝」）。全局帽
-    ``max_refinement`` / ``min_cells`` 已删除——网格密度是用户自己的
-    责任，系统不设上限。渐变过渡带沿用 refine 旧做法（``growth_rate``，
-    1.0 = 硬跳）。块结构网格（独立完整网格）不在本设计内。
-    """
-
+    'fdtd mesh = **带名加密区对象**（Q30，2.0.1a17 断代）：一个 box 区间（三轴 range）+ 该区间自己的间距定义——**每轴二选一**：'
     factor_x: int = Field(default=1, ge=1)
     factor_y: int = Field(default=1, ge=1)
     factor_z: int = Field(default=1, ge=1)
@@ -611,79 +414,15 @@ class MeshSpec(_BoxVocab, _NamedMesh):
 
     @model_validator(mode="after")
     def _check(self):
-        # 同轴互斥判「值」不判「显式给」：model_dump() 会把默认值全部
-        # 物化（factor=1 / dx=None 都进 dump），fields_set 在 JSON 往返
-        # 后失真——往返恒等是硬契约。factor=1 是空操作，与绝对覆盖并存
-        # = 一个真相（绝对生效）；两个**有意义**的定义同给才 422。
-        for a in ("x", "y", "z"):
-            if getattr(self, f"factor_{a}") != 1 and getattr(self, f"d{a}") is not None:
-                raise ValueError(
-                    f"mesh {self.name!r}: axis {a!r} has both factor_{a}="
-                    f"{getattr(self, f'factor_{a}')} and d{a} — a factor "
-                    f"and an absolute spacing are two truths for one "
-                    f"axis, give exactly one")
+        _check_factor_or_d(self)
         return self
-
 
 # ---------------------------------------------------------------------------
 # Materials
 # ---------------------------------------------------------------------------
 
-
 class PoleSpec(_StrictModel):
-    """Dispersion pole = one rational scalar function mounted on ONE axis::
-
-        χ_axis(s) = num(s) / (s² + b1·s + b0)
-
-    Three forms, **one physics** — ``lorentz`` / ``drude`` are special
-    cases of ``rational``, and the kernel realises all three through the
-    same state space (Q14: no second recurrence):
-
-    - **iso**: all parameters scalar, no ``axis`` → expanded to one pole
-      on each of the three axes by local `_iso_expand` (isotropic
-      medium; existing semantics unchanged);
-    - **axis** (diagonal anisotropy): all parameters scalar +
-      ``axis='x'|'y'|'z'`` → one pole mounted on that axis only
-      (lorentz ωp²=Δε·ω₀²; drude ωp²=ω_p²). Different pole sets per
-      axis = biaxial media;
-    - **rational**: `num=(a0,a1,a2)` (coefficients of 1, s, s²) +
-      `den=(b0,b1)` (denominator s²+b1·s+b0, i.e. b0=ω₀², b1=γ) — and
-      nothing else; `omega_0`/`omega_p`/`gamma`/`delta_eps` belong to the
-      shorthand forms and are rejected here rather than silently ignored.
-
-    **Why axes only** (2026-11-11 定案): the pole↔field coupling is a
-    real linear map, and the only form verified stable on the staggered
-    grid is the axis-mounted one. Off-axis (oblique) couplings pump
-    energy through the half-cell Yee misalignment; complex couplings
-    (the old β=conj(α) idea) violate χ(−ω)=conj χ(ω) and act as a
-    phase-conjugating (parametric) medium that pumps broadband fields.
-    Neither is expressible any more. Rotatory / chiral / gyrotropic
-    response belongs INSIDE the oscillator (two-component state with an
-    odd-in-ω coupling) — future work, not a pole-to-field map.
-
-    `a2` is the **feedthrough** (instantaneous) term: it needs no state,
-    and it is applied through the raster-time effective permittivity
-    (Q14 ③), *not* folded into the wire `eps_inf`.
-
-    Gains / guards mirror the kernel exactly: gain = negative oscillator
-    strength (a0 < 0 / ωp² < 0, bounded); b1 < 0 (= γ < 0) is not a gain
-    channel and is hard-rejected by the kernel's ade_coeffs. The schema
-    mirrors current values and invents no guard.
-
-    **Time-harmonic convention (P0-2, 2026-11-19, single system-wide
-    statement)**: the pole coefficients above define the real rational
-    susceptibility χ(s) — convention-free. Every frequency-domain
-    evaluation in the system reads it at **s = −jω (e^{−iωt})**, the
-    material-library data convention (N = n + ik, k > 0 for lossy):
-    the SDK fit/curve side (``genie.core.material.fit``), the kernel
-    ``eps_at`` family, the mode solver, and the fdtd DFT monitors alike.
-    A passive medium therefore has Im ε(ω) > 0 and a lossy mode Im neff
-    > 0 everywhere. (Before 2026-11-19 the mode subsystem + eps_at
-    evaluated at s = +jω; the flip conjugated that side — anchors
-    re-pinned the same day, cross-repo canonical-pole anchor:
-    optics ``internal_test/test_p02_convention.py``.)
-    """
-
+    'Dispersion pole = one rational scalar function mounted on ONE axis::'
     kind: Literal["lorentz", "drude", "rational"]
     omega_0: Optional[float] = None   # rad/s (lorentz; >0)
     omega_p: Optional[float] = None   # rad/s (drude; >0)
@@ -743,29 +482,8 @@ class PoleSpec(_StrictModel):
                         "'lorentz' is the ω₀>0 form)")
         return self
 
-
 class ConstMatSpec(_Identified, _StrictModel):
-    """Constant material (protocol a16 shape). The eps/mu family is a
-    **scalar base + optional per-axis diagonal named keys**: ``eps`` is
-    the iso base (same value on all three axes), and ``eps_xx`` /
-    ``eps_yy`` / ``eps_zz`` override their axis (a key that is absent =
-    the base). Every combination is a defined state — partial
-    specification is the compact uniaxial form — so there is no shape
-    guard to write. The positional 3-element diagonal and the 3×3 full
-    tensor are **not expressible** on the wire (P2-5: the direct
-    off-diagonal tensor entry was the P0-1 instability entry; a rotated
-    diagonal goes through a named ``matrix_frame`` attribute instead).
-    Values are finite and > 0 per scalar (dispersionless negative ε/μ is
-    a source of numerical divergence; metals go through pole/nk fitting).
-
-    color: an optional color value **for display only** ("#RRGGBB").
-    The GUI's 3D view colors by material — solids of the same material
-    share one color; by default the frontend picks from a palette via a
-    stable hash of the material name. The solver ignores this field (not
-    in translate), so it is a purely presentational, optional,
-    backward-compatible extension. The material name is the **foreign
-    key** referenced by geometry.material (renames do not cascade)."""
-
+    'Constant material (protocol a16 shape).'
     type: Literal["const"] = "const"
     name: str = Field(min_length=1)
     eps: float = 1.0
@@ -777,11 +495,7 @@ class ConstMatSpec(_Identified, _StrictModel):
     mu_yy: Optional[float] = None
     mu_zz: Optional[float] = None
     color: Optional[str] = None
-    # 作者格式（2026-11-30）：False = 提交时不出现；禁用 ≠ 删除。
-    # 仍被启用的几何引用时拒绝（载荷边界守卫），不静默级联。
     enabled: Optional[bool] = None
-    # 作者格式（Q12）：structure build 的产物归属（重跑删同 owner 重建；
-    # 载荷边界剥掉）。
     owner: Optional[str] = None
 
     _v = field_validator(
@@ -789,18 +503,8 @@ class ConstMatSpec(_Identified, _StrictModel):
         "mu", "mu_xx", "mu_yy", "mu_zz", mode="after")(_check_finite_pos)
     _vc = field_validator("color", mode="after")(_check_hex_color)
 
-
 class LorentzMatSpec(_Identified, _StrictModel):
-    """Lorentz/Drude dispersive material. eps_inf/mu_inf follow the same
-    a16 shape semantics as ConstMatSpec's eps/mu (scalar iso base +
-    optional per-axis named keys ``eps_inf_xx``/``eps_inf_yy``/
-    ``eps_inf_zz``; absent = base) but **any finite sign** is accepted: a
-    negative high-frequency constant is an ordinary rational model
-    (metals fit to one), so there is no positivity gate here. Per-pole
-    forms of poles/mu_poles are described in PoleSpec (iso |
-    axis-mounted, purely scalar parameters + optional axis). color: same
-    as ConstMatSpec.color (display only)."""
-
+    "Lorentz/Drude dispersive material. eps_inf/mu_inf follow the same a16 shape semantics as ConstMatSpec's eps/mu (scalar iso base + optional per-axis named keys …"
     type: Literal["lorentz"] = "lorentz"
     name: str = Field(min_length=1)
     eps_inf: float = 1.0
@@ -814,9 +518,7 @@ class LorentzMatSpec(_Identified, _StrictModel):
     poles: list[PoleSpec] = Field(default_factory=list)
     mu_poles: list[PoleSpec] = Field(default_factory=list)
     color: Optional[str] = None
-    # 作者格式（2026-11-30）：False = 提交时不出现；禁用 ≠ 删除。
     enabled: Optional[bool] = None
-    # 作者格式（Q12）：structure build 的产物归属（载荷边界剥掉）。
     owner: Optional[str] = None
 
     _v = field_validator(
@@ -825,20 +527,8 @@ class LorentzMatSpec(_Identified, _StrictModel):
         mode="after")(_check_finite_real)
     _vc = field_validator("color", mode="after")(_check_hex_color)
 
-
 class LibraryMatSpec(_StrictModel):
-    """Bare from_library wire-format node — **explicitly rejected**
-    (the kernel accepts pole input only for dispersive materials; nk
-    fitting belongs to the service repo).
-
-    The class stays in the union (rather than being deleted) so that a
-    type="from_library" node is still matched by the discriminator and
-    gets this class's explicit, pointing-the-way error instead of
-    pydantic's generic "no match for discriminator". Validation time
-    (model_validate / the validate_config tool) and job time
-    (translate) reject via the same single implementation.
-    """
-
+    'Bare from_library wire-format node — **explicitly rejected** (the kernel accepts pole input only for dispersive materials; nk fitting belongs to the service …'
     _REJECT_MSG = (
         "from_library wire-format materials are not accepted by the "
         "kernel: it takes pole input only for dispersive materials. "
@@ -868,27 +558,12 @@ class LibraryMatSpec(_StrictModel):
     def _reject_from_library(self):
         raise ValueError(LibraryMatSpec._REJECT_MSG)
 
-
 MaterialSpec = Annotated[
     Union[ConstMatSpec, LorentzMatSpec, LibraryMatSpec],
     Field(discriminator="type"),
 ]
 
-
-# ---------------------------------------------------------------------------
-# Attributes (protocol 2.0.1a15): named, reusable per-object properties.
-# 2026-11-18 定案（A）：材料 frame **不是**几何上的内联字段，而是命名的
-# ``matrix_frame`` attribute，几何按名引用（``attribute: "rot"``）——和
-# material 同一套「命名 + 外键」复用规则。当前只有一种 attribute；联合按
-# ``type`` 判别，第二种类型是加法式扩展。
-# ---------------------------------------------------------------------------
-
-
 def _check_matrix_frame(v):
-    """``matrix_frame`` shape guard: 3×3 nested list. Finiteness is covered
-    by _StrictModel's full isfinite walk; orthogonality is NOT required at
-    the wire (the kernel's SVD projection reports the correction) — a
-    client may submit a slightly non-unitary measured frame."""
     if v is None:
         return v
     if len(v) != 3 or any(len(row) != 3 for row in v):
@@ -897,21 +572,8 @@ def _check_matrix_frame(v):
             "list[list[float]], material frame -> lab)")
     return v
 
-
 class MatrixFrameSpec(_Identified, _StrictModel):
-    """One named material frame: **material frame -> lab**, a real 3×3 U.
-
-    Applied as ``T_lab = U·T_mat·Uᵀ``. The attribute belongs to the
-    structure that references it, not to the material: one material may be
-    used by framed and unframed objects at the same time, and several
-    objects may share one frame. Pole axes always stay in the material
-    frame; the kernel projects U to the nearest orthogonal matrix with an
-    SVD (``model.materials.PoleFrame``) and reports the correction. With a
-    non-identity frame the material constants must be scalar or diagonal in
-    the material frame (a full tensor plus a frame would be two rotations;
-    the kernel rejects it at build).
-    """
-
+    'One named material frame: **material frame -> lab**, a real 3×3 U.'
     type: Literal["matrix_frame"] = "matrix_frame"
     name: str = Field(min_length=1)
     matrix_frame: list[list[float]]
@@ -919,57 +581,22 @@ class MatrixFrameSpec(_Identified, _StrictModel):
     _matrix_frame_guard = field_validator(
         "matrix_frame", mode="after")(_check_matrix_frame)
 
-
 AttributeSpec = Annotated[
     Union[MatrixFrameSpec],
     Field(discriminator="type"),
 ]
 
-
 class _NamedGeo(_Identified):
-    """The **required name** of geometry objects + the attribute reference.
-
-    The name is a human-readable address (forms locate by id, and the id
-    does not drift on rename); the solver does not consume it (not in
-    translate). Unique within a collection (SimConfig._check checks
-    duplicates).
-
-    ``attribute`` (protocol 2.0.1a15) references a named entry of
-    ``ModelSpec.attributes`` (today: a ``matrix_frame``); None = no
-    attribute = identity/no frame (legacy payloads validate verbatim).
-    This is the **only** way to give an object a material frame: there is
-    no inline geometry field, no second path.
-    """
-
     name: str = Field(min_length=1)
     attribute: Optional[str] = None
-    # 作者格式（2026-11-30 站长拍）：False = 本次提交不出现（不渲染、不进
-    # 载荷）；None/True = 照常。禁用 ≠ 删除——对象留在文档里、可随时恢复。
-    # 载荷边界（core/model/defaults）整条剔除并剥掉本字段；内核无此概念。
     enabled: Optional[bool] = None
-    # 作者格式（Q12 参数化结构组）：本对象由哪个具名 structure 的 build 产出
-    # （外键在子侧，Q46 use_global 同款形态）。重跑 = 删同 owner 再重建；
-    # 载荷边界剥掉，内核无此概念。
     owner: Optional[str] = None
-
-
-# ── 几何旋转（任务 4，2026-11-12 站长拍板：欧拉角）──────────────────
-# 全部几何原语可选 ``rotation: Vec3``（度，缺省 (0,0,0) = 不转，加法式，
-# 旧载荷逐字合法）。约定（**唯一真相点**；model.geometry.contains /
-# fdtd._rasterization._shapes 复述 + 对锁锚）：
-#   rotation = (α, β, γ)：绕**全局固定轴** x → y → z 依次外旋，
-#   R = Rz(γ)·Ry(β)·Rx(α)；隶属判断 = contains(本体形状, Rᵀ·(p − 参考
-#   中心))。参考中心：有 ``center`` 字段的形状 = 其 center；box = 三轴
-#   区间中点；polygon_z = 顶点包围盒 xy 中心 + z 区间中点。sphere 绕
-#   自身中心旋转恒等（填了合法、无效果——文档写明即可）。
-
 
 class BoxSpec(_BoxVocab, _NamedGeo):
     type: Literal["box"] = "box"
     material: str = Field(min_length=1)
     priority: int = 0
     rotation: Vec3 = (0.0, 0.0, 0.0)      # 欧拉角（度），见上方约定
-
 
 class SphereSpec(_StrictModel, _NamedGeo):
     type: Literal["sphere"] = "sphere"
@@ -978,7 +605,6 @@ class SphereSpec(_StrictModel, _NamedGeo):
     radius: float = Field(gt=0)
     priority: int = 0
     rotation: Vec3 = (0.0, 0.0, 0.0)      # 绕自身中心旋转恒等（合法无效果）
-
 
 class CylinderSpec(_StrictModel, _NamedGeo):
     type: Literal["cylinder"] = "cylinder"
@@ -989,12 +615,8 @@ class CylinderSpec(_StrictModel, _NamedGeo):
     priority: int = 0
     rotation: Vec3 = (0.0, 0.0, 0.0)      # 欧拉角（度），见 BoxSpec 前约定
 
-
 class NgonZSpec(_StrictModel, _NamedGeo):
-    """Regular n-gon (extruded along z). Mirrors the local ``add_ngon_z``
-    guard: n_sides >= 3 (with n=2, cos(π/2)=0 makes the structure
-    vanish), circumradius/height > 0."""
-
+    'Regular n-gon (extruded along z).'
     type: Literal["ngon_z"] = "ngon_z"
     material: str = Field(min_length=1)
     center: Vec3 = (0.0, 0.0, 0.0)
@@ -1004,14 +626,8 @@ class NgonZSpec(_StrictModel, _NamedGeo):
     priority: int = 0
     rotation: Vec3 = (0.0, 0.0, 0.0)      # 欧拉角（度），见 BoxSpec 前约定
 
-
 def norm_vertices_pairs(vertices):
-    """vertices sentinel normalization (shared by polygon_z /
-    polygon_swept): a JSON [null, null] pair → (nan, nan); coordinates
-    must be finite. The two shapes share one sentinel semantics and one
-    implementation, forbidding drift. Deeper checks
-    such as sub-polygon >= 3 vertices stay at kernel build time (the
-    same single implementation)."""
+    'vertices sentinel normalization (shared by polygon_z / polygon_swept): a JSON [null, null] pair → (nan, nan); coordinates must be finite.'
     out = []
     for x, y in vertices:
         if x is None and y is None:          # JSON sentinel → kernel sentinel
@@ -1028,12 +644,7 @@ def norm_vertices_pairs(vertices):
             out.append((float(x), float(y)))
     return out
 
-
 def _ser_vertices_json(verts):
-    """(nan, nan) kernel sentinel → JSON [null, null] (closing the
-    sentinel's JSON round trip). If model_dump(json) emitted NaN
-    literals, the runner's second SimConfig validation would reject
-    them. Non-sentinel coordinates pass through unchanged."""
     return [
         [None, None]
         if isinstance(x, float) and math.isnan(x)
@@ -1042,19 +653,8 @@ def _ser_vertices_json(verts):
         for (x, y) in verts
     ]
 
-
 class PolygonZSpec(_StrictModel, _NamedGeo):
-    """Arbitrary polygon (extruded along z). ``vertices`` is a list of
-    (x, y).
-
-    Sub-polygon separator sentinel: **JSON submissions use ``[null,
-    null]`` pairs** (strict JSON has no NaN literal); the validator
-    normalizes to ``(nan, nan)`` — the same semantics as the local API.
-    The Python side (SDK/kernel) accepts both spellings. The schema
-    layer locks the shape (paired, at least 3 points); semantic
-    validation of sub-polygon >= 3 vertices happens at kernel build time
-    (the same single implementation as the local API)."""
-
+    'Arbitrary polygon (extruded along z).'
     type: Literal["polygon_z"] = "polygon_z"
     material: str = Field(min_length=1)
     vertices: list[tuple[Optional[float], Optional[float]]] = Field(min_length=3)
@@ -1078,11 +678,8 @@ class PolygonZSpec(_StrictModel, _NamedGeo):
             self, "vertices", norm_vertices_pairs(self.vertices))
         return self
 
-
 class EllipseZSpec(_StrictModel, _NamedGeo):
-    """Ellipse (extruded along z). Mirrors the local ``add_ellipse_z``
-    guard (the _pos triple in _validate_structure): rx/ry/height > 0."""
-
+    'Ellipse (extruded along z).'
     type: Literal["ellipse_z"] = "ellipse_z"
     material: str = Field(min_length=1)
     center: Vec3 = (0.0, 0.0, 0.0)
@@ -1092,14 +689,8 @@ class EllipseZSpec(_StrictModel, _NamedGeo):
     priority: int = 0
     rotation: Vec3 = (0.0, 0.0, 0.0)      # 欧拉角（度），见 BoxSpec 前约定
 
-
 class RingZSpec(_StrictModel, _NamedGeo):
-    """Ring (extruded along z). inner_radius=0 is legal (a solid disk);
-    inner < outer (same semantics as local _build_structures — an
-    inverted ring silently rasterizes into an empty mask and the
-    structure vanishes without a warning; the schema blocks the shape
-    error first)."""
-
+    'Ring (extruded along z). inner_radius=0 is legal (a solid disk); inner < outer (same semantics as local _build_structures — an inverted ring silently …'
     type: Literal["ring_z"] = "ring_z"
     material: str = Field(min_length=1)
     center: Vec3 = (0.0, 0.0, 0.0)
@@ -1116,45 +707,31 @@ class RingZSpec(_StrictModel, _NamedGeo):
                 "inner_radius must be < outer_radius (0 = solid disk)")
         return self
 
-
-
 GeometrySpec = Annotated[
     Union[BoxSpec, SphereSpec, CylinderSpec, NgonZSpec, PolygonZSpec,
           EllipseZSpec, RingZSpec],
     Field(discriminator="type"),
 ]
 
-
 # ---------------------------------------------------------------------------
 # Source
 # ---------------------------------------------------------------------------
 
-
 class _TemporalMixin(_Identified, _StrictModel):
-    # 2026-12-01 站长拍：频率词汇全系统统一——「频段中心」此前叫 freq
-    # （词没说出 center 的意思），「带宽」叫 bandwidth；monitor 里又嵌套
-    # 成 freq={center,bw,n}，api 别名层还收第三套。断代统一为
-    # freq_center / freq_bw（monitor 加 freq_n）——裸 center 不可用
-    # （source/monitor 还有位置 center，撞名）。
     freq_center: float = Field(gt=0)
     freq_bw: float = Field(gt=0)
     delay: float = 0.0
     phase: float = 0.0
-    # 作者格式（提交前 strip）：这条 source 是否跟随文档级 global_source。
-    # 跟随归子对象（2026-11-30 站长拍：不是文档级名单）——``None`` = 自动
-    # （自己没写任何时域字段就跟随，写了就独立），True/False 显式覆盖。
     use_global: Optional[bool] = None
-    # 作者格式（2026-11-30）：False = 本次提交不出现（不渲染、不进载荷）。
     enabled: Optional[bool] = None
     # The four item classes require names, unique within their class;
     # this is a generational break: configs without a name are rejected
     # across the board.
     name: str = Field(min_length=1)
 
-
 class SoftSourceSpec(_TemporalMixin):
     type: Literal["soft_source"] = "soft_source"
-    center: Vec3 = (0.0, 0.0, 0.0)   # 点源：无 size（P1-1，2026-11-26）
+    center: Vec3 = (0.0, 0.0, 0.0)
     # Default [[1,0],[0,0],[0,0]] (x̂ linear polarization); an explicit
     # JSON null is also normalized to this
     polarization: Optional[Union[list[float], list[list[float]]]] = [
@@ -1163,7 +740,6 @@ class SoftSourceSpec(_TemporalMixin):
     kind: Literal["electric", "magnetic"] = "electric"
 
     _p = field_validator("polarization", mode="after")(_norm_polarization)
-
 
 class PlaneWaveSpec(_TemporalMixin):
     type: Literal["plane_wave"] = "plane_wave"
@@ -1180,52 +756,18 @@ class PlaneWaveSpec(_TemporalMixin):
     # soft-source/monitor "0 = point" semantics do NOT apply here).
     size: Optional[tuple[Optional[float], Optional[float], Optional[float]]] = None
     propagation_axis: Optional[Literal["x", "y", "z"]] = None
-    # from_face was removed in 2.0.5a1 (2026-11-28 站长拍): a sugar that
-    # overrode center — the placement vocabulary is center + axis (+ the
-    # resolver's default injection face at the domain min edge) alone.
 
-    @field_validator("size", mode="after")
-    @classmethod
-    def _size_positive(cls, v):
-        if v is None:
-            return v
-        bad = [s for s in v if s is not None and not s > 0.0]
-        if bad:
-            raise ValueError(
-                f"plane-wave size slots must be positive lengths or null "
-                f"(the propagation slot takes null); got non-positive "
-                f"values {bad}")
-        return v
-
+    _size_positive = field_validator("size", mode="after")(_slots_positive(
+        "plane-wave size slots must be positive lengths or null "
+        "(the propagation slot takes null);"))
 
 class GaussianBeamSpec(PlaneWaveSpec):
-    """Gaussian beam = full plane-wave parameters + a transverse Gaussian
-    envelope. radius is the source-plane aperture radius (m),
-    corresponding to a 1/e² intensity beam width w ≈ 0.47·radius (to get
-    beam width w, give radius ≈ 2.12·w)."""
-
+    'Gaussian beam = full plane-wave parameters + a transverse Gaussian envelope. radius is the source-plane aperture radius (m), corresponding to a 1/e² intensity …'
     type: Literal["gaussian_beam"] = "gaussian_beam"
     radius: float = Field(gt=0)
 
-
 class ModeSelectionSpec(_StrictModel):
-    """Which mode a ``mode`` source injects (nested in the source).
-
-    ``n_modes`` : how many modes the solver returns. Asking for more than
-    one is the search-stability knob — a (near-)degenerate cross-section
-    can hand back an arbitrary superposition, so solve a few and pick.
-    ``index`` : which of them is injected; the engine keeps only that one
-    and re-indexes it to 0.
-    ``neff_target`` : the search centre handed to the solver
-    (``ModeSpec.neff_guess``). ``None`` = the cross-section's maximum
-    index (kernel default). For a WEAK-CONTRAST guide that default drops
-    the whole batch into the window trap modes (measured: a
-    ~1.709 − 0.112j leaky mode of the window itself, four copies) — give
-    the guide's own estimate (recipe = ``physics_test/
-    mode_weak_contrast.py`` header: n_ref ≈ sqrt(n_clad² + 0.72·Δε),
-    window ≥ 8·κ⁻¹, n_modes large enough, then pick the branch by index).
-    """
-
+    'Which mode a ``mode`` source injects (nested in the source).'
     n_modes: int = Field(default=1, ge=1)
     index: int = Field(default=0, ge=0)
     neff_target: Optional[float] = Field(default=None, gt=0.0)
@@ -1239,41 +781,25 @@ class ModeSelectionSpec(_StrictModel):
                 f"(0 <= index < n_modes)")
         return self
 
+# 摆放三句话的守卫（口径 = 内核 _grid.solve_grid，响亮不猜）。
+def _check_rotation(axis, angle, normal, tail):
+    if axis is not None:
+        _req(axis in ("x", "y", "z"),
+             f"rotate_axis must be one of 'x'/'y'/'z'; got {axis!r}")
+        _req(axis != normal,
+             f"rotate_axis={axis!r} is the propagation axis (法线) — "
+             f"绕它转是面内自转：面没换、横轴互搅、网格碎掉；旋转轴必须"
+             f"是两根横向轴之一{tail}")
+    _req(angle == 0.0 or axis is not None,
+         "rotate_axis is required when rotate_angle != 0 — 不静默"
+         "猜旋转方向；交货面的两根横向轴选一根")
+    _req(math.isfinite(angle) and -90.0 < angle < 90.0,
+         f"rotate_angle must be finite and |angle| < 90: at 90° the "
+         f"solve plane contains the propagation axis, so a mode on it "
+         f"carries no flux; got {angle!r}")
 
 class ModeSourceSpec(_TemporalMixin):
-    """Mode source (TFSF): the engine solves the cross-section's
-    eigenmode on the source plane and injects that six-component field.
-
-    Time/frequency come from ``_TemporalMixin``; ``freq_center`` is the
-    carrier AND fixes the solve wavelength (lambda = ref/freq_center — a
-    mode carrying another wavelength would inject "another mode" and is
-    rejected engine-side).
-
-    ``center`` / ``size`` / ``propagation_axis`` follow PlaneWaveSpec's
-    placement vocabulary. A mode is defined on the WHOLE cross-section,
-    so ``size`` is the global full-span plane: both transverse slots stay
-    null (null = full span) and the propagation-axis slot is non-positive;
-    a positive transverse entry is an aperture window that would truncate
-    the mode (rejected engine-side).
-
-    ``rotate_axis / rotate_angle / rotate_radius`` = the tilted solve
-    plane — the same three sentences as the mode solver's own section
-    (``ModeConfigSpec``): the mode is solved on the plane rotated
-    ``rotate_angle`` degrees (right-hand rule) about an axis lying
-    ``rotate_radius`` metres from the delivery-face centre, then delivered
-    back to the source plane (rigid rotation + phase ramp). This is how a
-    mode source gets an oblique incidence: unlike a plane wave it carries
-    its own propagation direction and polarization, hence no
-    theta/phi/psi here. When ``propagation_axis`` is given, the rotation
-    axis must not be it (that would be an in-plane spin); when it is null
-    the kernel infers the axis from ``size`` and applies the same guard.
-
-    v1 boundaries: injection runs along +propagation_axis (no
-    ``direction``); the source plane is placed by ``center``. Injection
-    power = amplitude² (the delivered field is
-    normalised to unit power on the source plane).
-    """
-
+    "Mode source (TFSF): the engine solves the cross-section's eigenmode on the source plane and injects that six-component field."
     type: Literal["mode"] = "mode"
     amplitude: float = 1.0
     center: Optional[Vec3] = None
@@ -1293,70 +819,38 @@ class ModeSourceSpec(_TemporalMixin):
 
     @model_validator(mode="after")
     def _check(self):
-        if self.rotate_axis is not None:
-            if self.rotate_axis not in ("x", "y", "z"):
-                raise ValueError(
-                    f"rotate_axis must be one of 'x'/'y'/'z'; got "
-                    f"{self.rotate_axis!r}")
-            if (self.propagation_axis is not None
-                    and self.rotate_axis == self.propagation_axis):
-                raise ValueError(
-                    f"rotate_axis={self.rotate_axis!r} is the propagation "
-                    f"axis (法线) — 绕它转是面内自转：面没换、横轴互搅、"
-                    f"网格碎掉；旋转轴必须是两根横向轴之一（给定 "
-                    f"propagation_axis={self.propagation_axis!r} 时是另外"
-                    f"两根）")
-        if self.rotate_angle != 0.0 and self.rotate_axis is None:
-            raise ValueError(
-                "rotate_axis is required when rotate_angle != 0 — 不静默"
-                "猜旋转方向；交货面的两根横向轴选一根")
-        if not math.isfinite(self.rotate_angle) \
-                or not -90.0 < self.rotate_angle < 90.0:
-            raise ValueError(
-                f"rotate_angle must be finite and |angle| < 90: at 90° "
-                f"the solve plane contains the propagation axis, so a "
-                f"mode on it carries no flux; got {self.rotate_angle!r}")
+        _check_rotation(self.rotate_axis, self.rotate_angle,
+                        self.propagation_axis,
+                        f"（给定 propagation_axis={self.propagation_axis!r} "
+                        f"时是另外两根）")
         return self
-
 
 SourceSpec = Annotated[
     Union[SoftSourceSpec, PlaneWaveSpec, GaussianBeamSpec, ModeSourceSpec],
     Field(discriminator="type"),
 ]
 
-
 # ---------------------------------------------------------------------------
 # Monitor
 # ---------------------------------------------------------------------------
 
+def _check_window(v):
+    if v is not None:
+        _check_range(v)
+    return v
 
 class DownSampleSpec(_StrictModel):
     time_window: Optional[Range2] = None
     stride: int = Field(default=1, ge=1)
 
-    @field_validator("time_window", mode="after")
-    @classmethod
-    def _win(cls, v):
-        if v is not None:
-            _check_range(v)
-        return v
-
+    _win = field_validator("time_window", mode="after")(_check_window)
 
 class ApodizeSpec(_StrictModel):
     side: Optional[Literal["start", "stop", "both"]] = None
     time_window: Optional[Range2] = None
     width: Optional[float] = Field(default=None, gt=0)
 
-    # The same-named field shares one guard with
-    # DownSampleSpec.time_window (an inverted apodize window [hi,lo]
-    # must be rejected just like the same down_sample input).
-    @field_validator("time_window", mode="after")
-    @classmethod
-    def _win(cls, v):
-        if v is not None:
-            _check_range(v)
-        return v
-
+    _win = field_validator("time_window", mode="after")(_check_window)
 
 class _MonitorMixin(_Identified, _StrictModel):
     # Monitor name whitelist [\w\-]{1,64} (re.ASCII — same as the
@@ -1365,7 +859,6 @@ class _MonitorMixin(_Identified, _StrictModel):
     # would make key parsing ambiguous (the field of "a.b" would be
     # swallowed by monitor "a"'s prefix).
     name: str = Field(min_length=1)
-    # 作者格式（2026-11-30）：False = 本次提交不出现（不渲染、不进载荷）。
     enabled: Optional[bool] = None
 
     @field_validator("name", mode="after")
@@ -1383,18 +876,10 @@ class _MonitorMixin(_Identified, _StrictModel):
     # time/freq default to the [0,0,0] point monitor (null slot =
     # full-domain span — the volume guard stops abuse first)
     size: tuple[Optional[float], Optional[float], Optional[float]] = (0.0, 0.0, 0.0)
-    # str ("all" | single component) or a subset list (L-66); the index
-    # monitor narrows this back to str via its own validator.
     field: Union[str, list[str]]
-
 
 class TimeMonSpec(_MonitorMixin):
     type: Literal["time"] = "time"
-    # field defaults to 'all' (aligned with the fdtd local API default)
-    # — all six components are recorded, so Poynting/flux/transmission
-    # can be derived; an explicit single component or a subset list
-    # (L-66, e.g. 4 components for a Poynting derivation) saves the
-    # unrecorded components' data/VRAM.
     field: Union[str, list[str]] = "all"
     # down_sample belongs to time only: time-domain gating for freq is
     # apodize's job, and index has no time axis. A freq monitor
@@ -1405,21 +890,10 @@ class TimeMonSpec(_MonitorMixin):
     # 422 here.
     down_sample: Optional[DownSampleSpec] = None
 
-    @field_validator("field", mode="after")
-    @classmethod
-    def _f(cls, v):
-        return _check_mon_field(v)
-
+    _f = field_validator("field", mode="after")(_check_mon_field)
 
 class ModeExpansionSpec(_StrictModel):
-    """Mode-expansion profile attached to a freq monitor (a14).
-
-    Only what an expansion basis needs: how many modes, the search index,
-    the cross-section boundary, and the two-face rotation. The plane/window/
-    grid come from the monitor itself; ``domain``/``mesh``/``wavelength``
-    are deliberately absent (those belong to a standalone mode solver).
-    """
-
+    'Mode-expansion profile attached to a freq monitor (a14).'
     n_modes: int = Field(default=1, ge=1)
     n_ref: Optional[float] = Field(default=None, gt=0.0)
     boundary: dict[str, BoundarySpec] = Field(default_factory=dict)
@@ -1457,41 +931,19 @@ class ModeExpansionSpec(_StrictModel):
                 'is non-zero')
         return self
 
-
 class FreqMonSpec(_MonitorMixin):
     type: Literal["freq"] = "freq"
-    # 频段三键平铺（2026-12-01 词汇统一；此前嵌套 freq={center,bw,n}——
-    # 嵌套字典与 set 的一字段一写模型打架）。
     freq_center: float = Field(gt=0)          # Hz
     freq_bw: float = Field(default=0.0, ge=0) # Hz（0 = 单频；旧嵌套缺省同义）
     freq_n: int = Field(default=100, ge=1)    # DFT 点数
     apodize: Optional[ApodizeSpec] = None
-    # 作者格式（提交前 strip）：这条 freq monitor 是否跟随 global_monitor
-    # （2026-11-30 站长拍：跟随归子对象）。None = 自动（自己没写
-    # freq_center / apodize 就跟随），True/False 显式覆盖。time/index 型
-    # 持不到频谱，无此槽。
     use_global: Optional[bool] = None
-    # Same as TimeMonSpec: defaults to 'all'; str | subset list (L-66).
     field: Union[str, list[str]] = "all"
     #: optional mode-expansion profile (a14); requires the full field
     #: set ('all' — a subset list cannot feed the six Yee components)
     mode_expansion: Optional[ModeExpansionSpec] = None
 
-    @field_validator("field", mode="after")
-    @classmethod
-    def _f(cls, v):
-        return _check_mon_field(v)
-
-    @field_validator("freq_bw", "freq_center", mode="after")
-    @classmethod
-    def _fr(cls, v, info):
-        # 保留原嵌套字典守卫的语义：n 的整型检查交给 int 注解（pydantic
-        # 对 200.7 会报「not a valid integer」）；这里守卫频段物理性。
-        if info.field_name == "freq_center" and v <= 0:
-            raise ValueError("freq_center must be > 0 (Hz)")
-        if info.field_name == "freq_bw" and v < 0:
-            raise ValueError("freq_bw must be >= 0")
-        return float(v)
+    _f = field_validator("field", mode="after")(_check_mon_field)
 
     @model_validator(mode="after")
     def _fr_band(self):
@@ -1501,7 +953,6 @@ class FreqMonSpec(_MonitorMixin):
                 f"(got center={self.freq_center}, bw={self.freq_bw})")
         return self
 
-
     @model_validator(mode='after')
     def _mode_expansion_needs_all_fields(self):
         if self.mode_expansion is not None and self.field != 'all':
@@ -1510,7 +961,6 @@ class FreqMonSpec(_MonitorMixin):
                 "components are the projection input); got "
                 f"field={self.field!r}")
         return self
-
 
 class IndexMonSpec(_MonitorMixin):
     type: Literal["index"] = "index"
@@ -1529,17 +979,14 @@ class IndexMonSpec(_MonitorMixin):
             raise ValueError(f"field {v!r} not in {_INDEX_FIELD_SET}")
         return v
 
-
 MonitorSpec = Annotated[
     Union[TimeMonSpec, FreqMonSpec, IndexMonSpec],
     Field(discriminator="type"),
 ]
 
-
 # ---------------------------------------------------------------------------
 # Run and the top-level config
 # ---------------------------------------------------------------------------
-
 
 # run node: **the only time definition = domain.total_time** (SI
 # seconds, gt=0 required, see DomainSpec) — the job advances until the
@@ -1549,21 +996,10 @@ MonitorSpec = Annotated[
 # (currently 8); cross-repo contract: how many cards to grant is
 # decided by the gateway; does not fit → 422, no free cards → queue).
 
-
 class RunSpec(_StrictModel):
     n_gpu: Optional[Annotated[int, Field(ge=1, le=MAX_GPU_PER_RUN)]] = None  # optional cap
-    #: Q35：build 预演模式——作业在内核 build 后即收（index/格/显存/模解
-    #: neff 报告），不跑时间步。fdtd 专属（mode 无"贵的后半段"可省）；
-    #: solver=mode 带它 = 422（守卫在 SimConfig）。
     build: bool = False
-    #: Q55：内核规划模式——fdtd 专属。true 时内核 serve 面规划器
-    #: （几何折影 + λ/(ppw·n)）**重新生成**三轴段表（载荷里已有的
-    #: dx/段表被覆盖），build 预演报告的 digest 增回两键：
-    #: grid.tables（wire 形段表，SI）与 grid.axes（三轴格心，物理域
-    #: 去 PML，SI）——坐标唯一真源 = 该报告，永不落文档/h5 attrs。
-    #: solver=mode 带它 = 422（守卫在 SimConfig，与 build 同点）。
     plan: bool = False
-
 
 # ── 求解器选择面 ───────────────────────────────────────────────────
 #
@@ -1575,17 +1011,8 @@ class RunSpec(_StrictModel):
 # 之类是口味不是形状，不拦（DISCIPLINE §4 输入校验口径）。
 _SOLVER_NAME = r"^[a-z][a-z0-9_]{0,31}$"
 
-
 class ModelSpec(_StrictModel):
-    """结构段（Q17 嵌套户型）：materials / geometry / attributes /
-    parameters——全求解器共享的一份结构（= SDK 的 genie 本体 = 内核
-    GenSim 场景）。材料外键、属性外键/重名、重名守卫、参数名图案都随字段
-    搬进这里。
-
-    ``attributes``（2.0.1a15）是命名、可复用的对象属性（今天只有
-    ``matrix_frame``）；None / 缺省 = 无属性，旧载荷逐字合法（不写空表——
-    SDK 提升时同样省略空表，保旧 payload / digest 不变）。"""
-
+    '结构段（Q17 嵌套户型）：materials / geometry / attributes / parameters——全求解器共享的一份结构（= SDK 的 genie 本体 = 内核 GenSim 场景）。材料外键、属性外键/重名、重名守卫、参数名图案都随字段 搬进这里。'
     materials: list[MaterialSpec] = Field(default_factory=list)
     geometry: list[GeometrySpec] = Field(default_factory=list)
     attributes: Optional[list[AttributeSpec]] = None
@@ -1617,25 +1044,18 @@ class ModelSpec(_StrictModel):
         # identity referenced by geometry.material — a duplicate means
         # "the later shadows the earlier", and the first material
         # silently fails at solve time.
-        mnames = [m.name for m in self.materials]
-        if len(mnames) != len(set(mnames)):
-            dups = sorted({n for n in mnames if mnames.count(n) > 1})
-            raise ValueError(
-                f"duplicate material names: {dups} — material names are "
-                f"what geometry references; a duplicate silently shadows "
-                f"the earlier definition (rename one of them)")
-        # Geometry display names unique (unnamed entries are legal).
+        _no_dups([m.name for m in self.materials],
+                 "duplicate material names: {dups} — material names are "
+                 "what geometry references; a duplicate silently shadows "
+                 "the earlier definition (rename one of them)")
         seen = {}
         for i, g in enumerate(self.geometry):
-            n = getattr(g, "name", None)
-            if not n:
-                continue
-            if n in seen:
+            if g.name in seen:
                 raise ValueError(
-                    f"duplicate geometry name: {n!r} (objects {seen[n]} "
-                    f"and {i}) — names identify objects in the tree/3D "
-                    f"view and must be unique")
-            seen[n] = i
+                    f"duplicate geometry name: {g.name!r} (objects "
+                    f"{seen[g.name]} and {i}) — names identify objects in "
+                    f"the tree/3D view and must be unique")
+            seen[g.name] = i
         # Materials referenced by geometry must exist (build-time guard).
         known = {m.name for m in self.materials}
         for g in self.geometry:
@@ -1647,15 +1067,13 @@ class ModelSpec(_StrictModel):
         # Attributes are named objects referenced by geometry (same pattern
         # as materials): unique names, and every reference must resolve.
         anames = [a.name for a in (self.attributes or [])]
-        if len(anames) != len(set(anames)):
-            dups = sorted({n for n in anames if anames.count(n) > 1})
-            raise ValueError(
-                f"duplicate attribute names: {dups} — attribute names are "
-                f"what geometry references; a duplicate silently shadows "
-                f"the earlier definition (rename one of them)")
+        _no_dups(anames,
+                 "duplicate attribute names: {dups} — attribute names are "
+                 "what geometry references; a duplicate silently shadows "
+                 "the earlier definition (rename one of them)")
         known_attr = set(anames)
         for g in self.geometry:
-            ref = getattr(g, "attribute", None)
+            ref = g.attribute
             if ref is not None and ref not in known_attr:
                 raise ValueError(
                     f"geometry references undefined attribute {ref!r} "
@@ -1663,14 +1081,31 @@ class ModelSpec(_StrictModel):
                     f"{sorted(known_attr) if known_attr else 'none defined'})")
         return self
 
+def _axis_base(domain, a):
+    segs = getattr(domain, f"{a}_spacing")
+    if segs is not None:
+        return ("table", segs)
+    return ("uniform", getattr(domain, f"d{a}") or domain.dx)
+
+def _no_coarser(who, a, d, base, rng, base_desc, hint=""):
+    kind, bv = base
+    if kind == "uniform":
+        limit = bv
+    else:
+        covered = [s.d for s in bv if s.lo < rng[1] and rng[0] < s.hi]
+        limit = min(covered) if covered else None
+    if limit is None or d <= limit:
+        return
+    if kind == "uniform":
+        what = (f"{base_desc} d{a}={limit:.6g} — a mesh refines its box, "
+                f"it cannot coarsen it{hint}")
+    else:
+        what = (f"the finest covered base segment ({limit:.6g}) — a mesh "
+                f"refines, it cannot coarsen any segment it covers")
+    raise ValueError(f"{who}: d{a}={d:.6g} is coarser than {what}")
 
 class FdtdConfigSpec(_StrictModel):
-    """fdtd 包络段：domain / mesh / source / monitor——**这些属于 fdtd
-    这个求解器，不属于模型**（Q17：fdtd 只是一种 solver；b8 及以前的
-    平铺户型是 fdtd 冒充模型的遗物，2.0.1a1 断代拆除）。2.0.1a17 起
-    domain 携带基础网格（dx/dy/dz），``mesh`` = **带名加密区对象列表**
-    （Q30；缺省空表 = 无加密区）。"""
-
+    'fdtd 包络段：domain / mesh / source / monitor——**这些属于 fdtd 这个求解器，不属于模型**（Q17：fdtd 只是一种 solver；b8 及以前的 平铺户型是 fdtd 冒充模型的遗物，2.0.1a1 断代拆除）。2.0.1a17 起 domain …'
     domain: DomainSpec
     mesh: list[MeshSpec] = Field(default_factory=list)
     source: list[SourceSpec] = Field(min_length=1)
@@ -1680,90 +1115,39 @@ class FdtdConfigSpec(_StrictModel):
     def _check(self):
         # Mesh names unique across the whole list (names are addresses —
         # fdtd.<name>; a duplicate would give the address two answers).
-        mnames = [m.name for m in self.mesh]
-        if len(mnames) != len(set(mnames)):
-            dups = sorted({n for n in mnames if mnames.count(n) > 1})
-            raise ValueError(
-                f"duplicate mesh names: {dups} (mesh names must be unique "
-                f"within the solver — they are addresses)")
-        # Absolute mesh spacing must not exceed the domain base on that
-        # axis: meshes refine, they do not coarsen. Q31：基准可能是段表
-        # ——绝对 mesh 比它**覆盖到的段的最细间距**（重置不得损失任何
-        # 被覆盖段的分辨率）；均匀轴比标量。
-        def _axis_base(a):
-            segs = getattr(self.domain, f"{a}_spacing")
-            if segs is not None:
-                return ("table", segs)
-            d = getattr(self.domain, f"d{a}") or self.domain.dx
-            return ("uniform", d)
-
-        for mi, m in enumerate(self.mesh):
+        _no_dups([m.name for m in self.mesh],
+                 "duplicate mesh names: {dups} (mesh names must be unique "
+                 "within the solver — they are addresses)")
+        for m in self.mesh:
             for a in ("x", "y", "z"):
                 d = getattr(m, f"d{a}")
-                if d is None:
-                    continue
-                kind, bv = _axis_base(a)
-                if kind == "uniform":
-                    if bv is not None and d > bv:
-                        raise ValueError(
-                            f"mesh {m.name!r}: d{a}={d:.6g} is coarser "
-                            f"than the domain base d{a}={bv:.6g} — a mesh "
-                            f"refines its box, it cannot coarsen it (use "
-                            f"factor or a spacing <= the base)")
-                else:
-                    rng = m.axis_range(a)
-                    covered = [s.d for s in bv
-                               if s.lo < rng[1] and rng[0] < s.hi]
-                    if covered and d > min(covered):
-                        raise ValueError(
-                            f"mesh {m.name!r}: d{a}={d:.6g} is coarser "
-                            f"than the finest covered base segment "
-                            f"({min(covered):.6g}) — a mesh refines, it "
-                            f"cannot coarsen any segment it covers")
+                if d is not None:
+                    _no_coarser(f"mesh {m.name!r}", a, d,
+                                _axis_base(self.domain, a), m.axis_range(a),
+                                "the domain base",
+                                " (use factor or a spacing <= the base)")
         # Monitor names unique across the whole list (a cross-type
         # duplicate would give the reader two answers).
-        names = [m.name for m in self.monitor]
-        if len(names) != len(set(names)):
-            dups = sorted({n for n in names if names.count(n) > 1})
-            raise ValueError(
-                f"duplicate monitor names: {dups} (monitor names must be "
-                f"globally unique across all monitor types)")
+        _no_dups([m.name for m in self.monitor],
+                 "duplicate monitor names: {dups} (monitor names must be "
+                 "globally unique across all monitor types)")
         # periodic/bloch must be paired on the same axis (mixing the two
         # on the same axis is legal — same translation-symmetry family).
         b = self.domain.boundary
-        pairs = (("x_min", "x_max"), ("y_min", "y_max"), ("z_min", "z_max"))
-        for f_lo, f_hi in pairs:
+        for f_lo, f_hi in (("x_min", "x_max"), ("y_min", "y_max"),
+                           ("z_min", "z_max")):
             for a, other in ((f_lo, f_hi), (f_hi, f_lo)):
                 if a in b and b[a].kind in ("periodic", "bloch"):
-                    ok = (other in b and b[other].kind in ("periodic",
-                                                          "bloch"))
-                    if not ok:
-                        raise ValueError(
-                            f"boundary {a}={b[a].kind} must be paired "
-                            f"with the opposite face {other} set to "
-                            f"periodic/bloch (same-axis pairs only)")
+                    _req(other in b and b[other].kind in ("periodic", "bloch"),
+                         f"boundary {a}={b[a].kind} must be paired with "
+                         f"the opposite face {other} set to "
+                         f"periodic/bloch (same-axis pairs only)")
         return self
 
-
-#: 传播轴 → (横截面轴1, 横截面轴2)（Q18 拍②：窗口/网格用**真轴名**，
-#: h/v 视图相对词退役；轴1 = 字母序在前的横轴——mesh「第二轴缺省 =
-#: 第一轴」的锚）。mode 的域是 2D 截面：传播轴没有窗口槽 / 网格字段。
 _TRANSVERSE = {"x": ("y", "z"), "y": ("x", "z"), "z": ("x", "y")}
 
-
 class ModeDomainSpec(_StrictModel):
-    """mode 包络段·域（Q18 拍②/③，2.0.1a3 断代；Q20 v2.1；Q30 2.0.1a17
-    基础网格自 ModeMeshSpec 搬入；Q31 a18 段表；2.0.6a1 放置词汇 v2）：
-    截面放置 + 两根**横截面真轴**的窗口（``center``+``size`` 槽对，
-    槽级 null = 该轴无窗口）+ 背景 + **基础网格**（每横轴间距 / 坐标
-    向量 / 段表**三选一**）。Q18 的 range 心智随 2.0.6a1 与 fdtd 一同
-    改为 center+size（站长拍，一套放置词汇）；**Q20：横轴窗口可省**——
-    domain 给了该轴 coords 时窗口由坐标向量 min/max 派生（都给 = 两个
-    真相，在 ModeConfigSpec 组合层 422——单段物化时没有对方判据，
-    存在性守卫跟着事实走）；**段表形态下窗口必填**（段表只给间距不给
-    窗口）。**传播轴禁止任何网格字段与窗口槽**（2D 截面不沿传播轴
-    网格化，本段._check）。auto_grid（Q31）的 mode 对称产物 = 横轴段表。"""
-
+    'mode 包络段·域（Q18 拍②/③，2.0.1a3 断代；Q20 v2.1；Q30 2.0.1a17 基础网格自 ModeMeshSpec 搬入；Q31 a18 段表；2.0.6a1 放置词汇 v2）： 截面放置 + 两根**横截面真轴**的窗口（``center``+``size`` 槽对， 槽级 null = …'
     axis: Literal["x", "y", "z"]              # 传播轴（截面法向）
     position: float                           # 截面沿传播轴的位置 [m]
     # ── 放置词汇 v2（2.0.6a1）：center/size 槽对 = 横轴窗口；槽 null =
@@ -1771,25 +1155,18 @@ class ModeDomainSpec(_StrictModel):
     # 只给 size 槽）422；size 槽非 null 必须 > 0；传播轴槽禁（._check）。──
     center: Optional[OptVec3] = None
     size: Optional[OptVec3] = None
-    # ── 基础网格（Q30 自旧 ModeMeshSpec 搬入；Q31 加段表）──
     dx: Optional[float] = Field(default=None, gt=0.0)
     dy: Optional[float] = Field(default=None, gt=0.0)
     dz: Optional[float] = Field(default=None, gt=0.0)
-    #: 采样点坐标向量（Q18 拍② / Q20）：语义 = **格心**（cell centres），
-    #: 不是格边——内核由相邻中点派生格边、端部各向外延拓半格
-    #: （mode/solver.py `_axis_edges`）；与该轴 d/spacing 三选一。
     x_coords: Optional[list[float]] = None
     y_coords: Optional[list[float]] = None
     z_coords: Optional[list[float]] = None
-    #: Q31：非均匀基准段表（每段区间+间距+growth）。横轴与 d/coords
-    #: 三选一；无缝覆盖该轴窗口（窗口必填——守卫住组合层，这里
-    #: 单段物化时窗口可能由 coords 派生缺席）。
     x_spacing: Optional[list[SpacingSegmentSpec]] = None
     y_spacing: Optional[list[SpacingSegmentSpec]] = None
     z_spacing: Optional[list[SpacingSegmentSpec]] = None
 
     def window(self, a: str):
-        """横轴窗口 → (lo, hi) | None（槽 null = 无窗口）。"""
+        '横轴窗口 → (lo, hi) | None（槽 null = 无窗口）。'
         i = "xyz".index(a)
         c = self.center[i] if self.center is not None else None
         s = self.size[i] if self.size is not None else None
@@ -1798,8 +1175,6 @@ class ModeDomainSpec(_StrictModel):
         return (c - s / 2.0, c + s / 2.0)
 
     def _axis_mesh(self, a: str):
-        """单轴网格口径 → ("spacing", v) | ("coords", v) | ("table", v)
-        | None。"""
         if getattr(self, f"d{a}") is not None:
             return ("spacing", getattr(self, f"d{a}"))
         if getattr(self, f"{a}_coords") is not None:
@@ -1812,9 +1187,6 @@ class ModeDomainSpec(_StrictModel):
     def _check(self):
         # 放置词汇 v2（2.0.6a1）：槽对联合校验（成对 + size > 0）。
         _window_pair_check(self.center, self.size)
-        # 传播轴窗口槽 / 网格字段禁止：那是 fdtd 的 3D 域概念，mode 是
-        # 2D 问题（写了就 422，不给"静默忽略"留门）。横轴窗口的
-        # "必填/可省"守卫住 ModeConfigSpec（要看有没有 coords——Q20）。
         t1, t2 = _TRANSVERSE[self.axis]
         for a in ("x", "y", "z"):
             i = "xyz".index(a)
@@ -1830,9 +1202,6 @@ class ModeDomainSpec(_StrictModel):
                     f"propagation axis — a mode cross-section has no "
                     f"extent or grid along it (give the two transverse "
                     f"axes {t1}/{t2})")
-            # 每轴「间距 / 坐标向量 / 段表」三选一（Q31 从二选一放宽
-            # 为三选一——同轴两个非 None = 两个真相 422）+ coords 形状
-            # （>=2 点、严格递增）。
             d = getattr(self, f"d{a}")
             c = getattr(self, f"{a}_coords")
             s = getattr(self, f"{a}_spacing")
@@ -1852,17 +1221,8 @@ class ModeDomainSpec(_StrictModel):
                         f"domain.{a}_coords must be strictly increasing")
         return self
 
-
 class ModeMeshSpec(_StrictModel, _NamedMesh):
-    """mode mesh = **带名 2D 加密区对象**（Q30 对称迁移，2.0.1a17 断代）：
-    两根横轴的 box 窗口（2.0.6a1 起与其他放置对象同一 center+size 词汇，
-    槽级 null = 该轴无窗口）+ 每轴间距定义——**每轴二选一**（factor 缺省
-    1 / 绝对值 <= 该轴基础间距，组合层校验）。传播轴的任何槽（窗口 /
-    factor / d*）在 ModeConfigSpec 组合层 422（单段物化时不知道哪根
-    轴是传播轴）。**全 factor=1 = 合法无操作区**（Q30 改裁 Q22）。
-    生成器 = fdtd `_grow_refined_grid` 同款算法（mode 侧复述 + 对锁
-    测试）。渐变过渡带沿用 refine 旧做法（growth_rate，1.0 = 硬跳）。"""
-
+    'mode mesh = **带名 2D 加密区对象**（Q30 对称迁移，2.0.1a17 断代）： 两根横轴的 box 窗口（2.0.6a1 起与其他放置对象同一 center+size 词汇， 槽级 null = 该轴无窗口）+ 每轴间距定义——**每轴二选一**（factor 缺省 1 / 绝对值 <= …'
     center: Optional[OptVec3] = None
     size: Optional[OptVec3] = None
     factor_x: int = Field(default=1, ge=1)
@@ -1874,7 +1234,7 @@ class ModeMeshSpec(_StrictModel, _NamedMesh):
     growth_rate: float = Field(default=1.2, ge=1.0)
 
     def window(self, a: str):
-        """横轴窗口 → (lo, hi) | None（槽 null = 无窗口）。"""
+        '横轴窗口 → (lo, hi) | None（槽 null = 无窗口）。'
         i = "xyz".index(a)
         c = self.center[i] if self.center is not None else None
         s = self.size[i] if self.size is not None else None
@@ -1886,55 +1246,17 @@ class ModeMeshSpec(_StrictModel, _NamedMesh):
     def _check(self):
         # 放置词汇 v2（2.0.6a1）：槽对联合校验（成对 + size > 0）。
         _window_pair_check(self.center, self.size)
-        # 同轴互斥判「值」不判「显式给」：model_dump() 会把默认值全部
-        # 物化（factor=1 / dx=None 都进 dump），fields_set 在 JSON 往返
-        # 后失真——往返恒等是硬契约。factor=1 是空操作，与绝对覆盖并存
-        # = 一个真相（绝对生效）；两个**有意义**的定义同给才 422。
-        for a in ("x", "y", "z"):
-            if getattr(self, f"factor_{a}") != 1 and getattr(self, f"d{a}") is not None:
-                raise ValueError(
-                    f"mesh {self.name!r}: axis {a!r} has both factor_{a}="
-                    f"{getattr(self, f'factor_{a}')} and d{a} — a factor "
-                    f"and an absolute spacing are two truths for one "
-                    f"axis, give exactly one")
+        _check_factor_or_d(self)
         return self
 
-
 class ModeConfigSpec(_StrictModel):
-    """mode 包络段 v2（Q18，2.0.1a3 断代；Q30 2.0.1a17 mesh 对象化）：
-    ``domain / mesh / boundary`` 三段 + 顶层 ``wavelength / n_modes``。
-    不造假对称——**无 source / monitor 段**（本征问题不吃激励）；boundary
-    复用 fdtd 的 ``BoundarySpec``（per-edge，键 = 横截面四缘真轴名；
-    ``n_pml`` 退役 → ``layers``）。2.0.1a1 的平铺 13 字段形
-    （center/span_h/dh/…）作废。domain 携带基础网格（间距或 coords），
-    ``mesh`` = 带名 2D 加密区对象列表（Q30 对称迁移）。"""
-
+    'mode 包络段 v2（Q18，2.0.1a3 断代；Q30 2.0.1a17 mesh 对象化）： ``domain / mesh / boundary`` 三段 + 顶层 ``wavelength / n_modes``。'
     domain: ModeDomainSpec
-    #: 带名加密区对象列表（Q30 对称迁移，2.0.1a17）：缺省空表 = 无
-    #: 加密区；传播轴槽/横轴 box 完整性/coords 互斥/绝对<=基础 在
-    #: 本段组合层守卫。
     mesh: list[ModeMeshSpec] = Field(default_factory=list)
     boundary: dict[str, BoundarySpec] = Field(default_factory=dict)
-    #: 真空波长 [m]——**单字段 union**（站长拍 2026-11-13）：``float`` = 单 λ
-    #: （长度 1 的特例），``list[float]`` = 多 λ（serve 升序串行逐 λ 求解）；
-    #: 不立 ``wavelengths`` 第二概念。list 非空、全正数、**严格升序**
-    #: （重复/乱序 422——升序是解析契约，静默排序会造出两个"不同"作业
-    #: 同结果的 digest 脏）；存储保持原样（``float`` 不改写为 ``[float]``，
-    #: 存量载荷字节不变）。
     wavelength: Union[float, list[float]]
     n_modes: int = Field(default=1, ge=1)
-    #: 搜索折射率（Q20，直通内核 ``ModeSpec.neff_guess``：shift-invert
-    #: 中心 + 结果按 |neff−它| 排序）。缺省 None = 截面最大横向折射率
-    #: （内核现缺省行为，零变化）。
     n_ref: Optional[float] = Field(default=None, gt=0.0)
-    #: 两个面（2026-11-16）：计算面相对交货面（= domain）的摆放——一个
-    #: 旋转的三句话。交货面 = domain 本身（轴/位置/窗口）；计算面 = 绕
-    #: ``rotate_axis`` 转 ``rotate_angle`` 度（右手定则），旋转轴离交货面
-    #: 中心 ``rotate_radius`` 米（沿垂直于轴的横向量、正方向为正，杠杆
-    #: 不是范围）。``rotate_axis`` = 两根横向轴之一，**禁 = domain.axis**
-    #: （绕法线转是面内自转，无意义）；``rotate_angle != 0`` 时必填（不
-    #: 静默猜方向）；``|angle| < 90``（90° 时计算面含传播轴，模无通量）。
-    #: ``angle = 0``（缺省）= 无旋转，三者为规范自由度——存量载荷不变。
     rotate_axis: Optional[str] = None
     rotate_angle: float = 0.0
     rotate_radius: float = 0.0
@@ -1965,24 +1287,17 @@ class ModeConfigSpec(_StrictModel):
         # 组合层守卫（单段物化没有对方判据的，都住这里）。
         ax = self.domain.axis
         t1, t2 = _TRANSVERSE[ax]
-        # Q20：横轴窗口 × coords——每根横轴恰有一个真相：
-        #   coords 在手 → 窗口可省（窗口由坐标 min/max 派生）；
-        #   两者都给 → 422（两个真相不许并存，与间距/coords 二选一
-        #   同款铁律）；coords/段表都没有 → 窗口必填（间距离散它；
-        #   Q31 段表只给间距不给窗口，段表轴的窗口同样必填）。
         for a in (t1, t2):
             rng = self.domain.window(a)
             coords = getattr(self.domain, f"{a}_coords")
-            if rng is not None and coords is not None:
-                raise ValueError(
-                    f"domain.center/size {a} and domain.{a}_coords are two "
-                    f"truths for one axis window — give exactly one "
-                    f"(coords imply the extent)")
-            if rng is None and coords is None:
-                raise ValueError(
-                    f"domain window on axis {a!r} is required unless "
-                    f"domain.{a}_coords is given (axis={ax!r} → transverse "
-                    f"axes {t1}/{t2})")
+            _req(rng is None or coords is None,
+                 f"domain.center/size {a} and domain.{a}_coords are two "
+                 f"truths for one axis window — give exactly one "
+                 f"(coords imply the extent)")
+            _req(rng is not None or coords is not None,
+                 f"domain window on axis {a!r} is required unless "
+                 f"domain.{a}_coords is given (axis={ax!r} → transverse "
+                 f"axes {t1}/{t2})")
             # 段表轴：无缝覆盖窗口（窗口必在上面已判非 None）。
             segs = getattr(self.domain, f"{a}_spacing")
             if segs is not None:
@@ -1992,140 +1307,70 @@ class ModeConfigSpec(_StrictModel):
         # 独立；段表不跨轴继承与 fdtd 同一条铁律）。
         m1 = self.domain._axis_mesh(t1)
         m2 = self.domain._axis_mesh(t2)
-        if m1 is None:
-            raise ValueError(
-                f"domain: axis {t1!r} needs d{t1} or {t1}_coords or "
-                f"{t1}_spacing (nothing given); d{t2} alone cannot seed "
-                f"the first axis")
-        if m2 is None and m1[0] != "spacing":
-            raise ValueError(
-                f"domain: axis {t2!r} needs its own d{t2} / {t2}_coords / "
-                f"{t2}_spacing (only a spacing can be inherited from "
-                f"{t1}, not coordinates or a table)")
-        # mesh zone 守卫（Q30：带名 2D 加密区）：名字唯一；传播轴槽禁；
-        # 横轴 box 完整（两根横轴窗口都给）；zone 窗口 × 该轴 coords
-        # = 两个真相；绝对间距 <= 该轴基础间距（mesh 只加密不粗化）。
-        znames = [z.name for z in self.mesh]
-        if len(znames) != len(set(znames)):
-            dups = sorted({n for n in znames if znames.count(n) > 1})
-            raise ValueError(
-                f"duplicate mesh names: {dups} (mesh names must be unique "
-                f"within the solver — they are addresses)")
-        # 每横轴的基准（绝对 mesh 的粗化判据，Q31 段表适配）：均匀轴比
-        # 标量（缺省继承轴1 间距）；段表轴比**覆盖段的最细间距**——重置
-        # 不得损失任何被覆盖段的分辨率；coords 轴无标量基准（zone 区间
-        # 与 coords 本就互斥）。
+        _req(m1 is not None,
+             f"domain: axis {t1!r} needs d{t1} or {t1}_coords or "
+             f"{t1}_spacing (nothing given); d{t2} alone cannot seed "
+             f"the first axis")
+        _req(m2 is not None or m1[0] == "spacing",
+             f"domain: axis {t2!r} needs its own d{t2} / {t2}_coords / "
+             f"{t2}_spacing (only a spacing can be inherited from "
+             f"{t1}, not coordinates or a table)")
+        _no_dups([z.name for z in self.mesh],
+                 "duplicate mesh names: {dups} (mesh names must be unique "
+                 "within the solver — they are addresses)")
         def _base_of(a):
             am = self.domain._axis_mesh(a)
-            if am is None and self.domain._axis_mesh(t1)[0] == "spacing":
-                am = ("spacing", self.domain._axis_mesh(t1)[1])
-            if am is None:
-                return None
-            return am if am[0] != "spacing" else ("uniform", am[1])
+            if am is None and m1[0] == "spacing":
+                am = ("spacing", m1[1])
+            return None if am is None else (
+                ("uniform", am[1]) if am[0] == "spacing" else am)
 
         for zi, z in enumerate(self.mesh):
+            who = f"mesh[{zi}] ({z.name!r})"
             for a in ("x", "y", "z"):
-                i = "xyz".index(a)
                 rng = z.window(a)
                 d = getattr(z, f"d{a}")
-                if a == ax and (rng is not None or d is not None
-                                or getattr(z, f"factor_{a}") != 1
-                                or (z.center is not None
-                                    and z.center[i] is not None)
-                                or (z.size is not None
-                                    and z.size[i] is not None)):
-                    raise ValueError(
-                        f"mesh[{zi}] ({z.name!r}): axis {a!r} is the "
-                        f"propagation axis — a mode cross-section is not "
-                        f"meshed along it (transverse axes: {t1}/{t2})")
-                if a in (t1, t2):
-                    if rng is None:
-                        raise ValueError(
-                            f"mesh[{zi}] ({z.name!r}): the {a!r} window "
-                            f"(center+size) is required — a mesh is a box "
-                            f"on the two transverse axes (factor=1 marks "
-                            f"an axis that is not refined)")
-                    if getattr(self.domain, f"{a}_coords") is not None:
-                        raise ValueError(
-                            f"mesh[{zi}] ({z.name!r}): the {a!r} window "
-                            f"and domain.{a}_coords are two truths for "
-                            f"one axis grid — coords carry the whole "
-                            f"axis, a mesh cannot apply on top")
-                    if d is not None:
-                        base = _base_of(a)
-                        if base is not None:
-                            kind, bv = base
-                            if kind == "uniform":
-                                if d > bv:
-                                    raise ValueError(
-                                        f"mesh[{zi}] ({z.name!r}): d{a}="
-                                        f"{d:.6g} is coarser than the base "
-                                        f"d{a}={bv:.6g} — a mesh refines "
-                                        f"its box, it cannot coarsen it")
-                            else:      # table：比覆盖段的最细间距
-                                covered = [s.d for s in bv
-                                           if s.lo < rng[1]
-                                           and rng[0] < s.hi]
-                                if covered and d > min(covered):
-                                    raise ValueError(
-                                        f"mesh[{zi}] ({z.name!r}): d{a}="
-                                        f"{d:.6g} is coarser than the "
-                                        f"finest covered base segment "
-                                        f"({min(covered):.6g}) — a mesh "
-                                        f"refines, it cannot coarsen any "
-                                        f"segment it covers")
-        # 两个面：摆放三句话的守卫（口径 = 内核 _grid.solve_grid，响亮不猜）
-        import math as _m
-        if self.rotate_axis is not None:
-            if self.rotate_axis not in ("x", "y", "z"):
-                raise ValueError(
-                    f"rotate_axis must be one of 'x'/'y'/'z'; got "
-                    f"{self.rotate_axis!r}")
-            if self.rotate_axis == ax:
-                raise ValueError(
-                    f"rotate_axis={self.rotate_axis!r} is the propagation "
-                    f"axis (法线) — 绕它转是面内自转：面没换、横轴互搅、"
-                    f"网格碎掉；旋转轴必须是两根横向轴之一（{t1!r} 或 "
-                    f"{t2!r}）")
-        if self.rotate_angle != 0.0 and self.rotate_axis is None:
-            raise ValueError(
-                "rotate_axis is required when rotate_angle != 0 — 不静默"
-                "猜旋转方向；交货面的两根横向轴选一根")
-        if not _m.isfinite(self.rotate_angle) \
-                or not -90.0 < self.rotate_angle < 90.0:
-            raise ValueError(
-                f"rotate_angle must be finite and |angle| < 90: at 90° "
-                f"the solve plane contains the propagation axis, so a "
-                f"mode on it carries no flux; got {self.rotate_angle!r}")
-
+                if a == ax:
+                    _req(rng is None and d is None
+                         and getattr(z, f"factor_{a}") == 1,
+                         f"{who}: axis {a!r} is the propagation axis — a "
+                         f"mode cross-section is not meshed along it "
+                         f"(transverse axes: {t1}/{t2})")
+                    continue
+                _req(rng is not None,
+                     f"{who}: the {a!r} window (center+size) is required "
+                     f"— a mesh is a box on the two transverse axes "
+                     f"(factor=1 marks an axis that is not refined)")
+                _req(getattr(self.domain, f"{a}_coords") is None,
+                     f"{who}: the {a!r} window and domain.{a}_coords are "
+                     f"two truths for one axis grid — coords carry the "
+                     f"whole axis, a mesh cannot apply on top")
+                base = _base_of(a)
+                if d is not None and base is not None:
+                    _no_coarser(who, a, d, base, rng, "the base")
+        _check_rotation(self.rotate_axis, self.rotate_angle, ax,
+                        f"（{t1!r} 或 {t2!r}）")
         # boundary：键 = 横截面四缘；kind 限 pec/pmc/periodic/pml/bloch
         # （bloch 需显式 k——from_source 是 fdtd 的斜入射概念，mode 无源可读）；
         edges = {f"{a}_{s}" for a in (t1, t2) for s in ("min", "max")}
         for face, b in self.boundary.items():
-            if face not in edges:
-                raise ValueError(
-                    f"boundary face {face!r} is not a cross-section edge "
-                    f"(expected one of {sorted(edges)}; propagation-axis "
-                    f"faces belong to fdtd, not mode)")
-            if b.kind == "bloch" and b.from_source:
-                raise ValueError(
-                    f"boundary {face}: bloch needs an explicit k (3-tuple, "
-                    f"SI) — from_source is an fdtd-side knob; mode has no "
-                    f"source to read")
+            _req(face in edges,
+                 f"boundary face {face!r} is not a cross-section edge "
+                 f"(expected one of {sorted(edges)}; propagation-axis "
+                 f"faces belong to fdtd, not mode)")
+            _req(not (b.kind == "bloch" and b.from_source),
+                 f"boundary {face}: bloch needs an explicit k (3-tuple, "
+                 f"SI) — from_source is an fdtd-side knob; mode has no "
+                 f"source to read")
         return self
-
 
 #: 求解器名 → 包络段形状（协议给**认识的**求解器定形状；开放集合语义
 #: 不变——未列名的求解器其 config 只要求是 dict，"装没装 / 形状对不对"
 #: 是部署事实，归内核能力表拒绝）。
 _CONFIG_OF = {"fdtd": FdtdConfigSpec, "mode": ModeConfigSpec}
 
-
 class SimConfig(_StrictModel):
-    """嵌套户型（Q17，2.0.1a1 断代）：结构一段 + 求解器选择面 + 该
-    求解器的包络段 + 顶层 run。b8 及以前的平铺载荷（domain/materials/
-    … 挂顶层）一律 422——那是 fdtd 冒充模型的形状。"""
-
+    '嵌套户型（Q17，2.0.1a1 断代）：结构一段 + 求解器选择面 + 该 求解器的包络段 + 顶层 run。b8 及以前的平铺载荷（domain/materials/ … 挂顶层）一律 422——那是 fdtd 冒充模型的形状。'
     model: ModelSpec
     # 求解器选择面：缺省 None = fdtd（声明式缺省，不是兼容垫片——
     # 包络段 config 仍必填）。
@@ -2133,8 +1378,6 @@ class SimConfig(_StrictModel):
     # 包络段：dict 进、按 solver 分派验证后物化为对应 Spec 实例
     # （认识谁验谁；未列名求解者原样透传——形状归部署侧能力表）。
     config: Optional[Union[FdtdConfigSpec, ModeConfigSpec, dict]] = None
-    # 编排面（顶层）：n_gpu 是资源旋钮，任何求解器都可能用，
-    # 不属于 fdtd（Q17 拍①）。
     run: RunSpec = Field(default_factory=RunSpec)
 
     @model_validator(mode="after")
@@ -2151,14 +1394,10 @@ class SimConfig(_StrictModel):
             object.__setattr__(self, "config", spec.model_validate(
                 self.config if isinstance(self.config, dict)
                 else self.config.model_dump()))
-        # ── Q35：build 预演是 fdtd 专属（mode 的本征值问题就是全部
-        # 工作，无"贵的后半段"可省）——mode 带它 = 422，唯一守卫点。
         if self.run.build and solver == "mode":
             raise ValueError(
                 "run.build is an fdtd-only preview mode — mode's eigen "
                 "solve IS the whole job; submit it as a normal mode job")
-        # ── Q55：规划同是 fdtd 专属（mode 侧副本挂账 L-62），同一守卫
-        #    点、同一措辞面。
         if self.run.plan and solver == "mode":
             raise ValueError(
                 "run.plan is an fdtd-only kernel planner mode — the mode "

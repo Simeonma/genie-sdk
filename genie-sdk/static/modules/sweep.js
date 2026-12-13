@@ -4,22 +4,6 @@ import { cfg, toast } from "./state.js";
 import { getSweeps } from "./app.js";
 import { FormPanel } from "../views/form.js";
 "use strict";
-/* modules/sweep.js — 扫参卡（Q10 三动词的面；L-37/M2 接线）
- *
- * 数据源 = 快照 `cfg.sweeps`（具名定义 `{name: {parameters, mode,
- * on_failure}}`，exec.py gui_snapshot 提供）——GUI 零业务事实：
- *  - 读：定义与点值只来自快照；**选择在树里**（Study ▸ Sweep ▸ <名>，
- *    点定义才进本卡）；名字树上双击改（走 `set(addr, name=…)`）。
- *  - 写：唯一写腿 `genie.set('sweep.<name>', parameters=…, mode=…,
- *    on_failure=…)`；新建归工具栏 Study ▸ Sweep、删除归树上 ✕
- *    ——一个动作一个入口，本卡开第二个就算重复。
- *  - 跑：Run 把「当前表里的值」+ 定义合成一条 exec
- *    → `genie.run_sweep(name)`。中途进度 = 右下运行浮窗的行长
- *    （result.js runRows——一行一个作业，2026-12-06 起扫参不再有
- *    本页自己的状态行）；本页状态行只留提交回执/错误。
- * 值口径（唯一）：逗号分隔的数字列表；`起始:结束:点数` 是**输入糖**，
- * 就地展开成列表再写——文档里永远只有列表（不制造第二种数据形态）。
- * 扫参曲线（按点取数画图）已由 Q68 接上：卡片 Plot → Visualize 面板。 */
 
 export const sweepState = {
   sel: "",              // 当前编辑的扫参名（面板态，不落档）
@@ -34,7 +18,6 @@ export function sweepUpdateControls() {
   if (st) st.textContent = sweepState.status || "";
 }
 
-/* ── 值文本 → 列表（唯一入口；`a:b:n` = 等分糖，就地展开）── */
 export function parseSweepValues(text) {
   const t = String(text == null ? "" : text).trim();
   if (!t) return { err: "empty" };
@@ -62,10 +45,12 @@ function sweepDefs() {
   return (cfg && cfg.sweeps) || {};
 }
 
-function writeDef(name, def) {
+// 写一条扫参定义；失败只报 toast。
+function commit(name, def) {
   return exec("genie.set(" + py("sweep." + name) + ", parameters="
     + py(def.parameters) + ", mode=" + py(def.mode)
-    + ", on_failure=" + py(def.on_failure) + ")", { echo: false });
+    + ", on_failure=" + py(def.on_failure) + ")", { echo: false })
+    .catch((e) => toast(String(e.message || e), "err"));
 }
 
 function currentDef() {
@@ -88,8 +73,6 @@ function currentDef() {
            mode: d.mode || "product",
            on_failure: d.on_failure || "continue" };
 }
-
-/* ── 页面 ─────────────────────────────────────────────────────────── */
 
 export function renderSweepPane() {
   const c = $("config-content");
@@ -129,7 +112,7 @@ export function renderSweepPane() {
     return;
   }
 
-  /* 2) 轴表（已有轴 + 表底一行空行；空行两格都填好即建轴） */
+  // 2) 轴表（已有轴 + 表底一行空行；空行两格都填好即建轴）
   const axes = (defs[sweepState.sel] || {}).parameters || {};
   const axisKeys = Object.keys(axes);
   const rows = axisKeys.map((k) => ({
@@ -146,11 +129,11 @@ export function renderSweepPane() {
           const next = {};
           for (const kk of Object.keys(cur))
             next[kk === k ? v : kk] = cur[kk];
-          writeDef(sweepState.sel, {
+          commit(sweepState.sel, {
             parameters: next,
             mode: defs2.mode || "product",
             on_failure: defs2.on_failure || "continue",
-          }).catch((e) => toast(String(e.message || e), "err"));
+          });
         } },
       { kind: "str", value: fmtValues(axes[k]),
         hint: "逗号列表，或 起始:结束:点数",
@@ -163,11 +146,11 @@ export function renderSweepPane() {
           const cur = Object.assign({}, (defs2 && defs2.parameters) || {});
           cur[k] = p.values;
           sweepState.values[k] = t;
-          writeDef(sweepState.sel, {
+          commit(sweepState.sel, {
             parameters: cur,
             mode: defs2.mode || "product",
             on_failure: defs2.on_failure || "continue",
-          }).catch((e) => toast(String(e.message || e), "err"));
+          });
         } },
     ],
   }));
@@ -204,11 +187,11 @@ export function renderSweepPane() {
     }
     cur[g.param] = p.values;
     sweepState.ghost = { param: "", text: "" };
-    writeDef(sweepState.sel, {
+    commit(sweepState.sel, {
       parameters: cur,
       mode: defs2.mode || "product",
       on_failure: defs2.on_failure || "continue",
-    }).catch((e) => toast(String(e.message || e), "err"));
+    });
   }
   if (sweepState.sel) {
     sections.push({ type: "section", key: "sweep-axes", title: "Axes",
@@ -228,11 +211,11 @@ export function renderSweepPane() {
             const cur = Object.assign({}, (defs2 && defs2.parameters) || {});
             delete cur[k];
             delete sweepState.values[k];
-            writeDef(sweepState.sel, {
+            commit(sweepState.sel, {
               parameters: cur,
               mode: defs2.mode || "product",
               on_failure: defs2.on_failure || "continue",
-            }).catch((e) => toast(String(e.message || e), "err"));
+            });
           },
         },
       }] });
@@ -242,17 +225,15 @@ export function renderSweepPane() {
         { type: "row", label: "Mode",
           controls: [{ kind: "select", value: d.mode || "product",
             options: ["product", "zip"],
-            onPick: (v) => writeDef(sweepState.sel, {
+            onPick: (v) => commit(sweepState.sel, {
               parameters: d.parameters || {}, mode: v,
-              on_failure: d.on_failure || "continue" })
-              .catch((e) => toast(String(e.message || e), "err")) }] },
+              on_failure: d.on_failure || "continue" }) }] },
         { type: "row", label: "On failure",
           controls: [{ kind: "select", value: d.on_failure || "continue",
             options: ["continue", "abort"],
-            onPick: (v) => writeDef(sweepState.sel, {
+            onPick: (v) => commit(sweepState.sel, {
               parameters: d.parameters || {}, mode: d.mode || "product",
-              on_failure: v })
-              .catch((e) => toast(String(e.message || e), "err")) }] },
+              on_failure: v }) }] },
       ] });
   }
 
@@ -277,8 +258,7 @@ export function renderSweepPane() {
   _renderSweepAccounts(body, sweepState.sel);
 }
 
-/* Run：表里的值 + 定义合成一条 exec（只 set + run——定义不存在就拒，
- * 新建归工具栏 Study ▸ Sweep 一个入口）。失败上终端红行 + 本页状态行。 */
+// Run：表里的值 + 定义合成一条 exec（只 set + run——定义不存在就拒，
 function runSelected() {
   const name = sweepState.sel;
   if (!name) { toast("先选一个扫参", "err"); return; }
@@ -304,8 +284,6 @@ function runSelected() {
   });
 }
 
-/* 这个定义的盘上账（目录名 = 定义名；`GET /sweeps` 只读 index.json）。
- * 按名过滤：卡片只说自己那一次/几次跑的结果，不当全局库存。 */
 export function _renderSweepAccounts(body, name) {
   const wrap = document.createElement("div");
   wrap.className = "sweep-accounts";
@@ -350,9 +328,6 @@ export function _renderSweepAccounts(body, name) {
         cnt.className = "sweep-acc-cnt";
         cnt.textContent = sw.total + " 点 · ✓" + sw.done
           + (sw.failed ? " · ✗" + sw.failed : "");
-        /* 每点一格（状态住点档跑史，Q133）：✓ done · ✗ failed/killed ·
-         * – 未跑/在跑。失败格可点 = 重跑该点（run_sweep(name, points=[i])，
-         * 不是新动词）。 */
         const pts = document.createElement("span");
         pts.className = "sweep-acc-pts";
         const jobs = (sw.jobs || []).slice().sort((a, b) => (a.i || 0) - (b.i || 0));

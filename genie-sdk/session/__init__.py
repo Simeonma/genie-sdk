@@ -1,27 +1,4 @@
-"""genie.session — host-side module that spawns and holds the worker: spawn / pipe / ops / ring.
-
-- **spawn**: ``python -m genie.worker`` (cwd = the live home: the open
-  document's directory, else the workspace — 档在哪家就在哪), wait for
-  ``ready``; the three spawn env vars (worker/main's read side keeps the
-  same-named constants, test-locked equal).
-- **pipe**: one JSON object per line (UTF-8), both directions; the reader
-  thread takes ev lines into the ring; a malformed line is recorded as one
-  ``out(kind=error)`` line without breaking the pipe, and readline continues.
-- **ops**: exec is the one and only downstream channel + busy-reject (the
-  only pass-through exception = the ``genie.cancel`` intercept, which works
-  whether busy or idle and never enters exec); ids are issued by this
-  package and echoed back unchanged by the worker.
-- **ring**: ev ring + ``since`` cursor + epoch — host-process memory, never
-  on disk; bounded, and past the cap drop oldest lines.
-- **result mode**: derived, never a flag flipped by hand — a session whose
-  last batch of jobs is over and has none in flight is in result mode
-  (in-flight list); result mode is the document's (Q134); projected on
-  every ``/events`` tick like ``busy`` (host-process memory, per epoch).
-
-Dialing the gateway always calls back into the host (``on_cancel``; this
-package touches no network); ``net`` imports only the ``net/states``
-vocabulary (terminal-state decisions for the in-flight list).
-"""
+'genie.session — host-side module that spawns and holds the worker: spawn / pipe / ops / ring.'
 from __future__ import annotations
 
 import collections
@@ -51,10 +28,6 @@ ENV_GW_BASE_URL = "GENIE_GW_BASE_URL"      # value includes the /gw prefix (Clie
 ENV_WORKER_TOKEN = "GENIE_WORKER_TOKEN"
 ENV_DOC_PATH = "GENIE_DOC_PATH"            # initial document path (decided by the host)
 
-#: The ``genie.cancel`` intercept command (no args = the whole in-flight
-#: batch of this document; never enters exec, adds no pipe word; Q54
-#: naming follows the handle — the old word genie.cancel was a pre-Q15
-#: leftover and is not kept)
 CANCEL_COMMAND = "genie.cancel"
 
 # One-line reply literals (English, the same language as the worker's
@@ -68,23 +41,8 @@ ROW_RESTART_MANY = "worker restarted; canceled {n} jobs"
 _RING_MAX = 1000            # ring cap; past it, drop oldest lines (never on disk)
 _READY_DEADLINE_S = 10.0    # deadline for the spawn wait-for-ready (the spawn criterion, not a job timeout)
 
-
 class Session:
-    """A worker session inside the host process. Usage::
-
-        s = Session(workspace, gw_base_url="http://127.0.0.1:PORT/gw",
-                    worker_token=..., doc_path=..., on_cancel=host_dial)
-        s.start()                      # spawn + wait for ready
-        s.submit_exec("genie.set('fdtd', dx=20e-9)")
-        epoch, since, evs = s.events()  # consumption entry on the 300ms single tick
-        s.close()
-
-    ``on_cancel(job_ids)`` = the host-side callback that dials ``/gw`` (the
-    genie.cancel and kill/EOF fallbacks both go through it; this package does no
-    networking). ``worker_cmd`` is a test seam (fake worker; the production
-    form is exactly one: ``python -m genie.worker``).
-    """
-
+    'A worker session inside the host process.'
     def __init__(self, workspace, *, gw_base_url, worker_token,
                  doc_path=None, on_cancel=None, worker_cmd=None):
         self.workspace = str(workspace)
@@ -111,19 +69,13 @@ class Session:
         self._generation = 0                # +1 on every successful spawn (restart waits on it)
         self._closed = False
         self._lock = threading.Lock()
-        # 活档目录（**档在哪，家就在哪**，2026-12-02 站长拍）：从 cfg evs 的
-        # doc.path 采集（worker open/另存 chdir 过去后，下一次 cfg 快照就会
-        # 带出来）。respawn 的 spawn cwd 跟它走——worker 崩了重启，家不回退
-        # 到旧 workspace。锚只有档路径；这里只是一个消费者。
         self._live_home = str(workspace)
 
     # ── ring (ev ring + since cursor + epoch; host-process memory, never on disk)────
 
     @property
     def home(self) -> str:
-        """活档目录（**档在哪，家就在哪**）：worker open/另存搬过去的家，
-        respawn 的 spawn cwd 与 host 的读面（workspace 路由 / script 绑定 /
-        扫参账落点）都消费它。没开过档 = workspace。"""
+        '活档目录（**档在哪，家就在哪**）：worker open/另存搬过去的家， respawn 的 spawn cwd 与 host 的读面（workspace 路由 / script 绑定 / 扫参账落点）都消费它。没开过档 = workspace。'
         with self._lock:
             return self._live_home
 
@@ -133,13 +85,7 @@ class Session:
             self._seq += 1
 
     def events(self, since: int = 0):
-        """Ring projection (a 300ms single tick; after a disconnect,
-        resume from the cursor). ``since`` = the number of entries already
-        consumed (the cursor); returns ``(epoch, next_since, the list of
-        unconsumed evs)``; when ``since`` predates the oldest surviving
-        entry (old lines already dropped), the whole window is returned and
-        the consumer does a full refetch as needed; epoch rollover is
-        detected by the consumer through comparison."""
+        'Ring projection (a 300ms single tick; after a disconnect, resume from the cursor).'
         with self._lock:
             items = [(s, e) for s, e in self._ring if s >= since]
             nxt = items[-1][0] + 1 if items else since
@@ -154,44 +100,28 @@ class Session:
 
     @property
     def inflight(self) -> tuple:
-        """The in-flight list (accumulated from rollup `data.jobs`; any id not in a terminal state is in flight)."""
+        'The in-flight list (accumulated from rollup `data.jobs`; any id not in a terminal state is in flight).'
         with self._lock:
             return tuple(sorted(self._inflight))
 
     def submit_exec(self, code, *, fresh=False, echo=True):
-        """The one and only downstream exec channel (REPL line / fresh full
-        run; form delta = ``echo=False``). Returns the exec id; when busy, a
-        new write immediately gets a one-line reply (``ROW_BUSY``), is not
-        queued, and None is returned. The only pass-through exception = the
-        ``genie.cancel`` intercept (works whether busy or idle; never enters
-        exec). Reads do not go through here (hence never rejected)."""
+        'The one and only downstream exec channel (REPL line / fresh full run; form delta = ``echo=False``).'
         if str(code).strip() == CANCEL_COMMAND:
             self.cancel_inflight()
             return None
         with self._lock:
-            if self._busy:
-                reject = True
-            else:
-                reject = False
-                self._busy = True
-                exec_id = self._next_exec_id
+            exec_id = None if self._busy else self._next_exec_id
+            if exec_id is not None:
                 self._next_exec_id += 1
-        if reject:
+                self._busy = True
+        if exec_id is None:
             self._ring_append(ipc.out(ROW_BUSY))    # the one-line reply is the final answer
             return None
         self._write(ipc.exec(exec_id, code, fresh=fresh, echo=echo))
         return exec_id
 
     def cancel_inflight(self, job_ids=None):
-        """Entry point of the ``genie.cancel`` intercept (the card stop button =
-        the same door): cancel in-flight jobs of this document → one one-line
-        reply. ``job_ids=None`` = the whole in-flight batch; a list = only
-        those (Q133: cancel is addressed like run — per document or per
-        job; a row's ✕ passes one id). Through ``on_cancel`` the host is
-        called back to dial ``/gw`` directly; just-canceled ids leave the
-        list immediately (no duplicate dials / inflated counts). Returns
-        the list of canceled job ids; on callback failure an error line is
-        recorded and the list is left untouched."""
+        'Entry point of the ``genie.cancel`` intercept (the card stop button = the same door): cancel in-flight jobs of this document → one one-line reply.'
         with self._lock:
             live = sorted(self._inflight)
         ids = live if job_ids is None else [j for j in job_ids if j in live]
@@ -217,32 +147,8 @@ class Session:
         try:
             for line in proc.stdout:
                 line = line.strip()
-                if not line:
-                    continue
-                try:
-                    ev = json.loads(line)
-                    if not isinstance(ev, dict):
-                        raise ValueError("not an object")
-                except ValueError:
-                    # A malformed line does not break the pipe: record an
-                    # error line and keep readline-ing
-                    self._ring_append(ipc.out(f"bad pipe line: {line!r}",
-                                              kind=ipc.OUT_KIND_ERROR))
-                    continue
-                if (ev.get("ev") == ipc.EV_OUT
-                        and ev.get("kind") == ipc.OUT_KIND_PROGRESS):
-                    # The in-flight list updates before the line enters the
-                    # ring: a rollup that /events serves always comes with its
-                    self._update_inflight(ev.get("data") or {})
-                self._ring_append(ev)            # take the line into the ring without interpreting its content
-                if ev.get("ev") == ipc.EV_READY:
-                    ready.set()
-                    established = True
-                elif ev.get("ev") == ipc.EV_CFG:
-                    self._track_home(ev)
-                elif ev.get("ev") == ipc.EV_DONE:
-                    with self._lock:
-                        self._busy = False        # busy released
+                if line:
+                    established = self._take(line, ready) or established
         finally:
             try:
                 proc.stdout.close()
@@ -251,13 +157,35 @@ class Session:
         if established and not self._closed:
             self._worker_died()                  # unified EOF fallback (kill and self-exit take the same path)
 
-    def _update_inflight(self, data: dict) -> None:
-        """The in-flight list is fed by the rollup ``data.jobs`` (a whole-batch
-        snapshot): record the latest state per id; a terminal state (the
-        net/states vocabulary) leaves the list.
+    def _take(self, line: str, ready: threading.Event) -> bool:
+        try:
+            ev = json.loads(line)
+            if not isinstance(ev, dict):
+                raise ValueError("not an object")
+        except ValueError:
+            # A malformed line does not break the pipe: record an
+            # error line and keep readline-ing
+            self._ring_append(ipc.out(f"bad pipe line: {line!r}",
+                                      kind=ipc.OUT_KIND_ERROR))
+            return False
+        if (ev.get("ev") == ipc.EV_OUT
+                and ev.get("kind") == ipc.OUT_KIND_PROGRESS):
+            # The in-flight list updates before the line enters the
+            # ring: a rollup that /events serves always comes with its
+            self._update_inflight(ev.get("data") or {})
+        self._ring_append(ev)            # take the line into the ring without interpreting its content
+        kind = ev.get("ev")
+        if kind == ipc.EV_READY:
+            ready.set()
+            return True
+        if kind == ipc.EV_CFG:
+            self._track_home(ev)
+        elif kind == ipc.EV_DONE:
+            with self._lock:
+                self._busy = False        # busy released
+        return False
 
-        result mode is the document's (Q134: the last run
-        done and not voided), read by the host on every tick."""
+    def _update_inflight(self, data: dict) -> None:
         jobs = data.get("jobs") or {}
         with self._lock:
             for jid, info in jobs.items():
@@ -268,10 +196,7 @@ class Session:
                     self._inflight[jid] = state
 
     def _dial(self, ids) -> bool:
-        """Cancel callback (the host dials /gw); on failure, record an error line and return False."""
-        if not ids:
-            return True
-        if self.on_cancel is None:
+        if not ids or self.on_cancel is None:
             return True
         try:
             self.on_cancel(list(ids))
@@ -282,9 +207,6 @@ class Session:
             return False
 
     def _track_home(self, ev: dict) -> None:
-        """cfg ev 的 ``doc.path`` → 活档路径与活档目录（家跟档走的采集面；
-        路径缺失 / 目录不存在 = 不动，保留上一处）。host 的结果态投影读
-        这里的档（Q134）。"""
         path = ((ev.get("cfg") or {}).get("doc") or {}).get("path")
         if not path:
             return
@@ -293,7 +215,7 @@ class Session:
         with self._lock:
             if home and os.path.isdir(home):
                 self._live_home = home
-                self.doc_path = full             # the open document follows the worker (Q134: host reads its binding)
+                self.doc_path = full
 
     @staticmethod
     def _cancel_row(ids, *, restart=False) -> str:
@@ -302,10 +224,6 @@ class Session:
         return one.format(id=ids[0]) if len(ids) == 1 else many.format(n=len(ids))
 
     def _worker_died(self) -> None:
-        """The unified EOF fallback, five steps in a row: cancel the
-        in-flight batch (same callback) → clear the list (a respawned
-        worker does not recognize old entries) → reset busy → one one-line
-        reply → respawn (startup recovery lives in the worker)."""
         with self._lock:
             ids = sorted(self._inflight)
             self._inflight.clear()
@@ -321,16 +239,14 @@ class Session:
     # ── spawn (start the worker + wait for ready; respawn takes the same path)──────────────────────
 
     def start(self) -> None:
-        """Spawn the worker and wait for ``ready`` (the spawn completion criterion)."""
+        'Spawn the worker and wait for ``ready`` (the spawn completion criterion).'
         with self._lock:
             if self._proc is not None:
                 raise RuntimeError("session already started")
         self._spawn_worker()
 
     def restart_worker(self) -> None:
-        """Session-surface 'restart worker' entry point (GUI button): kill →
-        the unified EOF fallback (cancel in-flight + clear + busy reset +
-        one-line reply + respawn), then wait for the respawn to finish."""
+        "Session-surface 'restart worker' entry point (GUI button): kill → the unified EOF fallback (cancel in-flight + clear + busy reset + one-line reply + respawn) …"
         with self._lock:
             gen = self._generation
             proc = self._proc
@@ -348,15 +264,7 @@ class Session:
         raise RuntimeError("worker restart timed out")
 
     def set_workspace(self, workspace) -> None:
-        """Switch the session workspace — **新建 case 的入口**（2026-12-01
-        站长拍；2026-12-02 锚改为档路径）：worker 的 spawn cwd 跟活档目录走
-        （``_live_home``），换目录仍 = 重启 worker，host 与 worker 的家从
-        此不可能分叉（L-80 的根因）。
-
-        换目录 = 换 case：新 worker 的档路径落到 `<新目录>/genie.gensim`
-        （未保存的模型不跟过去——调用方负责先存）。忙时拒绝：一次运行的
-        产物不能落在两个目录。开**已有**的档不再走这里——worker 的
-        ``open`` 直接把家搬过去（档在哪，家就在哪）。"""
+        'Switch the session workspace — **新建 case 的入口**（2026-12-01 站长拍；2026-12-02 锚改为档路径）：worker 的 spawn cwd 跟活档目录走 （``_live_home``），换目录仍 = 重启 worker，host 与 worker 的家从 …'
         ws = os.path.abspath(str(workspace))
         if not os.path.isdir(ws):
             raise ValueError(f"not a directory: {ws!r}")
@@ -407,9 +315,7 @@ class Session:
             self._generation += 1
 
     def close(self) -> None:
-        """Close the session (host exit): kill the process, join the threads;
-        no fallback is triggered (orphan jobs are neither hunted down nor
-        announced)."""
+        'Close the session (host exit): kill the process, join the threads; no fallback is triggered (orphan jobs are neither hunted down nor announced).'
         self._closed = True
         with self._lock:
             proc = self._proc

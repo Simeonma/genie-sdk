@@ -1,43 +1,9 @@
-"""genie_protocol — the single source of truth for the SimConfig wire
-format. Two packaging faces of one source (lazy-import shell):
-
-- ``genie-sdk`` wheel carries a copy as top-level ``genie_protocol/``
-  (users install one package);
-- ``genie-protocol`` is its own wheel for the kernel / gateway
-  (genie-fdtd, genie-service), which do not install the SDK.
-
-Both wheels ship byte-identical files. Two owners of ``genie_protocol/`` in
-one environment is refused at import (2026-11-11 V100 incident: install order
-silently decided which copy loaded).
-
-pydantic v2, zero other runtime dependencies. The trio:
-
-- ``_wire.py``   all Spec models + SimConfig + wire-format constants (pydantic)
-- ``_paramname.py`` the parameter-name rule (a wire contract; ``expr``/``resolve``
-  moved to genie-sdk ``core/param`` 2026-11-09 — evaluation is a client-side
-  editing capability, the kernel takes numbers only)
-
-Lazy-import discipline — this ``__init__`` is only a name table +
-``__getattr__`` (PEP 562); the model bodies are loaded from ``_wire`` only
-when an attribute is first touched; star imports trigger the full load per
-``__all__``.
-"""
+'genie_protocol — the single source of truth for the SimConfig wire format.'
 from __future__ import annotations
 
-# 三仓同号的唯一主人（2026-12-06 站长拍 A）：SDK / tag / Release / 两个
-# pyproject 都等于它；发版时 publish ① 以它为准核其余三处。
-__version__ = "2.1.0a19"
-
+__version__ = "2.1.0a20"
 
 def _forbid_double_owner() -> None:
-    """Two distributions both registering ``genie_protocol/`` = loud failure.
-
-    The SDK wheel bundles a copy; the kernel/gateway install the standalone
-    ``genie-protocol`` wheel. If both land in one environment, pip's file
-    order decides which copy wins and nothing reports it (2026-11-11 V100).
-    Judge on RECORD ownership, not on "both distributions are installed":
-    editable installs (dev checkouts) register no package files and are fine.
-    """
     import importlib.metadata as md
     owners = []
     for name in ("genie-sdk", "genie-protocol"):
@@ -56,15 +22,11 @@ def _forbid_double_owner() -> None:
             "内核/网关 `pip uninstall genie-sdk`，再重跑一次安装。"
         )
 
-
 _forbid_double_owner()
 
 __all__ = [
     # basic type aliases
     "Range2", "Vec3",
-    # Domain / Mesh (Q30: base grid on DomainSpec, MeshSpec = named
-    # refinement-box objects; RefineSpec retired. Q31: per-axis spacing
-    # tables — SpacingSegmentSpec)
     "BoundarySpec", "DomainSpec", "SpacingSegmentSpec", "MeshSpec",
     # Materials
     "PoleSpec", "ConstMatSpec", "LorentzMatSpec", "LibraryMatSpec",
@@ -80,7 +42,6 @@ __all__ = [
     # Monitor
     "DownSampleSpec", "ApodizeSpec", "TimeMonSpec", "FreqMonSpec", "ModeExpansionSpec",
     "IndexMonSpec", "MonitorSpec",
-    # Run and the top-level config (Q17 nested house)
     "RunSpec", "ModelSpec", "FdtdConfigSpec",
     "ModeDomainSpec", "ModeMeshSpec", "ModeConfigSpec",
     "SimConfig",
@@ -97,13 +58,11 @@ _INTERNAL = frozenset({
     "_env_int", "_check_range", "_norm_polarization",
 })
 
-
 def __getattr__(name: str):
     if name in __all__ or name in _INTERNAL:
         from . import _wire
         return getattr(_wire, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
 
 def __dir__() -> list[str]:
     return sorted(set(__all__) | set(_INTERNAL))

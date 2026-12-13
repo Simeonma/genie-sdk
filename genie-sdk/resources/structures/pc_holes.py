@@ -1,8 +1,4 @@
-"""Square-lattice photonic-crystal holes as ONE polygon_z: n x n circular
-holes in a host slab (compact form - the whole lattice is a single wire
-item)."""
-
-
+'Square-lattice photonic-crystal holes as ONE polygon_z: n x n circular holes in a host slab (compact form - the whole lattice is a single wire item).'
 def pc_holes(genie, n, period, radius, thickness, hole_eps, z0):
     import math
     seg = max(8, int(radius * 40 / 1e-6) + 8)   # 8..~48 points per hole

@@ -1,23 +1,7 @@
 import { get, post } from "../core/bus.js";
-import { $ } from "./util.js";
+import { $, el } from "./util.js";
 import { toast } from "./state.js";
 import { Dock } from "./dock.js";
-/* modules/agentpanel.js — Agent 面板（Q141 M4g：照 DSH 会话面板逐项复刻，浅色）。
- *
- * 数据只有一条读路：`GET /campaign` = `<case>/agent/` 的只读投影（host 不持状态）。
- * 写也只有三条：start / inbox / stop——都落成文件，由班次机自己消费。
- *
- * 视觉基准 = DSH 会话面板（浅色）：数值全部来自 local/dsh-ui/SPEC.md，不再凭感觉：
- * - 容器：白底；滚动区 padding 16px 32px；内容列 max-width 680–920 居中
- * - 用户消息：右对齐气泡 rgb(237,243,254)、radius 20、padding 10px 16、14/22
- * - 助手正文：14/24，段落 margin 16px，标题按 1.4 表；行内码 0.875em、radius 8
- * - 思考行：无卡片；[16 图标] 6 [思考 13/24 tertiary] 8 [2×2 点] 8 [摘要 ellipsis]；
- *   展开体 padding 4px 0 4px 22px、compact 13/20 tertiary
- * - 工具行：同上骨架；展开体 margin 4px 0 4px 4px、0.5px l1 描边、radius 16、
- *   bg rgb(249,250,251)、11/16 等宽、max-height 260
- * - 输入区：白卡 radius 28、0.5px l2 发丝描边 + elevation-soft、textarea 14/24；
- *   发送钮 34×34 圆、rgb(65,118,230)、hover rgb(122,170,255)、运行中旁边出现停止方钮
- */
 "use strict";
 
 const POLL_MS = 1200;
@@ -26,6 +10,8 @@ let sig = "";
 let pinned = true;
 const reading = new Map();     /* session id → {top, pinned}（切回来时恢复） */
 let shownSession = null;
+let hasTalk = false;           /* 现在有没有一条对话（预设存在它身上） */
+let wantedPreset = "standard";  /* 还没有对话时本地选的预设 */
 let modelCfg = null;           /* GET /model 的投影：configured / base_url / model / key_mask / env */
 
 /* 提供商 = 一张"把 base_url 填好"的快捷表（DSH 的目录提供商在这里只剩三家：
@@ -36,62 +22,44 @@ const PROVIDERS = [
   { id: "custom", label: "自定义（OpenAI 兼容）", url: "" },
 ];
 
-function el(tag, cls, text) {
-  const d = document.createElement(tag);
-  if (cls) d.className = cls;
-  if (text != null) d.textContent = text;
-  return d;
-}
+// 面板的线稿字形（一根 path，描边随字色）。
+const GLYPHS = {
+  chevron: "M5.5 6.5L8 9l2.5-2.5",
+  arrow: "M8 13V3M4 7l4-4 4 4",
+  exec: "M3 4l3 4-3 4M9 12h4",
+  read: "M4 3h6l2 2v8H4zM6 7h5M6 9.5h5",
+  stop: "M6 4.5h4v7H6z",
+  error: "M4.5 4.5l7 7M11.5 4.5l-7 7",
+  think: "M8 2.5a4.5 4.5 0 100 9 4.5 4.5 0 000-9zM6.5 8h3",
+};
 
-/* DSH 的 16px 图标盒 / 14px 字形（图标本体是它自己的 svg，形状不在源码规格里，
- * 这里用同尺寸的单色字形占位，保持行高与对齐一致）。 */
-function chevron() {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+// DSH 的 16px 图标盒 / 14px 字形：viewBox 16，描边圆头。
+function svgIcon(d, size, stroke, cls) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", "14");
-  svg.setAttribute("height", "14");
+  svg.setAttribute("width", size);
+  svg.setAttribute("height", size);
   svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("class", "ag-chevron");
-  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  p.setAttribute("d", "M5.5 6.5L8 9l2.5-2.5");
+  if (cls) svg.setAttribute("class", cls);
+  const p = document.createElementNS(NS, "path");
+  p.setAttribute("d", d);
   p.setAttribute("fill", "none");
   p.setAttribute("stroke", "currentColor");
-  p.setAttribute("stroke-width", "1.4");
+  p.setAttribute("stroke-width", stroke);
   p.setAttribute("stroke-linecap", "round");
   p.setAttribute("stroke-linejoin", "round");
   svg.appendChild(p);
   return svg;
 }
+
+const glyph = (kind) => svgIcon(GLYPHS[kind] || GLYPHS.read, "14", "1.4");
 
 function iconBox(kind) {
   const box = el("span", "ag-icon");
   box.appendChild(glyph(kind));
-  box.appendChild(chevron());
+  box.appendChild(svgIcon(GLYPHS.chevron, "14", "1.4", "ag-chevron"));
   return box;
-}
-
-function glyph(kind) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("width", "14");
-  svg.setAttribute("height", "14");
-  svg.setAttribute("aria-hidden", "true");
-  const paths = {
-    exec: "M3 4l3 4-3 4M9 12h4",
-    read: "M4 3h6l2 2v8H4zM6 7h5M6 9.5h5",
-    switch: "M3 8h9M9 5l3 3-3 3",
-    deliver: "M3.5 8.5l3 3 6-7",
-    think: "M8 2.5a4.5 4.5 0 100 9 4.5 4.5 0 000-9zM6.5 8h3",
-  };
-  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  p.setAttribute("d", paths[kind] || paths.read);
-  p.setAttribute("fill", "none");
-  p.setAttribute("stroke", "currentColor");
-  p.setAttribute("stroke-width", "1.4");
-  p.setAttribute("stroke-linecap", "round");
-  p.setAttribute("stroke-linejoin", "round");
-  svg.appendChild(p);
-  return svg;
 }
 
 function inline(text, parent) {
@@ -133,7 +101,7 @@ function isCjk(ch) {
   return /[\u3000-\u9fff\uff00-\uffef]/.test(ch || "");
 }
 
-/* Markdown 的软换行：英文用空格连，中文直接连（DSH 也是按 visual line 折行）。 */
+// Markdown 的软换行：英文用空格连，中文直接连（DSH 也是按 visual line 折行）。
 function joinSoft(lines) {
   let out = "";
   for (const raw of lines) {
@@ -319,10 +287,10 @@ function userBubble(text, at) {
   return row;
 }
 
-/* ReasoningRow：折叠头 + compact 展开体，无卡片无边框 */
+// ReasoningRow：折叠头 + compact 展开体，无卡片无边框
 function thinkRow(a) {
   const det = el("details", "ag-think");
-  det.dataset.key = "think-" + a.shift + "-" + a.at;
+  det.dataset.key = "think-" + a.key;
   const head = el("summary", "ag-row ag-think-head");
   head.appendChild(iconBox("think"));
   head.appendChild(el("span", "ag-title", "思考"));
@@ -338,23 +306,17 @@ function thinkRow(a) {
   return det;
 }
 
-/* ToolRow：同一折叠骨架；展开体 = GenericCommandCard 的样子 */
+// ToolRow：同一折叠骨架；展开体 = GenericCommandCard 的样子
 function toolRow(a) {
-  const det = el("details", "ag-tool"
-    + (a.ok === false || a.ev === "error" ? " err" : ""));
-  det.dataset.key = "tool-" + a.shift + "-" + a.ev + "-" + a.at;
+  const det = el("details", "ag-tool" + (a.ok === false ? " err" : ""));
+  det.dataset.key = "tool-" + a.key;
   const head = el("summary", "ag-row");
   head.appendChild(iconBox(a.ev));
-  const title = { exec: "执行", read: "读取", switch: "交班", deliver: "交付",
-                  stopped: "已停止", error: "失败" }[a.ev] || a.ev;
-  head.appendChild(el("span", "ag-title", title));
+  head.appendChild(el("span", "ag-title", { exec: "执行", read: "读取" }[a.ev] || a.ev));
   head.appendChild(el("span", "ag-dot"));
   const sum = el("span", "ag-summary");
-  if (a.ev === "exec") sum.textContent = String(a.code || "").trim().split("\n")[0];
-  else if (a.ev === "read") sum.textContent = a.path || "";
-  else if (a.ev === "switch") sum.textContent = "→ " + (a.to || "");
-  else if (a.ev === "deliver") sum.textContent = "campaign delivered";
-  else sum.textContent = a.error || "";
+  sum.textContent = a.ev === "exec"
+    ? String(a.code || "").trim().split("\n")[0] : (a.path || "");
   head.appendChild(sum);
   det.appendChild(head);
 
@@ -362,37 +324,36 @@ function toolRow(a) {
   if (a.code) body.appendChild(el("pre", "ag-pre", a.code));
   if (a.output) body.appendChild(el("pre", "ag-pre", a.output));
   if (a.error) body.appendChild(el("pre", "ag-pre err", a.error));
-  if (a.ev === "switch" && a.handoff) body.appendChild(el("pre", "ag-pre", a.handoff));
   if (!body.childNodes.length) body.appendChild(el("div", "ag-empty", "no output"));
   det.appendChild(body);
   return det;
 }
 
-function reportBlock(text) {
-  const wrap = el("div", "ag-turn-report");
-  const md = markdown(text);
-  md.classList.add("assistant");
-  wrap.appendChild(md);
-  return wrap;
+// 状态行（已停止 / 失败）：一句话，不可展开
+function statusRow(a) {
+  const row = el("div", "ag-status" + (a.ev === "error" ? " err" : ""));
+  const icon = el("span", "ag-icon");
+  icon.appendChild(glyph(a.ev));
+  row.appendChild(icon);
+  row.appendChild(el("span", null, a.ev === "error"
+    ? "失败：" + (a.error || "") : "已停止"));
+  return row;
 }
 
+// 回复正文：一条 markdown 渲染的助手消息
+function replyBlock(text) {
+  const md = markdown(text);
+  md.classList.add("assistant");
+  return md;
+}
+
+// 记录流的每一行 = 用户气泡 / 思考行 / 工具行 / 回复正文 / 状态行
 function flowItem(a) {
-  if (a.ev === "open") {
-    const d = el("div", "ag-sep");
-    d.appendChild(el("span", null, "Shift " + String(a.shift).padStart(4, "0")
-      + (a.preset ? " · " + a.preset : "")));
-    return d;
-  }
-  if (a.ev === "inbox") return userBubble(a.text || "", a.at);
+  if (a.ev === "user") return userBubble(a.text || "", a.at);
   if (a.ev === "think") return thinkRow(a);
-  const row = toolRow(a);
-  if (a.ev === "deliver" && a.report) {
-    const box = el("div", "ag-delivered");
-    box.appendChild(row);
-    box.appendChild(reportBlock(a.report));
-    return box;
-  }
-  return row;
+  if (a.ev === "reply") return replyBlock(a.text || "");
+  if (a.ev === "stopped" || a.ev === "error") return statusRow(a);
+  return toolRow(a);
 }
 
 function ago(ts) {
@@ -406,13 +367,12 @@ function ago(ts) {
   return (dt.getMonth() + 1) + "-" + dt.getDate();
 }
 
-/* 左栏：这个 workspace 里的对话（DSH 的侧栏）。标题 = 任务首行，右侧 = 相对时间。 */
 function _renderRail(body, data) {
   const list = body.querySelector("#ag-sessions");
   if (!list) return;
   const items = data.sessions || [];
-  const railSig = items.map((x) => [x.id, x.title, x.running, x.done,
-    x.shifts, x.updated].join("·")).join("|") + "|" + (data.session || "");
+  const railSig = items.map((x) => [x.id, x.title, x.running, x.error,
+    x.updated].join("·")).join("|") + "|" + (data.session || "");
   if (list.dataset.sig === railSig) return;
   list.dataset.sig = railSig;
   list.textContent = "";
@@ -423,11 +383,9 @@ function _renderRail(body, data) {
   for (const it of items) {
     const row = el("button", "ag-session" + (it.id === data.session ? " active" : ""));
     row.type = "button";
-    if (it.running) row.classList.add("run");
-    if (it.error) row.classList.add("err");
     const slot = el("span", "ag-session-slot");
     const state = it.running ? "ongoing"
-      : (it.error ? "error" : (it.done ? "done" : (it.title ? "idle" : "")));
+      : (it.error ? "error" : (it.title ? "idle" : ""));
     if (state === "ongoing") slot.appendChild(el("span", "ag-state-spin"));
     else if (state) slot.appendChild(el("span", "ag-state-dot " + state));
     const title = el("div", "ag-session-title", it.title || "新会话");
@@ -510,26 +468,21 @@ function render(body, data) {
     .map((d) => d.dataset.key).filter(Boolean));
   column.textContent = "";
 
-  const firstOpen = (data.feed || []).find((a) => a.ev === "open");
-  if (data.exists && data.task) column.appendChild(userBubble(data.task, firstOpen && firstOpen.at));
-  if (!data.exists || !data.task) {
-    const hero = el("div", "ag-hero");
-    hero.appendChild(el("div", "ag-hero-title", "新对话"));
-    hero.appendChild(el("div", "ag-hero-sub",
-      "在下面说一句话，agent 会在这个 case 里开工。"));
-    column.appendChild(hero);
+  const feed = data.feed || [];
+  const hero = !data.exists || !feed.length;
+  if (hero) {
+    const h = el("div", "ag-hero");
+    h.appendChild(el("div", "ag-hero-title", "新对话"));
+    h.appendChild(el("div", "ag-hero-sub",
+      "在下面说一句话，agent 会在这个 case 里动手。"));
+    column.appendChild(h);
   }
-  for (const a of data.feed || []) column.appendChild(flowItem(a));
+  for (const a of feed) column.appendChild(flowItem(a));
   if (running) {
     const st = el("div", "ag-running");
     st.appendChild(el("span", "ag-spinner"));
     st.appendChild(el("span", null, "运行中"));
     column.appendChild(st);
-  }
-  if (data.report) {
-    // 注意：**不**在这里贴“最后一份报告”。每轮的交付已经就地渲染在流里
-    // （flowItem 的 deliver 分支），再贴一份会跑到用户新消息的后面（时序错乱）。
-    void data.report;
   }
   if (openKeys.size) {
     column.querySelectorAll("details[data-key]").forEach((d) => {
@@ -544,6 +497,7 @@ function render(body, data) {
     scroll.scrollTop = saved ? saved.top : scroll.scrollHeight;
   }
   _renderRail(body, data);
+  _syncPreset(data);
   const jump = body.querySelector("#ag-jump");
   if (jump) {
     jump.hidden = pinned;
@@ -556,17 +510,44 @@ function render(body, data) {
   send.classList.toggle("stop", running);
   ta.placeholder = running
     ? "给 agent 说点什么（它在两步之间读）…"
-    : "描述任务…";
+    : "说点什么…";
+}
+
+function _syncPreset(data) {
+  const pick = $("ag-preset");
+  if (!pick) return;
+  const list = data.presets || [];
+  const listSig = list.map((p) => p.id + "|" + p.name).join(",");
+  if (pick.dataset.sig !== listSig) {
+    pick.dataset.sig = listSig;
+    pick.textContent = "";
+    for (const p of list) {
+      const o = document.createElement("option");
+      o.value = p.id;
+      o.textContent = p.name;
+      pick.appendChild(o);
+    }
+  }
+  hasTalk = !!data.exists;
+  const id = hasTalk ? (data.preset || "standard") : wantedPreset;
+  if ([...pick.options].some((o) => o.value === id)) pick.value = id;
+  if (!hasTalk) wantedPreset = pick.value;
+  const cur = list.find((p) => p.id === pick.value) || {};
+  pick.title = cur.description || "";
 }
 
 async function refresh() {
   const body = $("agent-body");
   if (!body || body.offsetParent === null) return;
   try {
-    const data = await get("/campaign");
-    const s = JSON.stringify([data.session, data.exists, data.running, data.done,
-      (data.feed || []).length, (data.feed || []).slice(-1)[0]?.at,
-      data.report ? data.report.length : 0, (data.task || "").length]);
+    const data = await get("/chat");
+    const last = (data.feed || []).slice(-1)[0];
+    /* 一行的 key 是它在文件里的行号，永不移动：流超过上限（只回最新一段）时
+     * 条数不变、内容在变，靠末行 key 才看得出该重画。 */
+    const s = JSON.stringify([data.session, data.exists, data.running, data.preset,
+      (data.feed || []).length, last && last.key, last && last.at,
+      (data.title || "").length, (data.sessions || []).length,
+      (data.presets || []).map((p) => p.id + p.name).join()]);
     if (s !== sig) { sig = s; render(body, data); }
   } catch (e) { /* keep the last view; next tick retries */ }
 }
@@ -650,6 +631,21 @@ function build() {
 
   const seat = el("div", "ag-seat");
   const card = el("div", "ag-composer");
+  const presetRow = el("div", "ag-preset");
+  presetRow.appendChild(el("span", null, "预设"));
+  const pick = el("select", "mtx-sel ag-preset-sel");
+  pick.id = "ag-preset";
+  pick.setAttribute("aria-label", "预设");
+  pick.addEventListener("change", async () => {
+    wantedPreset = pick.value;          /* 先记住人的选择：重画时不弹回 */
+    try {
+      if (hasTalk) await post("/sessions/preset", { session: shownSession, preset: pick.value });
+      else await post("/sessions/new", { preset: pick.value });
+      sig = "";
+      refresh();
+    } catch (e) { toast("预设没换成：" + (e && e.message || e), "err"); sig = ""; refresh(); }
+  });
+  presetRow.appendChild(pick);
   const ta = document.createElement("textarea");
   ta.id = "ag-input";
   ta.rows = 1;
@@ -661,26 +657,13 @@ function build() {
   send.className = "ag-sendbtn";
   send.disabled = true;
   send.setAttribute("aria-label", "发送消息");
-  const arrow = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  arrow.setAttribute("viewBox", "0 0 16 16");
-  arrow.setAttribute("width", "16");
-  arrow.setAttribute("height", "16");
-  arrow.setAttribute("aria-hidden", "true");
-  arrow.setAttribute("class", "ag-sendicon");
-  const ap = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  ap.setAttribute("d", "M8 13V3M4 7l4-4 4 4");
-  ap.setAttribute("fill", "none");
-  ap.setAttribute("stroke", "currentColor");
-  ap.setAttribute("stroke-width", "1.6");
-  ap.setAttribute("stroke-linecap", "round");
-  ap.setAttribute("stroke-linejoin", "round");
-  arrow.appendChild(ap);
+  send.appendChild(svgIcon(GLYPHS.arrow, "16", "1.6", "ag-sendicon"));
   const sq = document.createElement("span");
   sq.className = "ag-stopicon";
   sq.setAttribute("aria-hidden", "true");
-  send.appendChild(arrow);
   send.appendChild(sq);
   tools.appendChild(send);
+  card.appendChild(presetRow);
   card.appendChild(ta);
   card.appendChild(tools);
   seat.appendChild(card);
@@ -715,19 +698,15 @@ function build() {
     const text = String(ta.value || "").trim();
     if (!text) return;
     const running = $("ag-send").classList.contains("stop");
-    /* 只有"开一班"需要模型接入；已经在跑时这句只是插话，不再查 key。 */
+    /* 只有"起一轮"需要模型接入；已经在跑时这句只是插话，不再查 key。 */
     if (!running && (!modelCfg || !modelCfg.configured)) {
-      openModel("先填模型接入（你自己的 key），再开一班");
+      openModel("先填模型接入（你自己的 key），再开始对话");
       return;
     }
     try {
-      if (running) {
-        await post("/campaign/inbox", { text });
-        toast("已发送", "ok");
-      } else {
-        await post("/campaign/say", { text });
-        toast("已发送", "ok");
-      }
+      /* 一个入口：在跑 = host 把它排进收件箱（两步之间读）；不在跑 = host 起一轮。 */
+      await post("/chat/say", { text });
+      toast("已发送", "ok");
       ta.value = "";
       sig = "";
       pinned = true;
@@ -736,7 +715,7 @@ function build() {
   };
   send.addEventListener("click", () => {
     if (!send.classList.contains("stop")) { submit(); return; }
-    post("/campaign/stop", {}).then(() => toast("已请求停止", "ok"))
+    post("/chat/stop", {}).then(() => toast("已请求停止", "ok"))
       .catch((e) => toast("不能停止：" + (e && e.message || e), "err"));
   });
   ta.addEventListener("keydown", (e) => {
@@ -754,12 +733,7 @@ function build() {
   loadModel();
 }
 
-/* ── 模型接入（用户自己的 key）──────────────────────────────────────────────
- *
- * 唯一主人还是 `~/.genie/model.json`（host 的 cred 写，0600）；这里只是入口：
- * 读 GET /model（key 只回 mask），写 POST /model（空字段 = 不改）。
- * 没配好就开班会先弹这个框——不给"排半天测不出来"的悬念。
- */
+// 唯一主人还是 `~/.genie/model.json`（host 的 cred 写，0600）；这里只是入口：
 async function loadModel() {
   try { modelCfg = await get("/model"); } catch (e) { modelCfg = null; }
   const gear = $("ag-rail-set");
@@ -910,8 +884,7 @@ function openModel(reason) {
   if (first) first.focus();
 }
 
-/* "获取可用模型"的回复 = 可搜索列表（DSH: 回复开选择器，点一下才写进草稿）。
-   我们只用一个模型，所以单选，点行即回填。 */
+// "获取可用模型"的回复 = 可搜索列表（DSH: 回复开选择器，点一下才写进草稿）。
 function openPicker(models) {
   if ($("ag-model-pick")) return;
   const wrap = el("div", "ag-modal");
@@ -959,14 +932,13 @@ function openPicker(models) {
   q.focus();
 }
 
-/* 进页面时：这个 case 里有 campaign 就把它露出来（站长 2026-12-08：刷新后
- * 不该还要再点一下）。没有 campaign 就留在默认布局，AGENT 页签仍可点。 */
+// 进页面时：这个 case 里有对话就把它露出来（站长 2026-12-08：刷新后
 export async function maybeShowAgentPanel() {
   initAgentPanel();
   try {
-    const data = await get("/campaign");
-    if (data && data.exists) showAgentPanel();
-  } catch (e) { /* no campaign: leave the default layout alone */ }
+    const data = await get("/chat");
+    if (data && (data.exists || (data.sessions || []).length)) showAgentPanel();
+  } catch (e) { /* no conversation: leave the default layout alone */ }
 }
 
 document.addEventListener("dock-panel-activated", (e) => {

@@ -1,21 +1,4 @@
-"""genie.core.results — the single canonical path for reading results (h5 → objects).
-
-Behavior contract:
-
-- **SDK does zero computation, zero physics**: it returns only raw fields / axes / shape;
-  derived quantities (transmission / peak frequency) are the user's own numpy work, and
-  productized derived quantities go the "kernel computes and writes into the h5" route.
-- **Zero HTTP, zero state machine**: results are always local ``.gensim`` members; the
-  only "guard" = whether the member exists — the worker side states it in one plain sentence,
-  and this package does not discuss state.
-- **Zero caching**: a read parses on the spot and the caller owns what is returned.
-- **digest reads attrs only**: missing key = None, pending the kernel write side; no HTTP
-  fallback (the five net methods expose no such hook).
-- Parsing guards against known h5 pitfalls: variable-length strings can read back as bytes
-  → decode before comparing; the manifest's shape is the source of truth — never guess when
-  it is present; a field key is never read as an axis dataset; ``__getattr__`` needs an
-  underscore guard to prevent recursion.
-"""
+'genie.core.results — the single canonical path for reading results (h5 → objects).'
 from __future__ import annotations
 
 import json
@@ -28,7 +11,7 @@ import h5py
 import numpy as np
 
 from .. import archive
-from .dataset import (ANALYSIS_DOMAIN, H5_FORMAT_PREFIX, Dataset, _DataBase,
+from .dataset import (H5_FORMAT_PREFIX, Dataset, _DataBase,
                       axes_of, dataset_h5_bytes, make_dataset, to_dataset)
 from .view import dataset_view
 
@@ -46,16 +29,31 @@ _AXES = ("x", "y", "z")
 #: Domain letter → word (for error wording; parsing keys keep the kernel's f/t/i).
 _DOMAIN_WORDS = {"t": "time", "f": "freq", "i": "index", "a": "analysis"}
 
-
 def _decode_str(v) -> str:
-    """h5py variable-length strings read back as bytes under some write configurations — the domain label must be decoded."""
     if isinstance(v, bytes):
         return v.decode("utf-8", "replace")
     return str(v)
 
+def _attr_json(raw, default, *, falsy_is_empty=False):
+    # manifests count a falsy value as absent (the ambiguous-array ValueError
+    # included, since the test sits inside the try); units / digest parse
+    # whatever is not None and let json raise on non-text values
+    if raw is None:
+        return default
+    raw = _decode_str(raw) if isinstance(raw, (bytes, np.bytes_)) else raw
+    try:
+        if falsy_is_empty and not raw:
+            return default
+        return json.loads(raw)
+    except ValueError:
+        return default
+
+def _attr_dict(raw, default, *, falsy_is_empty=False) -> dict:
+    parsed = _attr_json(raw, default, falsy_is_empty=falsy_is_empty)
+    return parsed if isinstance(parsed, dict) else default
 
 def ensure_supported_format(h5) -> None:
-    """Root attrs ``format`` prefix guard: a bad prefix / missing attrs is reported loudly, never guessed."""
+    'Root attrs ``format`` prefix guard: a bad prefix / missing attrs is reported loudly, never guessed.'
     fmt = _decode_str(h5.attrs.get("format", ""))
     if not fmt.startswith(H5_FORMAT_PREFIX):
         raise RuntimeError(
@@ -63,155 +61,89 @@ def ensure_supported_format(h5) -> None:
             f"prefix {H5_FORMAT_PREFIX!r}) — the file is either not a "
             f"GENIE result h5 or from an incompatible format family")
 
-
 def monitors_manifest(h5) -> dict:
-    """Root attrs ``monitors`` → ``{name: meta}`` (source of truth for shape; a bad
-    manifest does not block data retrieval — shape falls back to guessing from axis element counts)."""
-    raw = h5.attrs.get("monitors", "")
-    raw = _decode_str(raw) if isinstance(raw, (bytes, np.bytes_)) else raw
-    try:
-        parsed = json.loads(raw) if raw else []
-        if isinstance(parsed, list):
-            return {m.get("name"): m for m in parsed if isinstance(m, dict)}
-    except ValueError:
-        pass
+    'Root attrs ``monitors`` → ``{name: meta}`` (source of truth for shape; a bad manifest does not block data retrieval — shape falls back to guessing from axis …'
+    parsed = _attr_json(h5.attrs.get("monitors"), [], falsy_is_empty=True)
+    if isinstance(parsed, list):
+        return {m.get("name"): m for m in parsed if isinstance(m, dict)}
     return {}
 
-
 def modes_manifest(h5) -> dict:
-    """Root attrs ``modes`` → dict（Q18 拍①：模式列表的正源——
-    ``n / wavelength / sorted_by / 两轴名``；排序/模式识别口径归内核 M1，
-    锁在 manifest，不进 wire）。坏 JSON / 缺 attrs → {}（数据面照读，
-    同 monitors manifest 的宽口径）。"""
-    raw = h5.attrs.get("modes", "")
-    raw = _decode_str(raw) if isinstance(raw, (bytes, np.bytes_)) else raw
-    try:
-        parsed = json.loads(raw) if raw else {}
-    except ValueError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
+    'Root attrs ``modes`` → dict（Q18 拍①：模式列表的正源—— ``n / wavelength / sorted_by / 两轴名``；排序/模式识别口径归内核 M1， 锁在 manifest，不进 wire）。坏 JSON / 缺 attrs → {}（数据面照读， 同 monitors …'
+    return _attr_dict(h5.attrs.get("modes"), {}, falsy_is_empty=True)
 
 def _domain_of(group) -> str:
     return _decode_str(group.attrs.get("domain", ""))
 
-
 def _shape_label(axes: dict, shape_hint) -> str:
-    """Shape label: the manifest's shape wins (source of truth — guessing from axis element
-    counts would always report volume for index's per-cell point cloud and under-report a true
-    surface with single-cell axes, so no guessing when it is present); only when it is missing
-    do we count positional axis element counts (``n < 4`` always holds)."""
     if shape_hint in ("point", "line", "surface", "volume"):
         return shape_hint
     n = sum(1 for ax in _AXES if ax in axes and np.size(axes[ax]) > 1)
     return ("point", "line", "surface", "volume")[n]
 
-
 def _n_positions(fields: dict) -> int:
-    """位置格数 = 首个多维分量的空间轴乘积（真维度 (n_ax, *空间轴)，h5 /3）。"""
     pos = 1
     for v in fields.values():
         if getattr(v, "ndim", 0) > 1:
             pos = max(pos, int(np.prod(v.shape[1:])))
     return pos
 
+def _init_monitor(res, name, fields, ax, shape_hint, dims, units) -> None:
+    res.name = name
+    res.fields = fields
+    res.x, res.y, res.z = ax.get("x"), ax.get("y"), ax.get("z")
+    res.shape = _shape_label(
+        {k: v for k, v in ax.items() if v is not None}, shape_hint)
+    res.dims = dict(dims or {})
+    res.units = dict(units or {})
 
 # ── the three Result classes (return shapes of f.get_*; pure data containers, zero computation)────────────────
 
 class TimeResult(_DataBase):
-    """Time-domain monitor result (SI): ``.time`` in seconds; ``.fields``
-    {component: array} — **真维度** ``(n_t, *空间轴)``（h5 /3，L-79）。
-
-    ``.dims`` = {分量: [轴名]}（有序）；``.coords(comp)`` = {轴: 值} =
-    该分量自己的**精确 Yee 采样坐标**（h5 ``axes/<comp>/<轴>``）；
-    ``.x/.y/.z`` = 名义参考（首个记录分量的轴，活跃轴才有值）；
-    ``.units`` = {轴名: 单位}。
-    """
-
+    'Time-domain monitor result (SI): ``.time`` in seconds;'
     def __init__(self, name: str, time: np.ndarray, fields: dict,
                  shape_hint=None, dims=None, coords=None, units=None,
                  **ax: Any):
-        self.name = name
         self.time = time
-        self.fields = fields
-        self.x, self.y, self.z = ax.get("x"), ax.get("y"), ax.get("z")
-        self.shape = _shape_label(
-            {k: v for k, v in ax.items() if v is not None}, shape_hint)
         self.n_samples = int(np.size(time))
         self.n_positions = _n_positions(fields)
-        self.dims = dict(dims or {})
         self._coords = dict(coords or {})
-        self.units = dict(units or {})
+        _init_monitor(self, name, fields, ax, shape_hint, dims, units)
 
     def coords(self, comp: str) -> dict:
-        """该分量自己的精确采样坐标 {轴: 值}（无 = {}）。"""
+        '该分量自己的精确采样坐标 {轴: 值}（无 = {}）。'
         return dict(self._coords.get(comp) or {})
 
-
 class FreqResult(_DataBase):
-    """Frequency-domain monitor result (SI): ``.freqs`` in hertz; ``.fields``
-    {component: complex array} — **真维度** ``(n_f, *空间轴)``（h5 /3，
-    L-79）。派生分析（transmission / flux）不在 SDK 层——从原始分量自算
-    （零计算零物理）。``.dims`` / ``.coords(comp)`` / ``.units`` 同
-    :class:`TimeResult`；``.x/.y/.z`` = 名义参考（首分量）。
-    """
-
+    'Frequency-domain monitor result (SI): ``.freqs`` in hertz;'
     def __init__(self, name: str, freqs: np.ndarray, fields: dict,
                  shape_hint=None, dims=None, coords=None, units=None,
                  **ax: Any):
-        self.name = name
         self.freqs = freqs
-        self.fields = fields
-        self.x, self.y, self.z = ax.get("x"), ax.get("y"), ax.get("z")
-        self.shape = _shape_label(
-            {k: v for k, v in ax.items() if v is not None}, shape_hint)
         self.n_freqs = int(np.size(freqs))
         self.n_positions = _n_positions(fields)
-        self.dims = dict(dims or {})
         self._coords = dict(coords or {})
-        self.units = dict(units or {})
+        _init_monitor(self, name, fields, ax, shape_hint, dims, units)
 
     def coords(self, comp: str) -> dict:
-        """该分量自己的精确采样坐标 {轴: 值}（无 = {}）。"""
+        '该分量自己的精确采样坐标 {轴: 值}（无 = {}）。'
         return dict(self._coords.get(comp) or {})
 
-
 class IndexResult(_DataBase):
-    """Index monitor result: ``.eps`` / ``.mu`` per-cell point cloud + the
-    per-cell x/y/z coordinates (dims = ``["cell"]``，h5 /3)。"""
-
+    'Index monitor result: ``.eps`` / ``.mu`` per-cell point cloud + the per-cell x/y/z coordinates (dims = ``["cell"]``，h5 /3)。'
     def __init__(self, name: str, fields: dict, shape_hint=None,
                  dims=None, units=None, **ax: Any):
-        self.name = name
-        self.fields = fields
         self.eps = fields.get("eps")
         self.mu = fields.get("mu")
-        self.x, self.y, self.z = ax.get("x"), ax.get("y"), ax.get("z")
-        self.shape = _shape_label(
-            {k: v for k, v in ax.items() if v is not None}, shape_hint)
-        self.dims = dict(dims or {})
-        self.units = dict(units or {})
+        _init_monitor(self, name, fields, ax, shape_hint, dims, units)
 
     def comps(self) -> list[str]:
         return [k for k in ("eps", "mu") if self.fields.get(k) is not None]
 
-
-class _ModeView:
-    """单模视图（Q18 拍①）：``.neff``（标量）+ ``.fields`` {分量: (N1, N2)}
-    ——整模列表切掉第 0 维；零计算零物理，纯切片。"""
-
+class _ModeView(_DataBase):
     def __init__(self, neff, fields: dict) -> None:
         self.neff = neff
         self.fields = fields
-
-    def keys(self) -> list[str]:
-        return list(self.fields)
-
-    def __contains__(self, key: str) -> bool:
-        return key in self.fields
-
-    def __getitem__(self, key: str) -> np.ndarray:
-        return self.fields[key]
 
     def __repr__(self):
         inner = ", ".join(
@@ -219,19 +151,12 @@ class _ModeView:
             for k, v in self.fields.items())
         return f"<ModeView neff={self.neff}: {inner or '(empty)'}>"
 
-
 #: 模分类阈值（只标注、不过滤）：|Im(neff)| < 它 = 实模（guided）。
 #: 虚部是物理结果（材料有耗 / 辐射泄漏），分类只帮助判读，不删任何模。
 GUIDED_IM_TOL = 1e-6
 
-
 class ModePlane:
-    """mode 结果的一张面（h5 /2：``cross-section`` / ``delivery`` 同构载荷）：
-    ``.fields`` {分量: (n, Nv+1, Nh+1)}、``.edges`` {"h"/"v": (N+1,)}（**完整
-    边**，非格心）、``.frame_origin (3,)`` / ``.frame_R (3,3)``（面→全局映射；
-    delivery 恒等，cross-section 倾斜时含刚转）。``.centers`` = 格心（/1
-    旧件 ``coords`` 的同值口径）。零计算零物理——只承运数组。"""
-
+    'mode 结果的一张面（h5 /2：``cross-section`` / ``delivery`` 同构载荷）： ``.fields`` {分量: (n, Nv+1, Nh+1)}、``.edges`` {"h"/"v": (N+1,)}（**完整 边**，非格心）、``.frame_origin (3,)`` / …'
     def __init__(self, fields: dict, edges: dict,
                  frame_origin, frame_R) -> None:
         self.fields = fields
@@ -247,19 +172,8 @@ class ModePlane:
         inner = ", ".join(f"{k}: {v.shape}" for k, v in self.fields.items())
         return f"<ModePlane {inner or '(empty)'}>"
 
-
-class ModeResult:
-    """一个波长的模列表（ModeSweepResult 的元素）：``.neff (n,)``、
-    ``.fields`` {分量: (n, N1, N2)}（**交付面单位功率**归一，绝对尺度归
-    注入侧幅度）、``.coords`` {轴: (N,)}``、
-    ``.wavelength``（组属性）、``.sorted_by``（manifest 口径，缺 = None
-    不猜）、``.modes[i]`` 单模视图。与三个监视器 Result 同族：零计算零
-    物理——只承运原始数组。
-
-    h5 /2 起 ``.fields``/``.coords`` = **交货面**（消费方语义；coords
-    由 edges 派生格心），另露对称两面：``.delivery`` / ``.cross_section``
-    = :class:`ModePlane`（完整边 + frame + 场）。"""
-
+class ModeResult(_DataBase):
+    '一个波长的模列表（ModeSweepResult 的元素）：``.neff (n,)``、 ``.fields`` {分量: (n, N1, N2)}（**交付面单位功率**归一，绝对尺度归 注入侧幅度）、``.coords`` {轴: (N,)}`` …'
     def __init__(self, neff: np.ndarray, fields: dict, coords: dict,
                  wavelength=None, sorted_by=None, delivery=None,
                  cross_section=None) -> None:
@@ -280,24 +194,9 @@ class ModeResult:
 
     @property
     def kinds(self) -> list[str]:
-        """逐模分类标签（只标注，不删模）：``"guided"`` = |Im(neff)| <
-        ``GUIDED_IM_TOL``（实模）；``"lossy_leaky"`` = 其余（材料有耗或
-        辐射泄漏——虚部是物理结果，不是噪声）。"""
+        '逐模分类标签（只标注，不删模）：``"guided"`` = |Im(neff)| < ``GUIDED_IM_TOL``（实模）；``"lossy_leaky"`` = 其余（材料有耗或 辐射泄漏——虚部是物理结果，不是噪声）。'
         return ["guided" if abs(complex(x).imag) < GUIDED_IM_TOL
                 else "lossy_leaky" for x in self.neff]
-
-    def comps(self) -> list[str]:
-        return list(self.fields)
-
-    def keys(self) -> list[str]:
-        return self.comps()
-
-    def __getitem__(self, key: str) -> np.ndarray:
-        """``r['Ey']`` ≡ ``r.fields['Ey']``（分量寻址；单模用 ``.modes[i]``）。"""
-        return self.fields[key]
-
-    def __contains__(self, key: str) -> bool:
-        return key in self.fields
 
     def __repr__(self):
         inner = ", ".join(
@@ -306,19 +205,21 @@ class ModeResult:
         return (f"<ModeResult n={self.n_modes} "
                 f"wavelength={self.wavelength!r}: {inner or '(empty)'}>")
 
-
 # ── h5 → object parsing (single canonical path)──────────────────────────────────
 
+#: domain letter → (result class, its shared axis dataset)
+_AXIS_RESULT = {"t": (TimeResult, "time"), "f": (FreqResult, "freqs")}
+
+def _comp_axes(grp) -> dict:
+    axes_grp = grp.get("axes")
+    if not isinstance(axes_grp, h5py.Group):
+        return {}
+    return {str(comp): {ax: np.asarray(axes_grp[comp][ax][()])
+                         for ax in axes_grp[comp].keys()}
+            for comp in axes_grp.keys()}
+
 def read_monitor(h5, domain: str, name: str | None = None):
-    """Pick the monitor group by domain → Result object (``domain ∈ {"t","f","i"}``).
-
-    Default semantics (direct pick when single, error when multiple): when the domain
-    has exactly one group it is picked directly; with multiple groups an error asks for ``name``.
-
-    **genie-results-h5/3（L-79 真维度）**：场数据集带 ``dims``，逐分量精确
-    Yee 坐标住 ``axes/<分量>/<轴>``，组带 ``units``；manifest 每监视器带
-    ``dims``（/3 判据——缺席 = /1 旧件，断代不回读，重跑作业）。
-    """
+    'Pick the monitor group by domain → Result object (``domain ∈ {"t","f","i"}``).'
     word = _DOMAIN_WORDS.get(domain, domain)
     ensure_supported_format(h5)
     cands = [k for k in h5.keys() if _domain_of(h5[k]) == domain]
@@ -356,23 +257,8 @@ def read_monitor(h5, domain: str, name: str | None = None):
             shared[key] = np.asarray(obj[()])
         else:
             fields[key] = np.asarray(obj[()])
-    comp_axes: dict = {}
-    axes_grp = grp.get("axes")
-    if isinstance(axes_grp, h5py.Group):
-        for comp in axes_grp.keys():
-            g = axes_grp[comp]
-            comp_axes[str(comp)] = {ax: np.asarray(g[ax][()])
-                                    for ax in g.keys()}
-    units = {}
-    raw_units = grp.attrs.get("units")
-    if raw_units is not None:
-        raw_units = _decode_str(raw_units) if isinstance(
-            raw_units, (bytes, np.bytes_)) else raw_units
-        try:
-            parsed_u = json.loads(raw_units)
-            units = parsed_u if isinstance(parsed_u, dict) else {}
-        except ValueError:
-            units = {}
+    comp_axes = _comp_axes(grp)
+    units = _attr_dict(grp.attrs.get("units"), {})
     dims_map = dict(man.get("dims") or {})
     # 名义参考（首记录分量的活跃轴；/1 时代是组顶层 x/y/z 数据集）
     nominal: dict = {}
@@ -383,31 +269,18 @@ def read_monitor(h5, domain: str, name: str | None = None):
                 nominal[ax] = v
         break
     hint = man.get("shape")
-
-    if domain == "t":
-        if "time" not in shared:
+    if domain in _AXIS_RESULT:
+        cls, axis = _AXIS_RESULT[domain]
+        if axis not in shared:
             raise RuntimeError(
-                f"time monitor {name!r} has no 'time' axis dataset")
-        return TimeResult(name, shared["time"], fields,
-                          shape_hint=hint, dims=dims_map,
-                          coords=comp_axes, units=units, **nominal)
-    if domain == "f":
-        if "freqs" not in shared:
-            raise RuntimeError(
-                f"freq monitor {name!r} has no 'freqs' axis dataset")
-        return FreqResult(name, shared["freqs"], fields,
-                          shape_hint=hint, dims=dims_map,
-                          coords=comp_axes, units=units, **nominal)
+                f"{word} monitor {name!r} has no {axis!r} axis dataset")
+        return cls(name, shared[axis], fields, shape_hint=hint,
+                   dims=dims_map, coords=comp_axes, units=units, **nominal)
     return IndexResult(name, fields, shape_hint=hint,
                        dims=dims_map, units=units, **shared)
 
-
 def read_dataset(h5, name: str | None = None) -> Dataset:
-    """analysis 输出件 → ``Dataset``（**同一份 /3 布局**，组 domain = ``a``）。
-
-    唯一组 = 该 recipe 的输出组；字段的 ``dims`` 住根 manifest（缺 = 旧件 /
-    异族，明报）；坐标逐字段住 ``axes/<字段>/<轴>``；单位住组 attrs。
-    """
+    'analysis 输出件 → ``Dataset``（**同一份 /3 布局**，组 domain = ``a``）。'
     ensure_supported_format(h5)
     groups = [k for k in h5.keys() if isinstance(h5[k], h5py.Group)]
     if name is not None and name in groups:
@@ -431,37 +304,17 @@ def read_dataset(h5, name: str | None = None) -> Dataset:
             continue
         fields[key] = np.asarray(obj[()])
     dims_map = {k: list(v) for k, v in (man.get("dims") or {}).items()}
-    comp_axes: dict = {}
-    axes_grp = grp.get("axes")
-    if isinstance(axes_grp, h5py.Group):
-        for comp in axes_grp.keys():
-            g = axes_grp[comp]
-            comp_axes[str(comp)] = {ax: np.asarray(g[ax][()])
-                                    for ax in g.keys()}
-    units: dict = {}
-    raw_units = grp.attrs.get("units")
-    if raw_units is not None:
-        raw_units = (_decode_str(raw_units)
-                     if isinstance(raw_units, (bytes, np.bytes_))
-                     else raw_units)
-        try:
-            parsed = json.loads(raw_units)
-            units = parsed if isinstance(parsed, dict) else {}
-        except ValueError:
-            units = {}
+    comp_axes = _comp_axes(grp)
+    units = _attr_dict(grp.attrs.get("units"), {})
     return Dataset(fields, dims_map, comp_axes, units, name=str(group))
 
-
 def read_dataset_bytes(blob: bytes, name: str | None = None) -> Dataset:
-    """One analysis member's **raw bytes** → ``Dataset`` (the same /3
-    parser; the sweep reads point documents with this)."""
+    "One analysis member's **raw bytes** → ``Dataset`` (the same /3 parser; the sweep reads point documents with this)."
     import io
     with h5py.File(io.BytesIO(blob), "r") as h5:
         return read_dataset(h5, name)
 
-
 def _read_plane_group(g) -> "ModePlane":
-    """h5 /2 面组（edges + frame + 场分量）→ ModePlane（两面同构）。"""
     fields: dict = {}
     edges: dict = {}
     frame_origin = frame_R = None
@@ -483,20 +336,8 @@ def _read_plane_group(g) -> "ModePlane":
             f"plane carries edges_h/edges_v + frame + field components")
     return ModePlane(fields, edges, frame_origin, frame_R)
 
-
 def read_modes(h5) -> ModeSweepResult:
-    """mode 结果 → ``ModeSweepResult``（唯一读法：**λ 是组，不是形态**）。
-
-    组 ``modes/lam_###``：``neff (n,)`` 必在 + **两面组**（``delivery`` /
-    ``cross-section`` → :class:`ModePlane`；``coords`` 由 delivery 的 edges
-    派生格心）。**没有 /1 兼容垫片**：a10 前的 mode 结果档（顶层键布局）
-    不回读——重新跑作业。**λ 住组属性
-    ``wavelength``**（根 manifest 不再抄一份 λ 列表）；组序按 λ 升序，不靠
-    组名排序。排序口径来自根 attrs ``modes`` manifest 的 ``sorted_by``
-    （缺 = None，不猜）。
-
-    单 λ 结果 = 只含一个组的同一读法——没有第二套形状、第二套守卫。
-    """
+    'mode 结果 → ``ModeSweepResult``（唯一读法：**λ 是组，不是形态**）。'
     ensure_supported_format(h5)
     if "modes" not in h5.keys():
         raise RuntimeError(
@@ -544,16 +385,8 @@ def read_modes(h5) -> ModeSweepResult:
     return ModeSweepResult([r.wavelength for r in results], results,
                            man.get("sorted_by"))
 
-
 class ModeSweepResult:
-    """mode 结果容器：``wavelengths``（升序）+ 每 λ 一枚 ModeResult
-    （**ragged 如实**——死支消失、新支排组末尾，各组 n 可不同）。单 λ
-    结果 = 只含一个元素的同一个容器——没有"单 λ 结果类"。
-
-    ``sorted_by = "branch_cont"``（n>1）：输出序 = 重叠配对的分支连续序
-    ——λ 间不保证按 neff 对齐，跨支画色散曲线前先认分支（同支在各 λ 组内
-    序号相同）；``"neff_re_desc"``（n=1）：按 Re(neff) 降序。"""
-
+    'mode 结果容器：``wavelengths``（升序）+ 每 λ 一枚 ModeResult （**ragged 如实**——死支消失、新支排组末尾，各组 n 可不同）。单 λ 结果 = 只含一个元素的同一个容器——没有"单 λ 结果类"。'
     def __init__(self, wavelengths, results, sorted_by=None) -> None:
         self.wavelengths = [float(w) for w in wavelengths]
         self.results = list(results)
@@ -577,17 +410,11 @@ class ModeSweepResult:
         return (f"<ModeSweepResult n_lambdas={self.n_lambdas} "
                 f"modes_per_lambda={ns} sorted_by={self.sorted_by!r}>")
 
-
 # ── SimData (lazy wrapper over h5)───────────────────────────────────────────
 
 @dataclass
 class ModeExpansionResult:
-    """One mode-expansion result (kernel-derived; SDK reads it verbatim).
-
-    The kernel writes ``/mode_expansion/<monitor>/`` (a14): amplitudes are
-    normalized by sqrt(source_norm) when available; powers/fractions/residual
-    are already derived. SDK does no physics.
-    """
+    'One mode-expansion result (kernel-derived;'
     freqs: np.ndarray
     wavelengths: np.ndarray
     neff: np.ndarray
@@ -599,9 +426,8 @@ class ModeExpansionResult:
     source_norm: np.ndarray | None
     attrs: dict
 
-
 def read_expansion(h5, name: str | None = None) -> ModeExpansionResult:
-    """Read ``/mode_expansion/<name>`` from a result h5."""
+    'Read ``/mode_expansion/<name>`` from a result h5.'
     if "mode_expansion" not in h5:
         raise KeyError(
             "no mode-expansion result in this h5 (the monitor did not "
@@ -638,15 +464,7 @@ def read_expansion(h5, name: str | None = None) -> ModeExpansionResult:
                      if "source_norm" in g else None),
         attrs={k: g.attrs[k] for k in g.attrs})
 
-
 class _MonitorView:
-    """Single-monitor view: attribute/subscript access reaches the dataset directly (``data.tr.Ex`` → lazy Dataset).
-
-    ``owner`` = strong reference to the owning ``SimData``: a temporary SimData created inside
-    a chained access is kept alive by this reference, so ``__del__`` will not close its h5
-    file and leave the view holding a dead group.
-    """
-
     def __init__(self, group, owner=None) -> None:
         self._g = group
         self._owner = owner
@@ -668,18 +486,8 @@ class _MonitorView:
     def __dir__(self):
         return list(self._g.keys())
 
-
 class SimData:
-    """Lazy wrapper over a result h5 (groups = monitors, datasets = fields/axes).
-
-    ``data.<mon>.<field>`` attribute access is direct (a lazy h5py Dataset; only slicing or
-    ``[()]`` yields an ndarray); ``data.attrs`` exposes root attrs read-only; ``data.digest``
-    reads root attrs only (missing key / bad JSON = None, pending the kernel write side —
-    no HTTP fallback). close is a trio (with / close / ``__del__`` as the backstop); the
-    ``scratch`` directory (the worker's read cache) belongs to this object — close removes
-    the directory as well.
-    """
-
+    'Lazy wrapper over a result h5 (groups = monitors, datasets = fields/axes).'
     def __init__(self, h5file, job_id: str = "", scratch=None) -> None:
         self._f = h5file
         self.job_id = job_id
@@ -713,16 +521,11 @@ class SimData:
 
     @property
     def digest(self):
-        """Root attrs ``digest`` (JSON) → dict; missing key / bad JSON → None."""
+        'Root attrs ``digest`` (JSON) → dict; missing key / bad JSON → None.'
         raw = self._f.attrs.get("digest")
         if raw is None or raw == "" or raw == b"":
             return None
-        raw = _decode_str(raw) if isinstance(raw, (bytes, np.bytes_)) else raw
-        try:
-            parsed = json.loads(raw)
-        except ValueError:
-            return None
-        return parsed if isinstance(parsed, dict) else None
+        return _attr_dict(raw, None)
 
     @property
     def monitors(self) -> list[str]:
@@ -741,13 +544,11 @@ class SimData:
         return read_monitor(self._f, "i", name)
 
     def get_modes(self) -> ModeSweepResult:
-        """mode 结果 → ModeSweepResult（与 get_time/get_freq/get_index 同一条
-        eager 解析路径）。单 λ 结果 = 只含一个元素；没有第二个人口、也没有
-        "单 λ 结果类型"。"""
+        'mode 结果 → ModeSweepResult（与 get_time/get_freq/get_index 同一条 eager 解析路径）。单 λ 结果 = 只含一个元素；没有第二个人口、也没有 "单 λ 结果类型"。'
         return read_modes(self._f)
 
     def get_expansion(self, name: str | None = None) -> ModeExpansionResult:
-        """Kernel-written mode-expansion result (``/mode_expansion/<name>``)."""
+        'Kernel-written mode-expansion result (``/mode_expansion/<name>``).'
         return read_expansion(self._f, name)
 
     def __getattr__(self, name: str):           # monitor-name direct access; underscore guard
@@ -768,9 +569,8 @@ class SimData:
         return (f"SimData(job_id={self.job_id!r}, monitors={self.monitors}, "
                 f"attrs={self.attrs})")
 
-
 def open_result(path, *, job_id: str = "", scratch=None) -> SimData:
-    """h5 file path → SimData behind a format guard (lazy). Bad prefix: close the handle, then raise."""
+    'h5 file path → SimData behind a format guard (lazy).'
     h5 = h5py.File(str(path), "r")
     try:
         ensure_supported_format(h5)
@@ -781,16 +581,8 @@ def open_result(path, *, job_id: str = "", scratch=None) -> SimData:
         raise
     return SimData(h5, job_id=job_id, scratch=scratch)
 
-
 def open_member(doc_path, job_id, scratch=None) -> SimData:
-    """``.gensim`` result member → SimData — **the single member-opening
-    machine** (Q54 收口：api.get 的结果成员 / post 配方执行 / sweep cube
-    全部委托此处，各自不再手写 extract→open→close 舞步)。
-
-    ``scratch=None`` = 开一个私有读缓存目录，**所有权归返回对象**（close
-    即清）；调用方传入目录 = 共享缓存（sweep 批量逐点同目录），close 不清、
-    由调用方收尾。抽取 = ``archive.extract_result``（容器层），解析守卫 =
-    :func:`open_result`。"""
+    '``.gensim`` result member → SimData — **the single member-opening machine** (Q54 收口：api.get 的结果成员 / post 配方执行 / sweep cube 全部委托此处，各自不再手写 extract→open→close 舞步)。'
     own = scratch is None
     if own:
         scratch = tempfile.mkdtemp(prefix="genie-result.")

@@ -1,56 +1,25 @@
-"""genie.worker.analysis — the analysis machine: the whitelist gate, the
-execution core, the submit-tail auto-run, and the four verbs
-(``genie.add_analysis`` / ``genie.set('analysis.X', …)`` /
-``genie.run_analysis`` / ``genie.remove('analysis.X')``).
-
-Shape (Q67, 2026-12-03 站长拍): an analysis is the dual of a structure —
-**a real function** ``def <name>(genie, p1, …):`` stored in the document,
-its header the input table, its values data (``inputs``) in the document.
-String values are expressions resolved against the model's parameter table
-right before the call (the same resolver structures use). A parameter with
-no value means "not filled yet" — a run refuses it in one line.
-
-The output is one member ``analysis/<name>.h5`` in the
-``genie-results-h5/3`` layout. It may be a ``genie.dataset(...)`` (named
-axes / units), a monitor result (passed through), **or a plain dict of
-numbers / arrays** — axes are optional by decision (2026-12-03): a field
-without axes just carries its shape. Zero axis metadata = readable, weakly
-plottable; that is the accepted trade.
-
-One machine, three consumers: the submit-tail hook (single run), the
-sweep driver (per point), and ``sw.run_analysis`` (batch re-run over a
-sweep). Write is **not** run: the output is an archive, not model state.
-"""
+'genie.worker.analysis — the analysis machine: the whitelist gate, the execution core, the submit-tail auto-run, and the four verbs (``genie.add_analysis`` / …'
 from __future__ import annotations
 
 import ast
 import copy
 import os
-from pathlib import Path
 
 from genie.core import archive
 from genie.core import results as core_results
 
-from .recipe import parse_entry, resolve_inputs
+from . import chain
+from .recipe import exec_entry, parse_entry, resolve_inputs
 
 __all__ = ["add_verb", "run_verb", "delete_verb",
            "run_all", "run_one", "exec_recipe", "resolve_result",
-           "sync_analysis", "set_code", "set_inputs", "gate_recipe",
+           "set_code", "set_inputs", "gate_recipe",
            "complete"]
 
-#: Recipe contract whitelist: inside recipe code ``genie`` may only read
-#: results via ``genie.get`` (the one read verb — config fields and result
-#: members alike, Q54) and build output via ``genie.dataset`` (a pure,
-#: model-free constructor — Q67); everything else (run / solvers / the model
-#: collections / document commands) is refused outright.
 _RECIPE_GENIE_OK = ("get", "dataset")
 
-
 def resolve_result(env) -> str:
-    """The current results = the document's sole results member (always a
-    single copy, no job_id — multiple members = document anomaly with a
-    one-line error). A missing results member is stated in one clear line
-    (zero-state guard: no talk of state, no terminal-state words)."""
+    "The current results = the document's sole results member (always a single copy, no job_id — multiple members = document anomaly with a one-line error)."
     doc = env.doc_path
     jobs = archive.result_jobs(doc) if doc and os.path.isfile(doc) else []
     if not jobs:
@@ -63,16 +32,8 @@ def resolve_result(env) -> str:
             f".gensim — v2 holds exactly one (the current run)")
     return jobs[0]
 
-
 def gate_recipe(code: str, where: str) -> None:
-    """Whitelist gate: attribute references on ``genie`` allow only the
-    read verb ``get`` and the output constructor ``dataset``; any other
-    attribute (including solver handles like ``genie.fdtd``) / bare
-    ``genie`` / **the retired ``f`` handle** → RuntimeError with a
-    one-line message (set refuses to install it, run refuses to execute
-    it). ``f`` is judged only as an **attribute base** (``f.get_result(…)``);
-    a local variable named ``f`` is a normal value.
-    """
+    'Whitelist gate: attribute references on ``genie`` allow only the read verb ``get`` and the output constructor ``dataset``; any other attribute (including …'
     allowed = ", ".join("genie." + a for a in _RECIPE_GENIE_OK)
     tree = ast.parse(code)
     ok_ids = set()
@@ -102,7 +63,6 @@ def gate_recipe(code: str, where: str) -> None:
                 f"recipe — recipes may only read results / build output "
                 f"({allowed})")
 
-
 def _require_recipe(env, name) -> dict:
     entry = env.analysis.get(name)
     if entry is None:
@@ -110,20 +70,8 @@ def _require_recipe(env, name) -> dict:
             f"no analysis named {name!r} — add_analysis(name) first")
     return entry
 
-
-def sync_analysis(env) -> None:
-    """Registry → document (immediate atomic write when the document
-    exists; no document = deferred to staging / `_save`)."""
-    doc = env.doc_path
-    if doc and os.path.isfile(doc):
-        archive.write_recipes(doc, env.analysis)
-
-
 def add_verb(env, name):
-    """**Create an empty recipe**: adds a new **empty** analysis entry to
-    the document (no code, no input values — a placeholder; code arrives
-    via ``set(script=…)``, values via ``set(<param>=…)``). Same name
-    already exists → one-line error."""
+    '**Create an empty recipe**: adds a new **empty** analysis entry to the document (no code, no input values — a placeholder; code arrives via ``set(script=…)`` …'
     if not name:
         raise TypeError("add_analysis(name): name is required")
     if name in env.analysis:
@@ -131,30 +79,21 @@ def add_verb(env, name):
             f"analysis {name!r} already exists — "
             f"set its code to change it")
     env.analysis[name] = {"script": "", "inputs": {}}
-    sync_analysis(env)
-
+    chain.sync_member(env, archive.write_recipes, env.analysis)
 
 def set_code(env, name, code, source=None):
-    """Install the recipe's code (the **whole function text** or an
-    imported file's text), gated. The header must be
-    ``def <name>(genie, …):`` — the signature is the input table; values
-    already present for a surviving parameter are kept, new parameters
-    start unfilled (``None``)."""
+    "Install the recipe's code (the **whole function text** or an imported file's text), gated."
     entry = _require_recipe(env, name)
     gate_recipe(code, f"analysis {name!r}")
     parsed = parse_entry(code, name, kind="analysis")   # entry contract
     entry["script"] = code
     old = entry.get("inputs") or {}
     entry["inputs"] = {p: old[p] for p in parsed["params"] if p in old}
-    sync_analysis(env)
+    chain.sync_member(env, archive.write_recipes, env.analysis)
     return None
 
-
 def set_inputs(env, name, values: dict):
-    """Write input values (the header's parameters). An unknown name is a
-    one-line error listing the declared signature — the function header is
-    the interface, inputs are not added behind its back. ``None`` =
-    unfilled (a run refuses until every parameter has a value)."""
+    "Write input values (the header's parameters)."
     entry = _require_recipe(env, name)
     code = entry.get("script") or ""
     if not code:
@@ -168,17 +107,11 @@ def set_inputs(env, name, values: dict):
             f"analysis {name!r}: no such input(s) {unknown} — the "
             f"signature declares {params}")
     entry.setdefault("inputs", {}).update(values)
-    sync_analysis(env)
+    chain.sync_member(env, archive.write_recipes, env.analysis)
     return None
 
-
 def run_verb(env, name=None):
-    """**Run**: ``run_analysis(name)`` = run one recipe with its stored
-    input values; ``run_analysis()`` = run every **complete** recipe →
-    ``{name: Dataset}`` (missing code / unfilled inputs silently skipped
-    there; a named run states the gap in one line). Values: ``d`` = the
-    current results (an SDK-injected global), plus the document's code is
-    the authoritative copy. Exceptions propagate (the exec error line)."""
+    '**Run**: ``run_analysis(name)`` = run one recipe with its stored input values;'
     if name is None:
         ready = [n for n, e in env.analysis.items() if complete(env, n, e)]
         if not ready:
@@ -188,21 +121,16 @@ def run_verb(env, name=None):
         jid = resolve_result(env)
         out = {each: run_one(env, env.doc_path, each, env.analysis[each], jid)
                for each in ready}
-        sync_analysis(env)
+        chain.sync_member(env, archive.write_recipes, env.analysis)
         return out
     entry = _require_recipe(env, name)
     jid = resolve_result(env)
     out = run_one(env, env.doc_path, name, entry, jid)
-    sync_analysis(env)
+    chain.sync_member(env, archive.write_recipes, env.analysis)
     return out
 
-
 def delete_verb(env, name):
-    """**Delete one**: removed from the in-memory registry; synced when
-    the document exists — the recipes member rewritten + the
-    ``analysis/<name>.h5`` output removed (otherwise the `_save`
-    carry-over would drag the orphan output along again). Idempotent:
-    unknown names are silent."""
+    '**Delete one**: removed from the in-memory registry; synced when the document exists — the recipes member rewritten + the ``analysis/<name>.h5`` output removed …'
     env.analysis.pop(name, None)
     doc = env.doc_path
     if doc and os.path.isfile(doc):
@@ -210,9 +138,8 @@ def delete_verb(env, name):
         archive.remove_analysis(doc, name)
     return None
 
-
 def complete(env, name, entry) -> bool:
-    """Code present and every declared parameter filled."""
+    'Code present and every declared parameter filled.'
     code = entry.get("script") or ""
     if not code:
         return False
@@ -223,25 +150,14 @@ def complete(env, name, entry) -> bool:
     inputs = entry.get("inputs") or {}
     return all(inputs.get(p) is not None for p in params)
 
-
 def run_one(env, doc_path, name, entry, jid):
-    """Run one recipe against one document and persist the output; returns
-    the output (Dataset)."""
+    'Run one recipe against one document and persist the output; returns the output (Dataset).'
     out, blob = exec_recipe(env, doc_path, name, entry, jid)
     archive.inject_analysis(doc_path, name, blob)
     return out
 
-
 def run_all(env, doc_path, jid) -> dict:
-    """The analysis tail machine (**chain.store_result** calls this the
-    moment a document's results are stored — the one place where "results
-    stored ⇒ analyses run" lives; every driver inherits it). Runs each
-    **complete** recipe in turn (missing code / unfilled inputs are
-    silently skipped — placeholder semantics); failures are **returned** as
-    ``{name: detail}`` and never raised: kernel success is success (the
-    strong form of no collective failure). Reporting belongs to the caller
-    (a single run emits one line per failure, a sweep point records them in
-    its index row)."""
+    'The analysis tail machine (**chain.store_result** calls this the moment a document\'s results are stored — the one place where "results stored ⇒ analyses run" …'
     errors: dict = {}
     for name, entry in env.analysis.items():
         if not complete(env, name, entry):
@@ -252,15 +168,8 @@ def run_all(env, doc_path, jid) -> dict:
             errors[name] = f"{type(e).__name__}: {e}"
     return errors
 
-
 def world(env, doc_path):
-    """The recipe's world = **the document whose results it reads**.
-
-    Main document → the live handle from the running exec (``fresh`` swap
-    semantics preserved: it points at the model the script is building).
-    A sweep point → a handle built from **that point document's own
-    config**, so ``genie.get('parameter.L')`` and expression inputs see the
-    point's values (not the main document's)."""
+    "The recipe's world = **the document whose results it reads**."
     live = env.current_ns().get("genie")
     if live is not None and env.doc_path \
             and os.path.normcase(os.path.abspath(str(doc_path))) \
@@ -275,16 +184,8 @@ def world(env, doc_path):
     env2.doc_path = str(doc_path)
     return bind(model, env2)
 
-
 def exec_recipe(env, doc_path, name, entry, jid) -> "tuple[object, bytes]":
-    """Recipe execution core: parse the stored function (input table) →
-    refuse when a parameter is unfilled → build the point's world (its own
-    config + results) → resolve string inputs against **that** parameter
-    table → exec the document's code in a shallow copy of the session ns
-    with ``d`` injected → call ``<name>(genie, **values)`` → coerce to the
-    one container (``Dataset``; a plain dict is wrapped with no axes, a
-    monitor result passes through) → /3 bytes. Exceptions propagate as-is;
-    the ns is discarded after use."""
+    "Recipe execution core: parse the stored function (input table) → refuse when a parameter is unfilled → build the point's world (its own config + results) → …"
     code = entry.get("script") or ""
     if not code:
         raise RuntimeError(
@@ -302,14 +203,8 @@ def exec_recipe(env, doc_path, name, entry, jid) -> "tuple[object, bytes]":
                             {p: inputs[p] for p in parsed["params"]})
     data = core_results.open_member(doc_path, jid)
     try:
-        ns = dict(env.current_ns())    # shallow copy: live session constants
-        ns["genie"] = g                # the document's world (model + results)
-        ns["d"] = data                 # d = this document's results
-        exec(compile(code, f"<genie-analysis:{name}>", "exec"), ns)
-        fn = ns.get(name)
-        if not callable(fn):
-            raise RuntimeError(
-                f"analysis {name!r}: exec did not yield a callable {name!r}")
+        fn = exec_entry(env, code, name, "analysis",
+                        {"genie": g, "d": data})   # d = this document's results
         out = fn(g, **values)
         try:
             ds = core_results.to_dataset(out, name=name)

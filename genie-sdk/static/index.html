@@ -5,15 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GENIE OPTICS — GPU-Empowered Nanophotonic Intelligent Engine</title>
   <link rel="stylesheet" href="/static/style.css">
-  <!-- favicon / 顶栏标记 = 20-market 品牌（2026-11-22 站长拍）：
-       static/brand/ 是**部署产物**（母版在 20-market/brand/identity/source/），
-       换品牌时从母版复制，不在这里改几何。 -->
   <link rel="icon" href="/static/brand/favicon.ico" sizes="any">
 </head>
 <body>
-  <!-- 登录闸（2026-10-21 站长裁决：未登录什么都不给做）。
-       未登录时铺满整窗、挡住工作区；登录框浮在它上面。数据侧同一道闸在
-       server.py 的 require_signin 中间件里（未带 X-API-Key 一律 401）。 -->
   <div id="auth-gate" class="auth-gate hidden" role="dialog" aria-modal="true"
        aria-label="Sign in required">
     <div class="auth-gate-inner">
@@ -23,13 +17,8 @@
       <div class="auth-gate-note">Sign in to open the studio</div>
     </div>
   </div>
-  <datalist id="mat-names"></datalist>
-
-  <!-- 动作钮停放区（main-layout 之外）：dock render 清场时「当前头部
-       用不到」的收养钮暂存于此（移动模式 3D 激活时 download-py 等），
-       面板切回时再被头部收养——boot 按 id 接线永不悬空 -->
+  <!-- 动作钮停放区（main-layout 之外）：dock 重排时「当前头部用不到」的收养钮暂存于此，不被清场销毁 -->
   <div id="dock-action-parking" hidden></div>
-
 
   <!-- ── Top Bar ── -->
   <header id="topbar">
@@ -58,21 +47,12 @@
     <button class="app-tab" id="tab-fdtd" type="button" role="tab" data-page="fdtd"
       aria-selected="false" aria-controls="page-fdtd" tabindex="-1">FDTD</button>
     <button class="app-tab" id="tab-mode" type="button" role="tab" data-page="mode"
-      aria-selected="false" aria-controls="page-mode" tabindex="-1">MODE</button>
+      aria-selected="false" aria-controls="page-mode" tabindex="-1">MODE</button>
   </nav>
 
-  <!-- 连接设置对话框（由 modules/boot.js connDialog 动态构建；
-       M1 账号密码登录：本地代理上游 /api/auth/login 换 token 存
-       localStorage（genie_v2_api_key），提交经同一收敛链） -->
+  <!-- 登录 / 账号对话框：由 modules/boot.js 的 connDialog 动态构建（登录态只认 host，浏览器不持 token） -->
 
-  <!-- 功能区页签（2026-10-17 站长裁决：对齐 Lumerical 2025 R2 的
-       FILE / VIEW / DESIGN / FDTD 四页签，独立一行；ribbon 随页签切换，
-       页内每组单行、内容顶对齐、组名钉底——单行组不再"掉到第二行"） -->
-
-  <!-- 仿真要素横条（2026-08-31bk：站长裁决——域/网格/材料/几何是仿真
-       重要信息, 置于顶部横条而非左栏上方） -->
   <div id="workspace-bar">
-      <!-- ══ FILE：文档 I/O（M6/L-41 重接）══ -->
       <div class="obj-toolbar tb-page" id="page-file" role="tabpanel"
            aria-labelledby="tab-file" hidden>
         <div class="tb-box" id="tb-file-box">
@@ -85,7 +65,7 @@
               title="打开仿真文件 (.gensim) — 系统文件对话框 (Ctrl+O)">
               <span>Open…</span></button>
             <button id="file-save-btn" class="tb-btn" type="button" data-preview="file_save"
-              title="保存到当前文档；无当前档时落工作区 genie.gensim (Ctrl+S)">
+              title="保存到当前文档；无当前档时先选保存位置 (Ctrl+S)">
               <span>Save</span></button>
             <button id="file-saveas-btn" class="tb-btn" type="button" data-preview="file_save_as"
               title="另存为 .gensim (Ctrl+Shift+S)">
@@ -161,7 +141,6 @@
         </div>
       </div>
 
-      <!-- ══ MODE：mode 求解器页（2026-11-24 站长拍：与 FDTD 同级；声明后才显示）══ -->
       <div class="obj-toolbar tb-page" id="page-mode" role="tabpanel"
            aria-labelledby="tab-mode" hidden>
         <div class="tb-box tb-run-box" id="tb-mode-run-box">
@@ -175,13 +154,8 @@
   <!-- ── 工作台（树 / 检查器 / scene / 代码）── -->
   <div id="main-layout">
 
-    <!-- 结构｜属性 工作面（2026-10 站长裁决：Tree 与 Inspector 恒左右
-         同现，结构上就是一个面板——dock 只收养 #struct-panel 一个原件；
-         内部 42:58 分割，#struct-split 拖拽调比例，存 genie.struct.ratio） -->
     <div id="struct-panel">
       <aside id="tree-panel">
-        <!-- 场景编辑器 v3 P1（2026-09-scene-editor 提案 D1/D2）：
-             工具栏=添加入口(Domain/Mesh 单例=编辑)；树=实例；检查器=选中对象 -->
         <div id="obj-tree"></div>
       </aside>
       <div id="struct-split" aria-orientation="vertical"></div>
@@ -190,14 +164,12 @@
       </main>
     </div>
 
-    <!-- Col 3: 3D 场景（与 Visualize 同叶页签；Q68 重建画图面） -->
     <div id="scene-panel">
       <div id="scene-stage">
         <div id="three-container"></div>
       <!-- 场景内浮条：视角 / 图层 / 剖面 / 截图（无页签容器；文件面板已随
            v1 遗产删除，.py 编辑归 col4） -->
       <div id="scene-tools" class="scene-tools">
-        <!-- 分组（2026-10-21）：视角 → 图层 → 分析 → 输出。分隔线 1px。 -->
         <button class="tool-btn" id="btn-fitcam" title="复位视角" aria-label="复位视角" data-preview="view_fit"></button>
         <button class="tool-btn" id="btn-proj" title="透视 / 正交" aria-label="透视 / 正交" aria-pressed="false" data-preview="view_proj"></button>
         <div class="tool-sep" aria-hidden="true"></div>
@@ -222,38 +194,23 @@
       </div><!-- /scene-stage -->
     </div><!-- /scene-panel -->
 
-    <!-- Visualize：结果画图面（Q68 重建）。与 3D 同叶页签（默认不抢前台），
-         卡片右上 Plot 按钮 → Dock.activatePanel 顶起本面板并新建 plot。
-         空态即空，没有教程文案。 -->
     <div id="visualize-panel">
       <div id="viz-tabs" class="viz-tabs hidden" role="tablist"
            aria-label="Plots"></div>
       <div id="viz-body" class="viz-body"></div>
     </div>
 
-    <!-- Agent（Q141 M4b）：班次机的脸。人在这里**看着它干活、给它说话、喊停**。
-         内容由 modules/agentpanel.js 渲染；数据只读 `<case>/agent/`（GET /campaign）。 -->
     <div id="agent-panel">
       <div id="agent-body"></div>
     </div>
 
-    <!-- 工作区文件面板已删（2026-11-24 清理）：上传/列表是 v1 遗产，
-         Import 随 L-11（API 动词先行）重做 -->
-
-    <!-- Col 4: Python SDK 代码（唯一视图；2026-10 站长裁决：JSON 视图
-         整体移除——线格式是生成物不是工作面） -->
+    <!-- Col 4: Python SDK 代码（唯一视图） -->
     <!-- 面板动作钮暂存区（dock 统一头收养；原件全局唯一） -->
     <div id="panel-actions-staging" hidden>
-      <!-- 脚本绑定路径 + 脏标（Q57 2026-12-03 站长拍）：编辑器是缓冲不是文件，
-           头部明示 Save 会写到哪、有没有未存内容。● = 脏；title = 完整路径。 -->
       <span id="script-path" class="dock-head-path" title=""></span>
       <button id="run-py" class="mini icon-btn primary" type="button" data-icon="run"
         title="Run — executes in the Terminal session (f.run submits)"
         aria-label="Run script"></button>
-      <!-- 脚本文件动作（2026-12-01 站长拍）：Open… / Save / Save As… ——
-           与 File 页同一套原生对话框（/pick，*.py）与 file_* 图标；编辑
-           目标切换走 /script/target。导出（Blob 下载）已删：下载=存储、
-           打开本地=打开，归位成真存真开。 -->
       <button id="script-open-btn" class="mini icon-btn" type="button" data-preview="file_open"
         title="Open a .py file (switches the edit target)" aria-label="Open script file"></button>
       <button id="script-save-btn" class="mini icon-btn" type="button" data-preview="file_save"
@@ -296,23 +253,10 @@
         </div>
       </div><!-- /term-dock -->
 
-      <!-- P3 对话面板（v1 遗留，已删除）：Agent 入口只明说「随宿主模式」，
-           不再保留一套无接线的死 UI。 -->
-
     </div>
   </div><!-- /main-layout -->
-  <!-- Terminal（terminal 战役，2026-10-10 站长裁决）：主区下半 = 会话
-       命令面。三条命令腿同汇 /api/exec：①输入行 ②脚本「运行」整体 exec
-       ③工具栏 Run = f.run()。输出流唯一在这里滚；cfg 快照驱动 表单/树/3D
-       刷新（SDK/agent 与 terminal 同一执行层）。宽度=3D 中心列（站长裁决：
-       terminal 不做全宽，与场景区同宽）。 -->
-  <!-- v2 显示模式（2026-10 定案）：DOM 与 v1 逐字节同构——登录框/工具条/
-       聊天面板等编辑器官全部保留在页面上，但 app.js 不给它们接线；
-       只有显示链路（脚本→会话cfg→树/表单/3D/JSON）是活的。 -->
+  <!-- Terminal：Script 卡内的会话命令面——输入行 / 脚本 Run / 工具栏 Run 同汇 POST /exec，输出只在这里滚 -->
   <script src="/static/vendor/three.min.js"></script>
-  <script src="/static/vendor/OrbitControls.js"></script>
-  <!-- 2026-11-22：GUI = ES modules（唯一入口，依赖图由 import 决定）。
-       经典 script 只剩 vendor（全局 THREE）。 -->
   <script type="module" src="/static/main.js"></script>
   </body>
 </html>

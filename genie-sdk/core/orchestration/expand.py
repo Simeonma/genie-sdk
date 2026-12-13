@@ -1,26 +1,4 @@
-"""genie.core.orchestration.expand — the SweepSpec expander (the sweep
-driver's pure piece; never sent over the wire).
-
-Expands a base SimConfig JSON + SweepSpec into per-point **resolved**
-configs:
-
-- Pure expansion, zero scheduling: parameter substitution, product/zip
-  combination, per-point deep copy + per-point re-resolution;
-- name-axis semantics: ``name`` must be inside the base
-  ``parameters`` key set (if not → SweepExpandError listing the available
-  names); expansion = per-point ``parameters[name]=v`` → re-resolve via
-  ``resolve_parameters`` — every expression slot referencing that
-  parameter is re-evaluated in lockstep, point by point;
-- Per-point errors carry **which point (1-based) + the axis name** and
-  hint at the number of valid prefix points;
-- Returns concrete numeric configs that can be POSTed to /api/jobs
-  directly.
-
-The public entry is the dict-of-sequences verb ``f.add_param_sweep`` /
-``f.run_param_sweep`` (worker); ``SweepSpec`` is internal — the verbs
-construct it from plain sequences. Migrated verbatim from
-``core/sweep.py`` (Q10): behavior preserved word for word.
-"""
+"genie.core.orchestration.expand — the SweepSpec expander (the sweep driver's pure piece; never sent over the wire)."
 from __future__ import annotations
 
 import copy
@@ -39,33 +17,11 @@ __all__ = ["SweepSpec", "SweepAxisSpec", "SweepExpandError",
 MAX_SWEEP_POINTS = 512           # cap on expanded sweep points (SDK-local constant)
 MAX_SWEEP_AXES = 32              # cap on sweep parameter axes
 
-
 class _StrictModel(BaseModel):
-    """Wire-format discipline: unknown fields are always rejected."""
-
     model_config = ConfigDict(extra="forbid")
 
-
 class SweepAxisSpec(_StrictModel):
-    """A single-parameter sweep axis (**addressed by parameter name**).
-
-    - ``name``: a **parameter name** — it must be a name inside the base
-      config's ``parameters`` key set (if not → 422 listing the available
-      names); expansion semantics = re-resolve after per-point
-      ``parameters[name]=v`` (every expression slot referencing that
-      parameter is re-evaluated in lockstep, point by point);
-    - Values: exactly one of three mutually exclusive choices: ``values``
-      (an explicit list; str members are evaluated per point as
-      **expression strings** — not enum-style, an undefined name surfaces
-      as unknown_name during per-point resolution) | ``linspace`` =
-      [start, stop, n] (numeric, endpoints included, n>=2) | ``logspace``
-      = [start, stop, n] (10^x, same rules); more than one given / all
-      missing → a curation error pointing the way; start==stop for
-      ``linspace/logspace`` is rejected (for a single-value axis use
-      values=[x] directly — degenerate ranges are a breeding ground for
-      typos; reject rather than let them through).
-    """
-
+    'A single-parameter sweep axis (**addressed by parameter name**).'
     name: str = Field(min_length=1, max_length=64)
     values: Optional[list[Union[float, int, str, list[float]]]] = None
     linspace: Optional[tuple[float, float, int]] = None
@@ -110,12 +66,7 @@ class SweepAxisSpec(_StrictModel):
         return self
 
     def value_list(self) -> list:
-        """This axis's sequence of values (values as-is; linspace/logspace
-        expanded by formula).
-
-        logspace expanded values are checked for finiteness (start=400 →
-        10**400=inf is rejected). linspace does not check numeric sanity —
-        the correctness of input numbers is the user's responsibility."""
+        "This axis's sequence of values (values as-is; linspace/logspace expanded by formula)."
         if self.values is not None:
             return list(self.values)
         start, stop, n = self.linspace if self.linspace else self.logspace
@@ -137,20 +88,8 @@ class SweepAxisSpec(_StrictModel):
                 f"(10^x overflow) — narrow the range")
         return vals
 
-
 class SweepSpec(_StrictModel):
-    """The top-level parameter sweep **definition** (purely local values).
-
-    - ``parameters``: 1..32 axes (SweepAxisSpec);
-    - ``mode``: ``product`` (default, Cartesian product) | ``zip``
-      (equal-length per-point pairing across axes; unequal lengths →
-      error);
-    - Cap of 512 on the expanded point count (exceeding it reports the
-      point count / the cap).
-
-    Execution knobs stay out of the spec — SweepSpec is a pure definition.
-    """
-
+    'The top-level parameter sweep **definition** (purely local values).'
     parameters: list[SweepAxisSpec] = Field(min_length=1,
                                             max_length=MAX_SWEEP_AXES)
     mode: Literal["product", "zip"] = "product"
@@ -175,24 +114,10 @@ class SweepSpec(_StrictModel):
                 f"number of points)")
         return self
 
-
 class SweepExpandError(ValueError):
-    """Expansion-time error (axis name not in the parameter table /
-    per-point resolution validation failed).
-
-    Payload shape/value errors, not resource guards.
-    """
-
-
+    'Expansion-time error (axis name not in the parameter table / per-point resolution validation failed).'
 def expand_sweep(base: dict, sweep: SweepSpec) -> list[dict]:
-    """Expand: each point = deepcopy(base) + each axis's value written
-    into parameters[name].
-
-    product (default) = Cartesian product, with axis order as the
-    outermost loop; zip = equal-length per-point pairing across axes.
-    Pure function: does not modify base, **does not resolve expressions**
-    (resolution and per-point validation belong to validate_sweep_config).
-    """
+    "Expand: each point = deepcopy(base) + each axis's value written into parameters[name]."
     axes = [(a.name, a.value_list()) for a in sweep.parameters]
     if sweep.mode == "zip":
         combos = zip(*(vals for _, vals in axes))
@@ -201,7 +126,6 @@ def expand_sweep(base: dict, sweep: SweepSpec) -> list[dict]:
     out = []
     for combo in combos:
         point = copy.deepcopy(base)
-        # Q17 nested house: the parameters table lives under "model"
         model = point.get("model")
         model = model if isinstance(model, dict) else {}
         params = model.setdefault("parameters", {})
@@ -211,11 +135,10 @@ def expand_sweep(base: dict, sweep: SweepSpec) -> list[dict]:
         out.append(point)
     return out
 
-
 def _check_axis_names(sweep: SweepSpec, base: dict) -> None:
     model = base.get("model")
     known = (model.get("parameters") if isinstance(model, dict)
-             else base.get("parameters")) or {}   # Q17: parameters → model段
+             else base.get("parameters")) or {}
     if not isinstance(known, dict):
         # A malformed base such as parameters=5 would otherwise raise a
         # bare TypeError at sorted(known), escaping the SweepExpandError
@@ -232,22 +155,13 @@ def _check_axis_names(sweep: SweepSpec, base: dict) -> None:
                 + (f" (available: {available})" if available
                    else " (base config has no parameters section)"))
 
-
 def _first_validation_msg(e: ValidationError) -> str:
     first = e.errors()[0]
     loc = ".".join(str(x) for x in first["loc"])
     return f"{loc}: {first['msg']}"
 
-
 def validate_sweep_config(sweep: SweepSpec, base: dict) -> list[dict]:
-    """Submission-side validation: axis-name checks + expansion +
-    per-point evaluation/resolution + two-stage validation.
-
-    Any invalid point → SweepExpandError carrying **which point (1-based)
-    + axis names + reason** (the message includes a "the first N-1 points
-    were valid" hint). All valid → returns the list of **resolved**
-    per-point configs (directly POSTable to /api/jobs).
-    """
+    'Submission-side validation: axis-name checks + expansion + per-point evaluation/resolution + two-stage validation.'
     _check_axis_names(sweep, base)
     axis_names = [a.name for a in sweep.parameters]
     points = expand_sweep(base, sweep)

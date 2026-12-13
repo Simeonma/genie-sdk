@@ -2,6 +2,8 @@
 
 > 2026-12-03 更新：Study 族四枚（analysis / sweep / parameters / pso）落地，
 > 全站 39 个素材文件 / 40 个键 + 7 枚 SVG 回退。归口 `views/previews.js`。
+> 另有 `icons.js` 的 16px 线稿：2026-12-10 清掉零引用键后只剩 5 个键
+> （`chev_down` / `run` / `stop` / `refresh` + 兜底 `geometry`）。
 > 素材目录 `static/assets/icons/<key>.png`（透明底，最长边 160px）。
 > 裁决 DECISIONS Q45（图标体系）/ Q66（Study 族无彩色）；缺口与待办 `docs/LEDGER.md`。
 
@@ -21,16 +23,16 @@
 | 语言 | 用在哪 | 特征 |
 |---|---|---|
 | **3D 玻璃渲染** | 全部对象 + Study 四枚：材料 / 监视器 / 源 / 几何 / 分析 / 扫参 / 参数 / 优化 | 半透明玻璃、真实厚度与倒角、左上主光、顶面镜面高光条、轮廓细亮边、无落地阴影 |
-| **16px 线稿** | 树的折叠箭头、终端动作钮（run / stop / refresh）、**Run 主行动钮的三角（2026-12-03）**、以及还没素材的 7 个键 | 单色 currentColor、1.5 描边、无填充（渲染尺寸随所在槽位，树里 20px）；Run 钮例外用**实心填充**（描边在蓝底上太细） |
+| **16px 线稿** | 树的折叠箭头（`chev_down`）、脚本头与终端的三颗动作钮（`#run-py` run、`#term-stop` stop、`#term-reset` refresh）、以及还没素材的 7 个键 | 单色 currentColor、1.5 描边、无填充（渲染尺寸随所在槽位，树里 20px） |
 
 **2026-12-03 起"按钮图标用线稿"这条已退役**：Analysis / Sweep / Parameters / PSO
 以前借 `results` / `params` / `sweep` 线稿，现在都有 3D 素材。
 `tree.js` 里那条"这些 key 走 iconEl"的旁路已删除——**树和工具栏同一个入口**。
 
-**例外：Run 主行动钮（2026-12-03 站长实机）**——`.run-btn` 是实心 accent 蓝底，
-`play.png`（蓝色玻璃渲染件）落在上面糊成一块蓝影。Run 钮因此改用
-`iconEl("run")` 白三角（实心填充），白底工具栏才用渲染件；`previewEl("play")`
-仍留在 Run 检查器页身份行（白底）。
+**Run 主行动钮（2026-12-03 站长实机两轮定稿）**——工具栏 FDTD / MODE 的 Run 与
+旁边的 Build 同款：钮不铺实心蓝底，图标 = 素材 `previewEl("play")`，结果态换
+`switch_back`（`toolbar.js` 的 `runBtnRefresh`）。线稿三角 `iconEl("run")` 只在
+脚本头 `#run-py` 一处，结果态同样换成 `switch_back`。
 
 **结果态 Edit（2026-12-05，Q127）**：跑完仿真进入结果态后，Run 位置
 （工具栏 `#submit` / 脚本头 `#run-py`）统一显示 `switch_back`（朝左三角），
@@ -52,7 +54,7 @@
 | 场景 | 选择器 | 尺寸 |
 |---|---|---|
 | 树 `.tree-ic.tree-pv` | `.tree-ic.tree-pv .pv-img` | **20** |
-| 几何按钮 `#tb-geo-btns .tb-shape` | 同上 | 30 |
+| 几何按钮 `#tb-geo-btns .tb-btn` | 兜底 `.pv-img` | 30 |
 | 文件 / 材料 / 源 / 监视器 / 视图 / 场景工具条 | `.tb-btn .pv-img` 等 | 30（窄窗 ≤1199 自动 22）|
 | 卡片头 `.obj-preview` | `.obj-preview .pv-img` | 22 |
 | 3D 浮条 `.tool-btn` | `.tool-btn .pv-img` | 20 |

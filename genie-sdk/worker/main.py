@@ -1,12 +1,4 @@
-"""genie.worker.main — process shell: stdin JSON line loop → dispatch; ev emission.
-
-No stop machinery: there is no stop message on
-the pipe and no signal handler in the process — stop = the host cancels
-the remote job via ``/gw``, and the waiting loop returns naturally once
-its own check sees the terminal state. ``read_lines`` / ``emit`` are
-injectable — a test seam, for tests only; production has just the single
-subprocess form (stdin readline / stdout one JSON per line, UTF-8).
-"""
+'genie.worker.main — process shell: stdin JSON line loop → dispatch; ev emission.'
 from __future__ import annotations
 
 import json
@@ -26,31 +18,13 @@ ENV_GW_BASE_URL = "GENIE_GW_BASE_URL"
 ENV_WORKER_TOKEN = "GENIE_WORKER_TOKEN"
 ENV_DOC_PATH = "GENIE_DOC_PATH"
 
-
-def _restore(doc_path: "str | None") -> Model:
-    """Startup = **empty model** (2026-11-25 站长拍)：默认打开不载入任何设定。
-
-    早先这里会自动恢复 spawn env 指向的 ``.gensim``；文档格式断代后，一个旧档
-    就能让整个进程起不来（窗口打不开）。现在载入只有一条路：``genie.open(path)``。
-    ``doc_path`` 仍保留为默认保存目标（GUI 的 Save 走它）。"""
-    return Model()
-
-
 def _stdout_emit(msg: dict, _w=None) -> None:
-    """ev emission: one JSON per line (UTF-8). ``_w`` is bound to the
-    process's real stdout — while exec hijacks sys.stdout, the worker's
-    own lines still go out (swallowing them into the capture buffer =
-    disaster)."""
     w = _w if _w is not None else sys.stdout
     w.write(json.dumps(msg, ensure_ascii=False) + "\n")
     w.flush()
 
-
 def main(read_lines=None, emit=None, env=None) -> None:
-    """Line loop: one op per line (exec is the only write channel) →
-    dispatch. On startup, ready + the cfg initial emission; afterwards,
-    one cfg version is always emitted after each exec completes
-    (exec plane)."""
+    'Line loop: one op per line (exec is the only write channel) → dispatch.'
     read_lines = read_lines if read_lines is not None else sys.stdin
     real_stdout = sys.stdout                 # grab it before the first exec hijack
     if emit is None:
@@ -65,17 +39,11 @@ def main(read_lines=None, emit=None, env=None) -> None:
         doc_path = None
     ctx = ExecContext(
         emit=emit,
-        model=_restore(doc_path),
+        model=Model(),                     # 启动 = 空模型；载入只有 genie.open(path) 一条路
         gw_base_url=env.get(ENV_GW_BASE_URL),
         worker_token=env.get(ENV_WORKER_TOKEN),
         doc_path=doc_path,
     )
-    # 配方 / 扫参 / 结构组只在 open 时随档恢复；启动不读文件（同一理由：
-    # 默认不载入）
-    ctx.analysis = {}
-    ctx.sweeps = {}
-    ctx.structures = {}
-
     emit(ipc.ready())
     emit(ipc.cfg(ctx.gui_snapshot(),           # initial emission right after ready
                  ctx.gui_snapshot_resolved()))

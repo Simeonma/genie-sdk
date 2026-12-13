@@ -1,13 +1,4 @@
-"""genie.net._http — one HTTP call + transport-failure normalization (the
-only place that touches a socket).
-
-Shared by client and upstream; stdlib ``http.client`` (zero third-party
-dependencies). **Not a swappable-transport seam**: no factory, no second
-implementation. The transport-level read timeout = a dead-connection probe —
-a fixed constant, not a parameter and not a wall clock; unreachable / broken
-stream uniformly raises ``GenieHTTPError(status=None,
-code="upstream")``, with the message taken from the five-code table.
-"""
+'genie.net._http — one HTTP call + transport-failure normalization (the only place that touches a socket).'
 from __future__ import annotations
 
 import http.client
@@ -21,16 +12,12 @@ __all__ = ["call", "Response"]
 #: Dead-connection probe (shared by connect and read; not promoted to a parameter or knob)
 _READ_TIMEOUT = 30.0
 
-
 def _transport_error(op: str) -> GenieHTTPError:
     return GenieHTTPError(f"{op}: {GW_CODES['upstream']}",
                           status=None, code="upstream")
 
-
 class Response:
-    """The response of one call: status / headers / chunked reads / close
-    (including the underlying connection)."""
-
+    'The response of one call: status / headers / chunked reads / close (including the underlying connection).'
     def __init__(self, conn, resp):
         self._conn = conn
         self._resp = resp
@@ -57,13 +44,9 @@ class Response:
     def __exit__(self, *exc):
         self.close()
 
-
 def call(method: str, url: str, *, headers: dict | None = None,
          body: bytes | None = None) -> Response:
-    """One HTTP call. Success → ``Response``; transport failure → an
-    upstream-code exception; **HTTP 4xx/5xx is not raised here** — status
-    semantics belong to the two facades (client raises, upstream passes
-    through)."""
+    'One HTTP call.'
     parts = urlsplit(url)
     host = parts.hostname or "127.0.0.1"
     port = parts.port or (443 if parts.scheme == "https" else 80)

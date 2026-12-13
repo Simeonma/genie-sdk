@@ -1,41 +1,29 @@
-"""genie.worker.recipe — the recipe-code contract shared by two families.
-
-Both structures (Q12) and analyses (Q67) are stored in the document as
-**real functions**: ``def <name>(genie, p1, …):`` + a body. The header is
-the input table (one row per parameter, values keyed by parameter name);
-the GUI shows the rows and edits the body / whole text. One parse /
-compose / input-resolution implementation lives here — no second parser.
-
-Inputs are values; a string input is an **expression** resolved against
-the model's parameter table right before the call (the same resolver the
-model slots use). A string that does not evaluate is kept as a literal
-(material names, labels); downstream arithmetic surfaces it.
-"""
+'genie.worker.recipe — the recipe-code contract shared by two families.'
 from __future__ import annotations
 
 import ast
 import textwrap
 
-__all__ = ["live_model", "parse_entry", "compose_script", "resolve_inputs"]
-
+__all__ = ["live_model", "parse_entry", "compose_script", "resolve_inputs",
+           "exec_entry"]
 
 def live_model(env):
-    """The model the **running exec** is building into.
-
-    exec.py injects ``genie`` into the ns on every exec: mid-``fresh`` it
-    points at the new model the script is still building (env.model is the
-    old one until the swap); when idle it is bound to env.model. Every
-    structure/analysis step against "the model" must go through it.
-    """
+    'The model the **running exec** is building into.'
     return env.current_ns()["genie"]._model
 
+def exec_entry(env, code: str, name: str, kind: str, extra=None):
+    "Run a stored ``def <name>(genie, …)`` in a shallow copy of the running namespace (plus the ``extra`` bindings) and return the function."
+    ns = dict(env.current_ns())
+    ns.update(extra or {})
+    exec(compile(code, f"<genie-{kind}:{name}>", "exec"), ns)
+    fn = ns.get(name)
+    if not callable(fn):
+        raise RuntimeError(
+            f"{kind} {name!r}: exec did not yield a callable {name!r}")
+    return fn
 
 def parse_entry(code: str, name: str, *, kind: str = "structure") -> dict:
-    """The stored function → ``{params, body}``: parameter names after
-    ``genie`` (positional + keyword-only) and the **body text** (source
-    span of the function body, common indent stripped; ``pass`` ⇒ empty).
-    ``def <name>(genie, …)`` is the entry contract — a script without it is
-    a one-line error (no silent guessing)."""
+    'The stored function → ``{params, body}``: parameter names after ``genie`` (positional + keyword-only) and the **body text** (source span of the function body …'
     try:
         tree = ast.parse(code)
     except SyntaxError as e:
@@ -67,26 +55,16 @@ def parse_entry(code: str, name: str, *, kind: str = "structure") -> dict:
         body = ""
     return {"params": params, "body": body}
 
-
 def compose_script(name: str, params: "list[str]", body: str) -> str:
-    """``def <name>(genie, params…):`` + indented body (the one
-    composition implementation — header follows the parameter list)."""
+    '``def <name>(genie, params…):`` + indented body (the one composition implementation — header follows the parameter list).'
     sig = ", ".join(["genie"] + list(params))
     text = (body or "").rstrip()
     if not text.strip():
         text = "pass"
     return f"def {name}({sig}):\n" + textwrap.indent(text, "    ") + "\n"
 
-
 def resolve_inputs(model, values: dict) -> dict:
-    """String inputs are **expressions**: evaluated against the model's
-    parameter table before the call (numbers / bool / list / dict pass
-    through). A string that fails to evaluate stays a literal (material
-    names, labels); a mistyped expression surfaces through downstream
-    arithmetic. The evaluator is the model slots' one
-    (``core.param.expr``) — no second evaluator here. ``model`` is the
-    world the recipe runs in (live model for a fresh run, the point
-    document's own model during a sweep)."""
+    "String inputs are **expressions**: evaluated against the model's parameter table before the call (numbers / bool / list / dict pass through)."
     from genie.core.param.expr import (ExprError, eval_expr,
                                        resolve_parameter_table)
     raw = dict(getattr(model, "parameters", None) or {})

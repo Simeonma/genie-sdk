@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "genie-sdk"
-version = "2.1.0a19"
+version = "2.1.0a20"
 description = "GENIE SDK v2 — build photonic FDTD simulations in Python, submit them to cloud GPUs, and keep results plus custom post_analyze in one portable .gensim document; local Studio included"
 # PEP 639 SPDX form requires setuptools>=77; LICENSE ships with the repo and the wheel.
 license = "Apache-2.0"
@@ -72,10 +72,10 @@ genie = ["resources/materials/*.yml", "resources/structures/*.py",
          # 品牌与 PNG 图标（2026-12-01：发布轮漏装 → 仿真侧 GUI 掉图标/无品牌，
          # 本地 editable 掩盖；门的静态对账已改成"static/ 下所有文件"）
          "static/brand/*", "static/assets/icons/*.png",
-         "agent/*.md", "agent/presets/*.md",
-         # reference dishes (Q143): the presets point at them by path and the
-         # brain reads one on demand — the pointer is dead without the file.
-         "agent/school/disciplines/*.md",
+         "agent/*.md",
+         # the agent's presets (Q145): hand-written instructions, one file each;
+         # standard.md is what a turn loads when a conversation names no preset.
+         "agent/presets/*.md",
          "manual/*.md"]
 
 [tool.pytest.ini_options]

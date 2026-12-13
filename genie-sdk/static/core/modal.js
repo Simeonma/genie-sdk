@@ -1,9 +1,3 @@
-/* core/modal.js — 通用浮层（2026-12-03 重建；旧暗色 gm-* 随 L-35 拔线删除）
- *
- * 只造壳：遮罩 + 白卡 + 标题 + 正文 + 按钮行，外加材料库用的
- * 选择表（名字/颜色/来源）。零业务知识——材料业务住 views/material.js。
- * 视觉走全局 CSS 变量（style.css :root），与 Studio 其余浮层同族。
- */
 "use strict";
 
 const DLG_CSS = `
@@ -27,8 +21,6 @@ const DLG_CSS = `
 .dlg-btn.pri{background:var(--accent,#1F62B0);border-color:var(--accent,#1F62B0);color:#fff}
 .dlg-btn.pri:hover{background:var(--accent-2,#1A518F);border-color:var(--accent-2,#1A518F)}
 .dlg-btn:disabled{opacity:.5;cursor:default}
-.dlg-row{display:flex;align-items:center;gap:10px;margin:10px 0}
-.dlg-row > label{min-width:110px;font-size:12px;color:var(--text-muted,#5E6A76)}
 .dlg-input,.dlg-select{height:28px;padding:0 8px;font-size:12px;border-radius:var(--radius-sm,3px);
   border:1px solid var(--border-raise,#C3CAD3);background:var(--bg-input,#fff);
   color:var(--text-primary,#000);outline:none}
@@ -47,7 +39,6 @@ const DLG_CSS = `
 .dlg-table tbody tr{cursor:pointer}
 .dlg-table tbody tr:hover td{background:var(--bg-hover,#EDF0F4)}
 .dlg-table tbody tr.sel td{background:var(--bg-active,#E7EFFA)}
-.dlg-table td.muted{color:var(--text-muted,#5E6A76)}
 .dlg-swatch{display:inline-block;width:14px;height:14px;border-radius:3px;
   border:1px solid rgba(0,0,0,.12);vertical-align:-2px}
 .dlg-swatch + span{margin-left:8px;color:var(--text-muted,#5E6A76);font-size:11px}
@@ -64,32 +55,29 @@ const DLG_CSS = `
 .lib-mode .dlg-input:disabled,.lib-mode .dlg-select:disabled{
   background:var(--bg-tertiary,#F6F7F9);color:var(--text-muted,#5E6A76);opacity:1}
 .lib-left.locked{pointer-events:none;opacity:.55}
-.lib-new{margin-left:auto}
 .lib-cell{width:100%;height:22px;border:1px solid transparent;background:transparent;
   color:var(--text-primary,#000);font:12px var(--font-mono,monospace);text-align:center;
   border-radius:2px;outline:none;padding:0 4px}
 .lib-cell:hover{border-color:var(--border,#DCE0E6)}
 .lib-cell:focus{border-color:var(--border-active,#1F62B0)}
-.lib-new-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}
-.lib-ax + .lib-ax{margin-top:10px}
-.lib-ax .ax-title{font-size:11px;color:var(--text-muted,#5E6A76);margin-bottom:4px}
 .lib-right .dlg-table td,.lib-right .dlg-table th{text-align:center;padding:3px 6px}
 .lib-right .dlg-table th:nth-child(1),.lib-right .dlg-table td:nth-child(1){width:92px}
 .lib-right .dlg-table tbody tr:hover td{background:transparent}
 .lib-empty{font-size:12px;color:var(--text-muted,#5E6A76);padding:10px 2px}
 `;
 
-function _css() {
-  if (document.getElementById("dlg-css")) return;
+// 样式只注入一次：同 id 的 <style> 已在就不重复。
+export function styleOnce(id, css) {
+  if (document.getElementById(id)) return;
   const st = document.createElement("style");
-  st.id = "dlg-css";
-  st.textContent = DLG_CSS;
+  st.id = id;
+  st.textContent = css;
   document.head.appendChild(st);
 }
 
-/* 造一个浮层：{root, body, acts, close}；opts.wide = 加宽版 */
+// 造一个浮层：{root, body, acts, close}；opts.wide = 加宽版
 export function modal(title, opts) {
-  _css();
+  styleOnce("dlg-css", DLG_CSS);
   const mask = document.createElement("div");
   mask.className = "dlg-mask";
   const box = document.createElement("div");
@@ -136,9 +124,7 @@ export function btn(label, primary, onclick) {
   return b;
 }
 
-/* 选择表：cols = [{label, cls?}]，rows = [{cells:[…], key, disabled?}]。
- * 行点击 = 单选；onPick(row) 在选中时调用；双击 = onDouble(row)
- * （缺省回落 onPick）。返回 {el, rows, selected}。 */
+// 选择表：cols = [{label, cls?}]，rows = [{cells:[…], key, disabled?}]。
 export function selectTable(cols, rows, onPick, onDouble) {
   const wrap = document.createElement("div");
   wrap.className = "dlg-scroll";

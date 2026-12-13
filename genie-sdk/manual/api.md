@@ -288,7 +288,11 @@ automatically on run); it returns a short per-axis report
 
 A library material is an SDK-side state — the fit is re-done whenever
 you change `band` / `tolerance` / `max_poles` / `imaginary_weight` /
-`make_passive`. The fit band defaults to the **simulation source band**
+`make_passive`. `make_passive` is **on by default**: the fitted poles are
+exactly passive on the whole frequency axis, so a time-domain run cannot
+amplify. Turn it off only for data that carry gain themselves — the fit is
+then the plain least-squares one and `quality["passive"]` reports, honestly,
+whether it amplifies. The fit band defaults to the **simulation source band**
 (fit where you simulate), falling back to the data range when too
 sparse — with a note.
 

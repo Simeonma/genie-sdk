@@ -1,15 +1,4 @@
-"""genie.core.results.dataset — the generic /3 container + its write face.
-
-Analysis outputs are **the same shape as monitor results**: named fields
-over named axes, each field declaring its axis order, its own coordinates
-and the group's units. ``Dataset`` is that container; ``make_dataset`` is
-the one constructor a recipe uses (``genie.dataset(...)``); 
-``dataset_h5_bytes`` writes the ``genie-results-h5/3`` layout.
-
-One format, two writers: the kernel writes monitor results, the SDK writes
-analysis outputs — same layout, one reader (``core.results``). Zero IO,
-zero physics: this module validates and serializes only.
-"""
+'genie.core.results.dataset — the generic /3 container + its write face.'
 from __future__ import annotations
 
 import io
@@ -21,7 +10,6 @@ import numpy as np
 __all__ = ["H5_FORMAT_PREFIX", "ANALYSIS_DOMAIN", "Dataset",
            "make_dataset", "dataset_h5_bytes", "to_dataset", "axes_of"]
 
-
 #: Root attrs ``format`` prefix (the family guard, one home for read+write).
 H5_FORMAT_PREFIX = "genie-results-h5/"
 
@@ -32,12 +20,9 @@ ANALYSIS_DOMAIN = "a"
 #: monitor container (``time`` / ``freqs`` are shared, not per-component).
 _SHARED_AXES = {"time": "time", "freq": "freqs", "freqs": "freqs"}
 
-
 # ── the read-only shell (shared with Time/Freq/IndexResult) ──────────────
 
 class _DataBase:
-    """Common read-only shell: ``.fields`` + convenience surface (keys/dict/[])."""
-
     fields: dict[str, np.ndarray]
     name: str
     shape: str
@@ -48,14 +33,10 @@ class _DataBase:
     def keys(self) -> list[str]:
         return self.comps()
 
-    def dict(self) -> dict[str, np.ndarray]:
-        return dict(self.fields)
-
     def __contains__(self, key: str) -> bool:
         return key in self.fields
 
     def __getitem__(self, key: str) -> np.ndarray:
-        """``r['Ey']`` ≡ ``r.fields['Ey']``."""
         return self.fields[key]
 
     def __repr__(self) -> str:
@@ -65,21 +46,12 @@ class _DataBase:
         return (f"<{type(self).__name__} {self.name!r} "
                 f"{self.shape}: {inner or '(empty)'}>")
 
-
 def _shape_label(dims: dict) -> str:
-    """``{field: [axis, ...]}`` → the widest field's shape label."""
     n = max((len(v) for v in dims.values()), default=0)
     return ("point", "line", "surface", "volume")[min(n, 3)]
 
-
 class Dataset(_DataBase):
-    """A named set of fields over named axes (analysis output / generic /3).
-
-    ``.fields`` {field: array}；``.dims`` {field: [轴名, ...]}（有序 = 数组
-    维度序）；``.coords(field)`` = 该字段自己的 {轴: 值}；``.units`` 住组
-    （{轴: 单位}）。与 monitor 容器同一副接口——画图/读面只吃这套接口。
-    """
-
+    'A named set of fields over named axes (analysis output / generic /3).'
     def __init__(self, fields: dict, dims: dict, coords: dict,
                  units=None, name: str = "") -> None:
         self.name = name
@@ -91,9 +63,8 @@ class Dataset(_DataBase):
         self.n_fields = len(self.fields)
 
     def coords(self, comp: str) -> dict:
-        """该字段自己的精确采样坐标 {轴: 值}（无 = {}）。"""
+        '该字段自己的精确采样坐标 {轴: 值}（无 = {}）。'
         return dict(self._coords.get(comp) or {})
-
 
 # ── the one constructor (recipes call it as genie.dataset) ──────────────
 
@@ -106,7 +77,6 @@ def _check_name(name, where: str) -> str:
                          f"`axes` is the coordinate group)")
     return name
 
-
 def _axis_values(v, name: str) -> np.ndarray:
     arr = np.asarray(v)
     if arr.ndim != 1:
@@ -118,7 +88,6 @@ def _axis_values(v, name: str) -> np.ndarray:
                          f"got dtype {arr.dtype}")
     return arr
 
-
 def _field_value(v, name: str) -> np.ndarray:
     if isinstance(v, str):
         raise ValueError(f"fields[{name!r}]: values must be numeric arrays "
@@ -129,14 +98,8 @@ def _field_value(v, name: str) -> np.ndarray:
                          f"got dtype {arr.dtype}")
     return arr
 
-
 def make_dataset(fields: dict, *, axes=None, dims=None, units=None) -> Dataset:
-    """Bare data + axes → ``Dataset`` (the ``genie.dataset`` implementation).
-
-    ``fields`` = {name: scalar | array}；``axes`` = {轴名: 1-D 坐标}，**声明
-    顺序 = 数组维度序**；``dims`` 只在字段不占全部轴时给；``units`` = {轴名:
-    单位}。形状必须逐位对上声明轴——不符就一句报错，不猜。
-    """
+    'Bare data + axes → ``Dataset`` (the ``genie.dataset`` implementation).'
     if not isinstance(fields, dict) or not fields:
         raise ValueError("fields must be a non-empty {name: value} dict")
     axes = {_check_name(k, "axes"): _axis_values(v, k)
@@ -188,34 +151,21 @@ def make_dataset(fields: dict, *, axes=None, dims=None, units=None) -> Dataset:
         kept_units[k] = v
     return Dataset(out_fields, out_dims, out_coords, kept_units)
 
-
 def axes_of(obj, key: str) -> dict:
-    """One field's coordinates, with the **shared** time/freq axes completed
-    from ``.time`` / ``.freqs`` (monitor containers keep those outside
-    ``.coords``; the axis/dim names are already in ``.dims``)."""
+    "One field's coordinates, with the **shared** time/freq axes completed from ``.time`` / ``.freqs`` (monitor containers keep those outside ``.coords``; the …"
     out = dict(obj.coords(key)) if hasattr(obj, "coords") else {}
     dims = (getattr(obj, "dims", {}) or {}).get(key) or []
     for ax in dims:
         if ax in out:
             continue
-        for src in (_SHARED_AXES.get(ax), None):
-            v = getattr(obj, src, None) if src else None
-            if v is not None:
-                out[ax] = np.asarray(v)
-                break
+        src = _SHARED_AXES.get(ax)
+        v = getattr(obj, src, None) if src else None
+        if v is not None:
+            out[ax] = np.asarray(v)
     return out
 
-
 def to_dataset(obj, *, name: str = "") -> Dataset:
-    """Any analysis output → ``Dataset`` (one write face).
-
-    Accepted: a ``Dataset`` (as built), a monitor result unchanged
-    (``d.get_freq('tr')`` — shared time/freq axes completed from
-    ``.time`` / ``.freqs``), or a **plain dict of values** (numbers /
-    arrays) — every field then carries no axes (``dims: []``, shape kept).
-    Axes are optional by decision (2026-12-03): an axed result plots with
-    labels, a raw one shows numbers.
-    """
+    'Any analysis output → ``Dataset`` (one write face).'
     if isinstance(obj, Dataset):
         if name:
             obj.name = name
@@ -246,16 +196,10 @@ def to_dataset(obj, *, name: str = "") -> Dataset:
     return Dataset(fields, dims, coords, getattr(obj, "units", None),
                    name=name or getattr(obj, "name", "") or "")
 
-
 # ── the write face (genie-results-h5/3) ─────────────────────────────────
 
 def dataset_h5_bytes(group: str, ds: Dataset) -> bytes:
-    """One ``Dataset`` → genie-results-h5/3 bytes.
-
-    Layout = the monitor format: root ``format`` + ``monitors`` manifest
-    (per-field ``dims``), one group with ``domain`` + ``units``, field
-    datasets carrying ``dims``, coordinates under ``axes/<field>/<axis>``.
-    """
+    'One ``Dataset`` → genie-results-h5/3 bytes.'
     _check_name(group, "group")
     buf = io.BytesIO()
     with h5py.File(buf, "w") as h5:

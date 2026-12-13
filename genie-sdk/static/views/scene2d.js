@@ -1,17 +1,6 @@
 import { fdtdConfig } from "../modules/util.js";
-import { matColor, matAutoColor, parseHexColor } from "./scene3d.js";
+import { cssRgba, matAutoColor, parseHexColor, pmlExtent } from "./scene3d.js";
 import { SCENE_PALETTE } from "./scene_palette.js";
-/* Genie FDTD service — 3D 预览的 Canvas 2D 等距投影降级（Phase B2，2026-08-30）
- *
- * 当浏览器 WebGL 不可用（硬件加速关闭/显卡黑名单/远程桌面）时，
- * app.js 用本类顶替 Scene3D：同一套鸭子类型接口（init/updateScene/
- * setPmlVisible/setWireframe/resetCamera/render/
- * takeScreenshot + showPml/showWireframe 字段）。
- *
- * 能力与局限：等距线框（可拖拽绕 Y 旋转、滚轮缩放）——域框/BC 面边色/
- * PML 外框/结构线框/源与监视器标记；无光照无透明填充，
- * 视觉上就是旧示波器风格的技术线框图。Canvas 2D 处处可用。
- */
 "use strict";
 
 export class Scene2D {
@@ -78,7 +67,6 @@ export class Scene2D {
     this._dirty = true;
   }
 
-  /* 3D → 2D：绕 Y 旋转 yaw 后等距投影 */
   _proj(p) {
     const c = Math.cos(this._yaw), s = Math.sin(this._yaw);
     const xr = p[0] * c - p[2] * s;
@@ -88,39 +76,10 @@ export class Scene2D {
   }
 
   _cssHex(hex) { return "#" + hex.toString(16).padStart(6, "0"); }
-  _cssRgba(hex, a) {
-    return "rgba(" + ((hex >> 16) & 255) + "," + ((hex >> 8) & 255)
-      + "," + (hex & 255) + "," + a + ")";
-  }
 
+  // 边界色与 3D 同一张色板（SCENE_PALETTE.BC）。
   _bcColor(kind) {
-    /* 与 Scene3D._bcColor 同一数值表（SCENE_PALETTE.BC canon）——同语义
-     * 两径同值（P2-6：2D 曾 dodgerblue 系，现统一派生，杜绝再分叉） */
-    const hex = SCENE_PALETTE.BC[kind] || SCENE_PALETTE.BC.fallback;
-    /* fallback = --accent 亮档 #4E8FD9（同 logo 渐变二阶，勿回外族亮蓝） */
-    return this._cssHex(hex);
-  }
-
-  /* 与 Scene3D._pmlBox 同款：每 pml 面 layers × 该轴名义格距（Q30 起
-   * 基础格距住 domain） */
-  _pmlBox(cfg, d) {
-    const dom = fdtdConfig(cfg).domain || {};
-    const dx = dom.dx || 20e-9;
-    const hs = { x_min: dx, x_max: dx, y_min: dom.dy || dx, y_max: dom.dy || dx,
-                 z_min: dom.dz || dx, z_max: dom.dz || dx };
-    const out = { xmin: d.xmin, xmax: d.xmax, ymin: d.ymin, ymax: d.ymax,
-                  zmin: d.zmin, zmax: d.zmax };
-    let any = false;
-    for (const f of ["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"]) {
-      const b = (dom.boundary || {})[f];
-      if (b && b.kind === "pml") {
-        const t = (b.layers || 12) * hs[f];
-        if (f.endsWith("_min")) out[f[0] + "min"] -= t;
-        else out[f[0] + "max"] += t;
-        any = true;
-      }
-    }
-    return any ? out : null;
+    return this._cssHex(SCENE_PALETTE.BC[kind] || SCENE_PALETTE.BC.fallback);
   }
 
   _boxCorners(x0, x1, y0, y1, z0, z1) {
@@ -153,7 +112,7 @@ export class Scene2D {
     this.updateCount = (this.updateCount || 0) + 1;   // 重渲计数（UI 同步批 1 e2e 场景标志）
     this._cfg = cfg;
     const dom = fdtdConfig(cfg).domain || {};
-    /* 放置词汇 v2（2.0.6a1）：域 = center + size → min/max 视图盒 */
+    // 放置词汇 v2（2.0.6a1）：域 = center + size → min/max 视图盒
     const cs = (i) => {
       const c = Array.isArray(dom.center) ? Number(dom.center[i]) : 0;
       const s = Array.isArray(dom.size) ? Number(dom.size[i]) : 2e-6;
@@ -205,9 +164,9 @@ export class Scene2D {
 
     // PML 外框（虚线琥珀）
     if (this.showPml) {
-      const pb = this._pmlBox(cfg, d);
+      const pb = pmlExtent(cfg, d);
       if (pb) this._strokeBox(pb.xmin, pb.xmax, pb.ymin, pb.ymax,
-                              pb.zmin, pb.zmax, this._cssRgba(SCENE_PALETTE.BC.pml, 0.35), 1, [4, 4]);
+                              pb.zmin, pb.zmax, cssRgba(SCENE_PALETTE.BC.pml, 0.35), 1, [4, 4]);
     }
 
     // 域框（六面 BC 色分着 12 条边：顶/底环 + 竖棱按所属面着色）
@@ -321,19 +280,11 @@ export class Scene2D {
   }
 
   setPmlVisible(v) { this.showPml = v; this._dirty = true; }
-  setWireframe(v) { this.showWireframe = v; this._dirty = true; }
   setWireframeMode(m) {
     this.wireMode = m;
     this.showWireframe = m !== "solid";
     this._dirty = true;
   }
-  /* 与 Scene3D 同名的显示开关（2D 降级下不实现，只为按钮接线不报错） */
-  setRulers(v) { this.showRulers = v; this._dirty = true; }
-  setXray(v) { this.showXray = v; this._dirty = true; }
-  setProjection(v) { this.projection = v; this._dirty = true; }
-  setSection(v) { this.showClip = v; this._dirty = true; }
-  setClipAxis(v) { this.clipAxis = v; this._dirty = true; }
-  setClipPos(v) { this.clipT = v; this._dirty = true; }
   highlightSelection() { /* 2D 视图不做选中描边 */ }
   clearHighlight() { /* 同上 */ }
   resetCamera() { this._yaw = Math.PI / 6; if (this._d) this._fitView(); this._dirty = true; }

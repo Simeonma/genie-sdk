@@ -1,20 +1,11 @@
-/* modules/visualize.js — Visualize 面板（Q68：结果画图重做）
- *
- * 一个执行面：Plot 按钮 → 新建 plot → exec `genie._plot_data(...)` →
- * 环里的 `out(kind="dataset")` 事件（rid 配对）→ 画布。取数只消费
- * /3 Dataset 的真轴（dims/coords/units）；轴/切片决定权在 worker 的
- * `core/results.dataset_view`，前端只渲染，不补默认、不折叠数据。
- *
- * 一个事实一个主人：plot 列表 = 本模块内存（UI 状态，不落档）；
- * 数据 = worker 的结果档（每次 Refresh 重读，没有本地副本缓存）。
- */
 import { exec } from "../core/bus.js";
 import { Dock } from "./dock.js";
-import { py } from "./util.js";
+import { el, py } from "./util.js";
 import { FormPanel } from "../views/form.js";
 
 const COMPONENTS = [["abs", "|value|"], ["real", "real"],
                     ["imag", "imag"], ["angle", "phase"]];
+const WIN_MIN = 0.002;          // 显示窗口的最小宽 / 高（占全轴的比例）
 
 let _seq = 0;
 const _plots = [];             // [{id,name,src,output,outputs,view,sel,slices,...}]
@@ -22,16 +13,8 @@ let _active = null;
 const _pending = new Map();    // rid → plot
 let _ro = null;
 
-function el(tag, cls, text) {
-  const e = document.createElement(tag);
-  if (cls) e.className = cls;
-  if (text != null) e.textContent = text;
-  return e;
-}
-
 function activePlot() { return _plots.find((p) => p.id === _active) || null; }
 
-/* ── 对外：卡片上的按钮发 genie-plot，本模块接住 ─────────────────── */
 export function openPlot(src) {
   if (!src || !src.addr) return null;
   const id = "plot" + (++_seq);
@@ -69,9 +52,7 @@ export function closePlot(id) {
   renderBody();
 }
 
-/* 取数（一条 exec → 一条 dataset 事件；rid 配对）────────────────── */
-/* 前一个 exec 的 dataset 事件在 done 之前到达；马上再发 exec 会撞 busy。
- * 需要"响应后自动再取"的场景（sweep 先列输出）统一隔 300ms 排队。 */
+// 取数（一条 exec → 一条 dataset 事件；rid 配对）──────────────────
 function queueRequest(p, delay) {
   if (p.queueTimer) clearTimeout(p.queueTimer);
   p.queueTimer = setTimeout(() => {
@@ -160,8 +141,6 @@ function applyView(p, v) {
   if (!v.complex) p.sel.comp = "abs";
 }
 
-/* ── 渲染：页签 + 当前 plot ───────────────────────────────────────── */
-/* 页签条 = 标签区（自己横滚）+ 右端 Refresh（Q120：不再单占一行）。 */
 function _actions() {
   const box = el("div", "viz-actions");
   const refresh = el("button", "mini viz-refresh", "Refresh");
@@ -203,17 +182,15 @@ function renderTabs() {
   bar.appendChild(_actions());
 }
 
-/* 表格件：与 geometry / settings 卡同一套页面层（FormPanel._matrix），
- * 不再自造第二条控件条。选择 = 下拉（mtx-sel），切片 = 滑块（mtx-range）。 */
 function _table(caption, cols, rows, min) {
-  const wrap = FormPanel._el("div", "tbl viz-tbl");
-  if (caption) wrap.appendChild(FormPanel._el("div", "mtx-cap", caption));
+  const wrap = el("div", "tbl viz-tbl");
+  if (caption) wrap.appendChild(el("div", "mtx-cap", caption));
   wrap.appendChild(FormPanel._matrix({ cols, rows, min }));
   return wrap;
 }
 
 function _mtxSelect(opts, val, onchange, aria) {
-  const s = FormPanel._el("select", "mtx-sel");
+  const s = el("select", "mtx-sel");
   if (aria) s.setAttribute("aria-label", aria);
   for (const o of opts) {
     const op = document.createElement("option");
@@ -227,13 +204,11 @@ function _mtxSelect(opts, val, onchange, aria) {
 }
 
 function _mtxText(text) {
-  return FormPanel._el("span", "mtx-txt", text);
+  return el("span", "mtx-txt", text);
 }
 
 function _resetWin(p) { p.win = { x0: 0, x1: 1, y0: 0, y1: 1 }; }
 
-/* ── 显示范围（Q123）：x/y 行的双滑点只改 p.win（归一化窗口），不动数据 ── */
-/* 当前窗口的 x/y 端点，单位 = 图上显示的单位（THz / nm）。 */
 function _rangeValues(p, v) {
   const xa = v.axes[0];
   const xs = (v.coords && v.coords[xa]) || [];
@@ -252,12 +227,11 @@ function _rangeValues(p, v) {
   return out;
 }
 
-/* 双滑点（Q123）：x/y 角色行的 position = 两个滑点之间的窗口；只改 p.win。 */
 function _dualRange(p, v, axis) {
   const wrap = el("div", "viz-dual");
   wrap.setAttribute("data-axis", axis);
-  const loIn = FormPanel._el("input", "viz-dual-a");
-  const hiIn = FormPanel._el("input", "viz-dual-b");
+  const loIn = el("input", "viz-dual-a");
+  const hiIn = el("input", "viz-dual-b");
   for (const [inp, which] of [[loIn, "min"], [hiIn, "max"]]) {
     inp.type = "range";
     inp.min = "0";
@@ -276,15 +250,14 @@ function _dualRange(p, v, axis) {
     else { p.win.y0 = a; p.win.y1 = b; }
     _clampWin(p);
   };
-  const MIN = 0.002;
   const apply = (which) => {
     let a = parseFloat(loIn.value), b = parseFloat(hiIn.value);
     if (!isFinite(a) || !isFinite(b)) return;
-    if (which === "lo") a = Math.min(a, b - MIN);
-    else b = Math.max(b, a + MIN);
+    if (which === "lo") a = Math.min(a, b - WIN_MIN);
+    else b = Math.max(b, a + WIN_MIN);
     a = Math.max(0, Math.min(1, a));
     b = Math.max(0, Math.min(1, b));
-    if (!(b - a >= MIN)) return;
+    if (!(b - a >= WIN_MIN)) return;
     set(a, b);
     drawActive();
   };
@@ -298,14 +271,17 @@ function _dualRange(p, v, axis) {
   return wrap;
 }
 
+// 范围一行的文字：lo – hi，带单位。
+const _spanText = (lo, hi, unit) => _fmtNum(lo) + " – " + _fmtNum(hi)
+  + (unit ? " " + unit : "");
+
 function _rangeTextFor(p, v, axis) {
   const vals = _rangeValues(p, v);
   const dim = axis === "x" ? v.axes[0] : v.axes[1];
   const unit = _axisScale(v, dim)[1];
   const lo = axis === "x" ? vals.xmin : vals.ymin;
   const hi = axis === "x" ? vals.xmax : vals.ymax;
-  const t = _mtxText(_fmtNum(lo) + " – " + _fmtNum(hi)
-    + (unit ? " " + unit : ""));
+  const t = _mtxText(_spanText(lo, hi, unit));
   t.classList.add("viz-range-txt");
   t.setAttribute("data-axis", axis);
   return t;
@@ -338,13 +314,11 @@ function _syncRanges(p) {
       const unit = _axisScale(v, dim)[1];
       const l = axis === "x" ? vals.xmin : vals.ymin;
       const h = axis === "x" ? vals.xmax : vals.ymax;
-      txt.textContent = _fmtNum(l) + " – " + _fmtNum(h)
-        + (unit ? " " + unit : "");
+      txt.textContent = _spanText(l, h, unit);
     }
   }
 }
 
-/* ── Color 栏（Q122，仅热图）：colorbar + 范围 auto/fixed + colormap ── */
 function _colorRail(p, v) {
   const rail = el("div", "viz-color");
   const cap = el("div", "mtx-cap viz-cap-row", "Color");
@@ -376,7 +350,7 @@ function _colorRail(p, v) {
   const mk = (key) => {
     const row = el("label", "viz-color-field");
     row.appendChild(el("span", null, key));
-    const inp = FormPanel._el("input", "mtx-in viz-color-in");
+    const inp = el("input", "mtx-in viz-color-in");
     inp.type = "text";
     inp.setAttribute("inputmode", "decimal");
     inp.setAttribute("data-c", key);
@@ -450,7 +424,6 @@ function _drawColorbar(p) {
   _syncColor(p);
 }
 
-/* Q121：Display 的第一列 = result（画的是哪个结果）；wire 仍叫 field=。 */
 function _resultSelect(p, v) {
   return _mtxSelect(v.fields.map((f) => [f.name, f.name]), p.sel.field,
     (name) => {
@@ -463,8 +436,6 @@ function _resultSelect(p, v) {
     }, "Result");
 }
 
-/* 角色：x 必须有一个；y 最多一个（可不选）；其余 = slice（峰值）。
- * 把当前 x 改走时，x 按维度顺序让位（Q121 站长拍 A）。 */
 function _setRole(p, v, a, role) {
   const dims = v.dims || [];
   const other = (avoid) => dims.find((d) => d !== a && d !== avoid)
@@ -524,9 +495,6 @@ function _displayTable(p, v) {
   return _table("Display", cols, [{ cells }]);
 }
 
-/* 轴表（Q121/Q123）：维度逐行列出，role = x / y / slice；x/y 行 position =
- * 双滑点（两点之间是显示窗口）、value = 选中范围；slice 行 = 单滑点 + 当前值。
- * peak 按钮已按站长意见去掉（缺省仍是峰值切片）。 */
 function _axisTable(p, v) {
   const rows = (v.dims || []).map((a) => {
     const cells = [_roleCell(p, v, a)];
@@ -542,7 +510,7 @@ function _axisTable(p, v) {
       cells.push(_mtxText("—"), val);
       return { label: a, cells };
     }
-    const r = FormPanel._el("input", "mtx-range");
+    const r = el("input", "mtx-range");
     r.type = "range";
     r.min = "0";
     r.max = String(n - 1);
@@ -610,14 +578,14 @@ function renderBody() {
     return;
   }
 
-  /* 标量输出（无轴）：Display 里给 result / component / scale，图上一个数 */
+  // 标量输出（无轴）：Display 里给 result / component / scale，图上一个数
   if (!v.dims.length) {
     tables.appendChild(_displayTable(p, v));
     mount();
     return;
   }
 
-  /* 扫参：输出选择（点档里的 analysis / monitor） */
+  // 扫参：输出选择（点档里的 analysis / monitor）
   if (p.src.kind === "sweep") {
     const outs = (p.outputs || p.src.outputs || []);
     if (outs.length) {
@@ -676,7 +644,6 @@ function _sliceText(v, axis, idx, n) {
   return (idx + 1) + "/" + n;
 }
 
-/* ── 画布 ─────────────────────────────────────────────────────────── */
 function drawActive() {
   const p = activePlot();
   if (!p || !p.view) return;
@@ -684,12 +651,9 @@ function drawActive() {
   if (cv) draw(p, cv);
 }
 
-/* 视图窗口 = 全量域的归一化子区间（0..1；y 的 0 在底）。
- * 缩放/平移只改窗口，不重取样、不改数据；坐标刻度跟着窗口走。 */
 function _clampWin(w) {
-  const MIN = 0.002;
-  let xw = Math.min(1, Math.max(MIN, w.x1 - w.x0));
-  let yw = Math.min(1, Math.max(MIN, w.y1 - w.y0));
+  let xw = Math.min(1, Math.max(WIN_MIN, w.x1 - w.x0));
+  let yw = Math.min(1, Math.max(WIN_MIN, w.y1 - w.y0));
   w.x0 = Math.min(Math.max(0, w.x0), 1 - xw);
   w.x1 = w.x0 + xw;
   w.y0 = Math.min(Math.max(0, w.y0), 1 - yw);
@@ -701,8 +665,8 @@ function _zoomAt(p, factor, fx, fy) {
   const w = p.win;
   const xw = w.x1 - w.x0, yw = w.y1 - w.y0;
   const xc = w.x0 + xw * fx, yc = w.y0 + yw * fy;
-  const nxw = Math.min(1, Math.max(0.002, xw * factor));
-  const nyw = Math.min(1, Math.max(0.002, yw * factor));
+  const nxw = Math.min(1, Math.max(WIN_MIN, xw * factor));
+  const nyw = Math.min(1, Math.max(WIN_MIN, yw * factor));
   w.x0 = xc - nxw * fx;
   w.x1 = w.x0 + nxw;
   w.y0 = yc - nyw * fy;
@@ -865,8 +829,6 @@ function _extent(vals) {
 
 const PAD = 0.04;
 
-/* ── 刻度：线性轴取整值（1/2/5 × 10^k），对数轴仍按等分 log 步 ──
- * 只改标签/网格位置，不改窗口与数据。 */
 function _tickCount(size, per, lo, hi) {
   return Math.max(lo, Math.min(hi, Math.round(size / per)));
 }
@@ -895,7 +857,6 @@ function _niceTicks(lo, hi, n) {
   return out.length >= 2 ? out : _linTicks(lo, hi, 2);
 }
 
-/* 坐标轴：f ∈ [0,1] 是数组归一化位置；窗口就是 f 区间。 */
 function _coordAt(xs, f) {
   const n = xs.length;
   if (n <= 1) return Number(xs[0]);
@@ -1102,7 +1063,6 @@ function _drawAxes(ctx, v, p, M, pw, ph) {
   ctx.restore();
 }
 
-/* 轴单位取整条轴的最大量级（刻度不混单位）。 */
 function _axisScale(v, axis) {
   const unit = v.units[axis] || "";
   const xs = v.coords[axis] || [];
@@ -1111,7 +1071,6 @@ function _axisScale(v, axis) {
   return _unitScale(unit, maxAbs);
 }
 
-/* ── 数值/单位格式（显示层，不改数据）────────────────────────────── */
 function _unitScale(unit, maxAbs) {
   if (!unit) return [1, ""];
   if (!maxAbs) return [1, unit];
@@ -1182,8 +1141,6 @@ function _colorAt(t, name) {
   return r[i];
 }
 
-/* 色标范围：fixed 用用户给的 lo/hi（字段原值），auto 用当前显示空间的值
- * （log 标度下与 _vals 同步换算，色条/色带同一把尺）。 */
 function _colorRange(p, vals) {
   const c = p.color || {};
   if (c.fixed && isFinite(c.lo) && isFinite(c.hi) && c.hi > c.lo) {

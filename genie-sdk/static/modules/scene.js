@@ -2,9 +2,7 @@ import { $ } from "./util.js";
 import { Scene2D } from "../views/scene2d.js";
 import { Scene3D } from "../views/scene3d.js";
 import { cfg, displayCfg, scene, setScene } from "./state.js";
-/* modules/scene.js — 3D 场景（WebGL→2D 降级 + 显示工具钮 + 渲染循环）
- * G5 拆分（2026-10-14）：自 app.js 机械切出，零行为变化；
- * 经典 script 按序加载，跨模块引用为运行期全局查找。 */
+// modules/scene.js — 3D 场景（WebGL→2D 降级 + 显示工具钮 + 渲染循环）。ES module：依赖经 import。
 export function initScene() {
   try {
     setScene(new Scene3D("three-container"));
@@ -43,7 +41,6 @@ export function initScene() {
     e.currentTarget.classList.toggle("active", scene.showXray);
     e.currentTarget.setAttribute("aria-pressed", String(scene.showXray));
   });
-  /* 透视 / 正交（2026-10-21）：一个按钮两态，按下 = 透视 */
   const projBtn = $("btn-proj");
   if (projBtn) projBtn.addEventListener("click", (e) => {
     const next = scene.projection === "persp" ? "ortho" : "persp";
@@ -162,30 +159,10 @@ export function updateScene() {
   try { scene.updateScene(displayCfg || cfg || { domain: {}, mesh: {} }); } catch { /* 渲染失败不拦主流程 */ }
 }
 
-/* ══ 表单编辑通道（阶段 5b 单模式）═══════════════════════════
- * 表单字段修改 → 活动 cfg（FormPanel 直写）→ 此处统一收口：
- * 3D/树/JSON 刷新 + 「模型已改」徽标 + debounce 服务端校验
- * （/api/validate，genie.models 同一双手）。重跑脚本 = 整体重建，
- * 表单改动被覆盖（语义如此，徽标随之熄灭）。 */
-/* 轻提示（右下角，自动消失）——Run/Agent/工具条操作反馈 */
-
-
-export let _lastT = 0, fpsEMA = 0, fpsAccum = 0;
-export function animate(t) {
+// 渲染循环（每帧一拍；场景自己按脏标决定要不要重画）。
+export function animate() {
   if (scene) {
     scene.render();
-    const dt = t - _lastT;
-    if (dt > 0 && dt < 1000) {
-      const f = 1000 / dt;
-      fpsEMA = fpsEMA ? fpsEMA * 0.9 + f * 0.1 : f;
-    }
-    fpsAccum += dt;
-    if (fpsAccum > 500) {
-      fpsAccum = 0;
-      const el = $("scene-fps");
-      if (el) el.textContent = "FPS: " + Math.round(fpsEMA);
-    }
   }
-  _lastT = t;
   requestAnimationFrame(animate);
 }

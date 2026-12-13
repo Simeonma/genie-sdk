@@ -1,20 +1,4 @@
-"""genie.agent.model — the brain's LLM, OpenAI-compatible (Q141 M2).
-
-One contract: ``base_url`` + ``api_key`` + ``model`` (the user's own key, by
-design). The brain exposes exactly three actions as tools — ``exec`` /
-``switch`` / ``deliver`` — so the model's action space is the loop's verb
-set, nothing wider.
-
-Two wire facts this client carries (measured 2026-12-08 on
-``api.deepseek.com``, thinking-mode models):
-
-- ``reasoning_content`` on an assistant turn **must be sent back** on the
-  next request, or the API answers 400;
-- a small ``max_tokens`` is eaten by the reasoning and the reply comes back
-  empty — so the budget is generous by default.
-
-Transport is injectable (``transport=``) so tests never touch the network.
-"""
+"genie.agent.model — the agent's LLM, OpenAI-compatible (Q141 M2 → Q144)."
 from __future__ import annotations
 
 import json
@@ -22,16 +6,34 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 
-from .loop import Deliver, Exec, Read, Switch
+from ..paths import DEFAULT_PRESET, preset_head
+from .history import History
 
-__all__ = ["ModelConfig", "ModelError", "ChatModel", "TOOLS", "DEFAULT_MAX_TOKENS"]
+__all__ = ["Exec", "Read", "Preset", "ModelConfig", "ModelError", "ChatModel", "TOOLS",
+           "TOOL_BY_NAME", "PRESETS_DIR", "DEFAULT_PRESET",
+           "load_preset"]
 
 DEFAULT_TIMEOUT = 180.0
 DEFAULT_MAX_TOKENS = 8192          # thinking eats part of it; see module docstring
 _MAX_TOOL_TEXT = 32000             # observation text handed back to the model
 _MAX_READ_TEXT = 40000             # a document comes back whole (the manual is ~29 kB)
+_BAD_CALLS = 8                     # unusable tool calls relayed before a loud failure
 
+@dataclass(frozen=True)
+class Exec:
+    'Run code in the live Studio session.'
+    code: str
+    thought: str = ""        # the model's reasoning that led here (for the record)
+    call_id: str = ""        # the tool call this answers
+
+@dataclass(frozen=True)
+class Read:
+    'Read a document: the manual (``genie/…``) or a file in the case.'
+    path: str
+    thought: str = ""
+    call_id: str = ""
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -48,17 +50,17 @@ class ModelConfig:
         return ModelConfig(str(d["base_url"]).strip().rstrip("/"),
                            str(d["api_key"]).strip(), str(d["model"]).strip())
 
-
 class ModelError(RuntimeError):
-    """The model call or its reply is unusable."""
-
-
-#: The three actions, as tool schemas. The loop's verb set — not wider.
+    'The model call or its reply is unusable.'
+#: The two actions, as tool schemas — the **catalog**. A preset mounts a
+#: subset of it by name; this is the **only** place a tool is described: the
+#: model gets the mounted schemas with every request, so no preset repeats them.
 TOOLS = [
     {"type": "function", "function": {
         "name": "exec",
         "description": "Run Python in the live GENIE Studio session (the same "
-                       "session the human sees). Build the model, run checks, read "
+                       "session the human sees). The `genie` object is already "
+                       "there — never import it. Build the model, run checks, read "
                        "results back with genie.get(...). Returns {ok, output, error}.",
         "parameters": {"type": "object", "properties": {
             "code": {"type": "string", "description": "Python code to run"}},
@@ -71,186 +73,139 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string", "description": "e.g. genie/manual/api.md"}},
             "required": ["path"]}}},
-    {"type": "function", "function": {
-        "name": "switch",
-        "description": "END THIS SHIFT: hand over to a successor preset with the "
-                       "four-field handoff (ROOT / SETTLED / TRIED / NEXT).",
-        "parameters": {"type": "object", "properties": {
-            "to": {"type": "string", "description": "successor preset id"},
-            "handoff": {"type": "string",
-                        "description": "ROOT (task verbatim) / SETTLED / TRIED / NEXT"}},
-            "required": ["to", "handoff"]}}},
-    {"type": "function", "function": {
-        "name": "deliver",
-        "description": "END THE CAMPAIGN: report the answer to the human.",
-        "parameters": {"type": "object", "properties": {
-            "report": {"type": "string", "description": "the answer, with evidence"}},
-            "required": ["report"]}}},
 ]
+TOOL_BY_NAME = {t["function"]["name"]: t for t in TOOLS}
+#: each catalog tool → the class it becomes and the argument it needs
+_ARG_OF = {"exec": (Exec, "code"), "read": (Read, "path")}
 
-SYSTEM = """\
-You work in a live photonic-simulation session (GENIE Studio). Your hands are
-the `exec` tool: the `genie` object is already in the session (never import it).
-The API manual is a document you can read: `read(path="genie/manual/api.md")` —
-the single source of truth; read it before guessing verbs or field names.
+#: Where the hand-written presets live (one file each; see ``load_preset``).
+PRESETS_DIR = Path(__file__).with_name("presets")
 
-## This shift
-Preset: {name}
-{role}
+#: The base — how a turn works. Mechanism only, so it lives in code; who the
+#: agent is, how it works and which tools it mounts is its preset.
+SYSTEM_HEAD = """\
+You are talking with the owner of a live simulation session (GENIE Studio). The files of this case are in `{case_dir}`.
 
-## How this shift works
-{flow}
-
-## The task
-{task}
-
-## Handoff from the previous shift
-{handoff}
-
-## What this conversation already answered (previous turn)
-{previous}
-
-## Closing
-A shift ends only through a tool call:
-- `switch(to=<preset>, handoff=<ROOT / SETTLED / TRIED / NEXT>)` — hand over;
-- `deliver(report=<answer with evidence>)` — the campaign is done.
-Never state a number you did not read back from the session. If a run fails,
-quote the error and adapt; do not invent results.
+- Use the tools for as long as you need.
+- When you have the answer, reply in plain text with no tool call — that ends the turn.
+- A message from the human may arrive between two of your actions; it is the latest instruction.
 """
 
 
-class ChatModel:
-    """``brain.act(ctx)`` over a chat-completions endpoint with tool calling."""
+@dataclass(frozen=True)
+class Preset:
+    'One hand-written preset: what it mounts and what it says.'
+    id: str
+    tools: tuple              #: names of the catalog tools this preset mounts
+    body: str                 #: its text, sent after the base
 
-    def __init__(self, cfg: ModelConfig, *, transport=None,
-                 timeout: float = DEFAULT_TIMEOUT,
-                 max_tokens: int = DEFAULT_MAX_TOKENS, record=None):
+def _read(name: str) -> str:
+    f = PRESETS_DIR / name
+    try:
+        return f.read_text(encoding="utf-8").strip()
+    except OSError as e:
+        raise ModelError(f"cannot read the agent instructions {f}: {e}") from None
+
+def _head_body(text: str, preset: str) -> tuple[dict, str]:
+    if not text.startswith("---\n"):
+        return {}, text
+    head_text, closed, body = text[4:].partition("\n---\n")
+    if not closed:
+        raise ModelError(f"preset {preset!r}: its head is not closed by `---`")
+    return preset_head(head_text.split("\n")), body.strip()
+
+def load_preset(preset: str | None) -> tuple[Preset, bool]:
+    '``(preset, was the asked-for one missing)``.'
+    used, missing = preset or DEFAULT_PRESET, False
+    if not (PRESETS_DIR / f"{used}.md").is_file():
+        used, missing = DEFAULT_PRESET, True
+    head, body = _head_body(_read(f"{used}.md"), used)
+    names = tuple(n.strip() for n in head.get("tools", "").split(",") if n.strip())
+    unknown = [n for n in names if n not in TOOL_BY_NAME]
+    if not names:
+        raise ModelError(f"preset {used!r} mounts no tools — add `tools: …` to its head")
+    if unknown:
+        raise ModelError(f"preset {used!r} mounts unknown tool(s) {unknown}; "
+                         f"the catalog has {sorted(TOOL_BY_NAME)}")
+    return Preset(used, names, body), missing
+
+def _tail(text) -> str:
+    return str(text or "")[-_MAX_TOOL_TEXT:]
+
+class ChatModel:
+    '``brain.step()``: one model call → one ``Exec`` / ``Read``, or the final reply as plain text (no tool call = the turn is over).'
+    def __init__(self, cfg: ModelConfig, *, history: History, transport=None,
+                 case_dir=".", preset: str | None = None):
         self.cfg = cfg
         self._transport = transport or self._http
-        self._timeout = timeout
-        self._max_tokens = max_tokens
-        #: called once per call with {shift, at, ms, appended, total, response|error}
-        #: — ``appended`` = the messages added since the previous call (a request
-        #: is a superset of the last one, so the file replays by concatenation).
-        self._record = record
-        self._recorded = 0
-        self._messages: list[dict] | None = None
-        self._shift: int | None = None
-        self._pending: list[dict] = []      # tool calls received, not yet acted on
-        self._open_call: tuple[str, str] | None = None  # (tool_call_id, kind) whose result we owe
-        self._inbox_seen = 0                # human messages already delivered this shift
-        self._thought = ""                  # reasoning attached to the next actions
-        self._nudges = 0
+        self.history = history                 # what is on disk is what the model has seen
+        mounted, missing = load_preset(preset)
+        self.preset = mounted.id               # what this run actually answers with
+        self.tools = [TOOL_BY_NAME[n] for n in mounted.tools]   # what the model may call
+        self._system = SYSTEM_HEAD.format(case_dir=Path(case_dir).resolve()) \
+            + "\n\n" + mounted.body
+        if missing:
+            self._system += (f"\n\nPreset {preset!r} does not exist; answer this turn "
+                             "with the default preset and say so at the top of your reply.")
+        self._calls: list[dict] = []      # tool calls received, not yet acted on
+        self._thought = ""                # reasoning attached to the next action
+        self._content = None              # the reply's text (an answer when no calls)
+
+    # -- what the loop feeds in --------------------------------------------
+
+    def seen(self) -> set[int]:
+        return self.history.seen()
+
+    def feed_users(self, rows) -> int:
+        '``[(inbox row, text)]`` → user messages (each tagged with its row).'
+        for row, text in rows:
+            self.history.append({"role": "user", "content": str(text), "_row": row})
+        return len(rows)
+
+    def feed_result(self, result: dict) -> None:
+        'The result of the last action, answered by ``tool_call_id``.'
+        if result["kind"] == "read":
+            text = json.dumps({"ok": result.get("ok"), "error": result.get("error"),
+                               "text": str(result.get("text") or "")[:_MAX_READ_TEXT]},
+                              ensure_ascii=False)
+        else:
+            text = json.dumps({"ok": result.get("ok"), "output": _tail(result.get("output")),
+                               "error": result.get("error")}, ensure_ascii=False)
+        self.history.append({"role": "tool", "tool_call_id": result["call_id"],
+                             "content": text})
 
     # -- the brain interface ------------------------------------------------
 
-    def act(self, ctx) -> Exec | Switch | Deliver:
-        if self._shift != ctx["shift"]:     # K2: a new shift gets a fresh session
-            self._shift = ctx["shift"]
-            resumed = ctx.get("resume")
-            if resumed:
-                # 续跑：上下文从盘上重建（连 system 都在里面），不重新生成
-                self._messages = [dict(m) for m in resumed]
-                self._recorded = len(self._messages)
-            else:
-                self._messages = [{"role": "system", "content": self._system(ctx)}]
-                self._recorded = 0
-            self._pending, self._open_call, self._nudges = [], None, 0
-            self._inbox_seen = 0
-        self._feed_inbox(ctx)
-        self._feed_last_observation(ctx)
+    @property
+    def pending(self) -> bool:
+        'A tool call is waiting to be acted on (its result is owed).'
+        return bool(self._calls)
 
-        for _ in range(24):                 # one act() = one action, bounded
-            if self._pending:
-                action = self._take_call(self._pending.pop(0))
-                if action is not None:
-                    return action
-                continue
-            self._request()                 # fills self._pending (and nudge bookkeeping)
-            if not self._pending:
-                continue                    # the model talked; _request nudges or fails
-        raise ModelError("the model kept calling tools without acting")
+    def step(self):
+        for _ in range(_BAD_CALLS):
+            if not self._calls:
+                self._request()
+                if not self._calls:
+                    return self._reply()
+            action = self._take(self._calls.pop(0))
+            if action is not None:
+                return action
+        raise ModelError("the model kept sending unusable tool calls")
 
     # -- internals ----------------------------------------------------------
 
-    def _system(self, ctx) -> str:
-        p = ctx["preset"]
-        return SYSTEM.format(name=p.name, role=p.role,
-                             flow=p.flow or "(the preset gives no flow)",
-                             task=ctx["task"],
-                             handoff=ctx["handoff"] or "(none — first shift)",
-                             previous=ctx.get("previous") or "(nothing yet — new conversation)")
-
-    def _feed_inbox(self, ctx) -> None:
-        """The human may speak mid-shift (the panel's input box).
-
-        Never between an assistant ``tool_calls`` message and its ``tool``
-        results: the API rejects that sequence (measured 2026-12-08). Messages
-        wait until the open call is answered / the batch is drained.
-        """
-        if self._pending or self._open_call is not None:
-            return
-        inbox = ctx.get("inbox") or []
-        while self._inbox_seen < len(inbox):
-            self._messages.append({"role": "user",
-                                   "content": "The human says: " + inbox[self._inbox_seen]})
-            self._inbox_seen += 1
-
-    def _feed_last_observation(self, ctx) -> None:
-        """After the loop ran an ``exec`` / ``read``, hand its result back."""
-        if self._open_call is None:
-            return
-        call_id, kind = self._open_call
-        obs = ctx["observations"][-1] if ctx["observations"] else {}
-        if kind == "read":
-            text = json.dumps({"ok": obs.get("ok"), "error": obs.get("error"),
-                               "text": str(obs.get("text") or "")[:_MAX_READ_TEXT]},
-                              ensure_ascii=False)
-        else:
-            text = json.dumps({"ok": obs.get("ok"), "output": _tail(obs.get("output")),
-                               "error": obs.get("error")}, ensure_ascii=False)
-        self._messages.append({"role": "tool", "tool_call_id": call_id,
-                               "content": text})
-        self._open_call = None
-
-    def _take_call(self, call: dict):
-        name = (call.get("function") or {}).get("name") or ""
-        raw = (call.get("function") or {}).get("arguments") or "{}"
-        try:
-            args = json.loads(raw) if isinstance(raw, str) else dict(raw)
-        except ValueError:
-            self._tool_error(call, f"arguments are not JSON: {raw[:200]}")
-            return None
-        try:
-            if name == "exec":
-                self._open_call = (call.get("id"), "exec")
-                return Exec(str(args["code"]), self._thought)
-            if name == "read":
-                self._open_call = (call.get("id"), "read")
-                return Read(str(args["path"]), self._thought)
-            if name == "switch":
-                return Switch(str(args["to"]), str(args["handoff"]), self._thought)
-            if name == "deliver":
-                return Deliver(str(args["report"]), self._thought)
-        except KeyError as e:
-            self._tool_error(call, f"missing argument {e}")
-            return None
-        self._tool_error(call, f"unknown tool {name!r}; use exec / switch / deliver")
-        return None
-
-    def _tool_error(self, call: dict, message: str) -> None:
-        self._messages.append({"role": "tool", "tool_call_id": call.get("id"),
-                               "content": json.dumps({"ok": False, "error": message})})
+    def _reply(self) -> str:
+        content = str(self._content or "").strip()
+        if not content:
+            raise ModelError("the model returned an empty reply "
+                             "(max_tokens may be too small for its reasoning)")
+        return content
 
     def _request(self) -> None:
-        self._record_request()               # write-ahead: the request is on disk first
-        t0 = time.time()
-        try:
-            reply = self._transport(self._messages, TOOLS, self._max_tokens)
-        except Exception as e:
-            self._record_call(error=f"{type(e).__name__}: {e}", ms=int((time.time() - t0) * 1000))
-            raise
-        self._record_response(reply, ms=int((time.time() - t0) * 1000))
+        messages = [{"role": "system", "content": self._system}] \
+            + self.history.request()
+        reply = self._transport(messages, self.tools, DEFAULT_MAX_TOKENS)
+        self._thought, self._content = "", None    # each reply carries its own
         try:
             msg = reply["choices"][0]["message"]
         except (KeyError, IndexError, TypeError):
@@ -262,39 +217,33 @@ class ChatModel:
         calls = msg.get("tool_calls") or []
         if calls:
             assistant["tool_calls"] = calls
-        self._messages.append(assistant)
-        if calls:
-            self._pending.extend(calls)
-            return
-        # no action: ask once more, then give up loudly (never loop forever)
-        if self._nudges >= 2:
-            raise ModelError(f"the model stopped without an action: {str(msg.get('content'))[:300]}")
-        self._nudges += 1
-        self._messages.append({"role": "user", "content":
-                               "You must act with a tool: exec / read / switch / deliver."})
+        self.history.append(assistant)
+        self._content = msg.get("content")
+        self._calls.extend(calls)
 
-    def _emit(self, ev: dict) -> None:
-        if self._record is None:
-            return
-        ev.setdefault("shift", self._shift)
-        ev.setdefault("at", round(time.time(), 3))
+    def _take(self, call: dict):
+        name = (call.get("function") or {}).get("name") or ""
+        raw = (call.get("function") or {}).get("arguments") or "{}"
+        call_id = str(call.get("id") or "")
         try:
-            self._record(ev)
-        except Exception:                    # noqa: BLE001 — recording never breaks a run
-            pass
+            args = json.loads(raw) if isinstance(raw, str) else dict(raw)
+        except ValueError:
+            self._tool_error(call_id, f"arguments are not JSON: {raw[:200]}")
+            return None
+        action = _ARG_OF.get(name)
+        if action is None:
+            self._tool_error(call_id, f"unknown tool {name!r}; use exec / read")
+            return None
+        cls, field = action
+        try:
+            return cls(str(args[field]), self._thought, call_id)
+        except KeyError as e:
+            self._tool_error(call_id, f"missing argument {e}")
+            return None
 
-    def _record_request(self) -> None:
-        """Write-ahead: the exact messages about to be sent (delta since last line)."""
-        appended = self._messages[self._recorded:]
-        self._recorded = len(self._messages)
-        self._emit({"ev": "request", "total": len(self._messages),
-                    "appended": appended})
-
-    def _record_response(self, reply, *, ms: int) -> None:
-        self._emit({"ev": "response", "ms": ms, "response": reply})
-
-    def _record_call(self, *, error: str, ms: int) -> None:
-        self._emit({"ev": "error", "ms": ms, "error": error})
+    def _tool_error(self, call_id: str, message: str) -> None:
+        self.history.append({"role": "tool", "tool_call_id": call_id,
+                             "content": json.dumps({"ok": False, "error": message})})
 
     # -- HTTP ---------------------------------------------------------------
 
@@ -309,7 +258,7 @@ class ChatModel:
         last = ""
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(req, timeout=self._timeout) as r:
+                with urllib.request.urlopen(req, timeout=DEFAULT_TIMEOUT) as r:
                     return json.loads(r.read().decode("utf-8"))
             except urllib.error.HTTPError as e:
                 detail = e.read().decode("utf-8", "replace")[:500]
@@ -320,8 +269,3 @@ class ChatModel:
                 last = f"{type(e).__name__}: {e}"
             time.sleep(2 * (attempt + 1))
         raise ModelError(f"model endpoint unreachable after retries ({last})")
-
-
-def _tail(text, limit: int = _MAX_TOOL_TEXT) -> str:
-    s = str(text or "")
-    return s[-limit:]

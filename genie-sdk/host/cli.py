@@ -1,12 +1,4 @@
-"""genie.host.cli — the ``genie`` command line (the five verbs).
-
-Everything is "parse + call the host + print", **zero domain logic**; the
-three bans (locked by tests): no model access (no importing core / worker),
-no direct gateway dialing (no importing net — dialing belongs to host/gw,
-cli needs not even the vocabulary), no credential-file writes (writing the
-store goes only through ``host/cred`` functions). Bare ``genie`` is the
-same as ``genie studio``.
-"""
+'genie.host.cli — the ``genie`` command line (the six verbs).'
 from __future__ import annotations
 
 import getpass
@@ -14,18 +6,15 @@ import json
 import os
 import sys
 import threading
-from pathlib import Path
 
 from .. import paths
 from . import cred, logfile
-from .app import (DEFAULT_GATEWAY, DEFAULT_HOST_STATE, DEFAULT_PLATE, App,
-                  read_plate)
+from .app import DEFAULT_GATEWAY, DEFAULT_HOST_STATE, DEFAULT_PLATE, App
 
 __all__ = ["main", "studio_main", "VERBS"]
 
 VERBS = ("login", "logout", "connect", "studio", "mcp", "agent")
 
-#: `genie --help` (Q140) and the agent verb (Q141 M2).
 HELP = """\
 usage: genie <verb> [options]
 
@@ -40,14 +29,13 @@ usage: genie <verb> [options]
   mcp --print-config  print the MCP config to add to your agent, then exit (no server;
                         command = this install's absolute genie.exe path, so it works
                         even when `genie` is not on the agent's PATH)
-  agent "<task>"      run the GENIE agent on a task, in this case directory
+  agent ["<message>"]  send a message to the Studio agent and run one turn, in this
+                        case directory (no message = answer what is already waiting)
                         --case DIR        case directory (default: current directory)
-                        --preset NAME     first shift's preset (default: explorer)
-                        --max-shifts N    stop after N shifts (resume by running again)
                         --session ID      which conversation (default: <case>/agent/current.json)
+                        --preset NAME     which preset answers (default: the conversation's own)
                         --model NAME / --base-url URL   override ~/.genie/model.json
 """
-
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -71,18 +59,11 @@ def main(argv=None) -> int:
     print(f"unknown verb {verb!r} (available: {' / '.join(VERBS)})")
     return 2
 
-
 def studio_main(argv=None) -> int:
-    """GUI 入口（`genie-studio.exe`，安装为 Windows 子系统 → 双击无控制台）。
-
-    桌面快捷方式走这条：Studio 是窗口不是终端，`_studio` 的 print 在无控制台
-    进程里没有去处（pythonw 下 `sys.stdout` 是 None），一律接进
-    `paths.studio_log()`——启动信息与失败原因都还查得到。
-    """
+    'GUI 入口（`genie-studio.exe`，安装为 Windows 子系统 → 双击无控制台）。'
     argv = list(sys.argv[1:] if argv is None else argv)
     logfile.redirect_std_streams(paths.studio_log())
     return main(["studio"] + argv)
-
 
 def _login(rest) -> int:
     token = rest[0] if rest else getpass.getpass("cloud token: ")
@@ -93,16 +74,13 @@ def _login(rest) -> int:
     print(f"logged in (credentials written to {cred.DEFAULT_PATH}, 0600)")
     return 0
 
-
 def _logout() -> int:
     cred.clear()
     print("logged out (cloud credentials cleared)")
     return 0
 
-
 def _connect() -> int:
-    """Report connection info (report whenever the studio plate is present; no dial-out verification — the caller tests real connectivity)."""
-    data = read_plate(DEFAULT_PLATE)
+    data = paths.read_plate(DEFAULT_PLATE)
     if not data:
         print("session: false (unreachable — start `genie studio` first)")
         return 1
@@ -110,139 +88,125 @@ def _connect() -> int:
                       "token": data["token"]}))
     return 0
 
-
 def _version_text() -> str:
-    """自报身份（2026-12-01）：`版本 · editable/wheel` —— 同机两套视角时
-    一眼看出这个窗口跑的是哪棵树（editable = 源码树，wheel = 装好的包）。"""
     import genie
     root = os.path.dirname(os.path.dirname(os.path.abspath(genie.__file__)))
     kind = "editable" if os.path.isdir(os.path.join(root, ".git")) else "wheel"
     return f"{genie.__version__} · {kind}"
 
-
-def _studio(rest) -> int:
-    """Studio = a **native window** (pywebview / WebView2) by default
-    (2026-11-22, 站长拍 A): same static GUI, no address bar. ``--browser``
-    keeps the old server-in-a-browser mode (dev self-test: static edits
-    need a page refresh only); no pywebview installed → loud fallback."""
-    port = 0                                      # no default port: system-assigned
-    use_webview = True
-    i = 0
+def _studio_args(rest):
+    port, native, i = 0, True, 0
     while i < len(rest):
         a = rest[i]
         if a == "--port" and i + 1 < len(rest) and rest[i + 1].isdigit():
-            port = int(rest[i + 1])
-            i += 2
+            port, i = int(rest[i + 1]), i + 2
         elif a == "--browser":
-            use_webview = False
-            i += 1
-        elif a == "--debug":                       # devtools (F12) in the window
-            i += 1
+            native, i = False, i + 1
+        elif a != "--debug":                       # devtools (F12) in the window
+            return None
         else:
-            print("usage: genie studio [--port N] [--browser] [--debug]")
-            return 2
+            i += 1
+    return port, native
+
+def _native_window(studio, url: str):
+    try:
+        import webview                             # pywebview (WebView2 shell)
+        from webview.menu import Menu, MenuAction
+    except ImportError:
+        print("pywebview not installed — falling back to the browser "
+              "(pip install pywebview for the native window)")
+        return None
+    import ctypes
+    u32 = ctypes.windll.user32
+    try:
+        scale = u32.GetDpiForSystem() / 96.0
+    except Exception:                              # noqa: BLE001 — pre-1607 fallback
+        scale = 1.0
+    sw = u32.GetSystemMetrics(0) / scale
+    sh = u32.GetSystemMetrics(1) / scale
+
+    def _reload(window):
+        try:
+            window.evaluate_js("location.reload()")
+        except Exception:                          # noqa: BLE001 — window gone
+            pass
+
+    menu = Menu("View", [
+        MenuAction("Reload page", _reload),
+    ])
+    win = webview.create_window(
+        "GENIE-OPTICS Studio", url,
+        width=int(min(1440, sw * 0.92)),
+        height=int(min(900, sh * 0.92)),
+        menu=[menu])                               # pywebview 6: a list, not one Menu
+    closing_ok = {"v": False}
+
+    def _on_closing():
+        if closing_ok["v"]:
+            return True
+        from .chat import any_running
+        try:
+            busy = bool(any_running(studio.workspace))
+        except Exception:                          # noqa: BLE001 — never block close on a bug
+            busy = False
+        if not busy:
+            return True
+        try:
+            ok = win.create_confirmation_dialog(
+                "会话还在跑",
+                "Agent 这一轮还没结束。关闭窗口会中断它；"
+                "已经做完的动作都落在盘上，重开后可以接着跑。\n\n要关闭吗？")
+        except Exception:                          # noqa: BLE001 — dialog unavailable
+            return True
+        if ok:
+            closing_ok["v"] = True
+        return bool(ok)
+
+    win.events.closing += _on_closing
+    return win
+
+def _run_window(win, debug: bool) -> None:
+    import webview
+    # 窗口/任务栏图标 = 品牌 favicon（部署产物，母版在 20-market/brand）；
+    # pywebview 6 的 icon 在 start() 上（winforms 后端生效），不在 create_window。
+    icon = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                        "static", "brand", "favicon.ico")
+    webview.start(debug=debug,
+                  icon=icon if os.path.isfile(icon) else None)
+
+def _studio(rest) -> int:
+    picked = _studio_args(rest)
+    if picked is None:
+        print("usage: genie studio [--port N] [--browser] [--debug]")
+        return 2
+    port, native = picked
     gw = os.environ.get("GENIE_BACKEND") or DEFAULT_GATEWAY
     studio = App(os.getcwd(), port=port, gateway_url=gw,
                  state_path=DEFAULT_HOST_STATE)
     try:
         studio.start()                             # single-instance guard lives here
     except RuntimeError as e:                      # already running → that window
-        _focus_studio_window((read_plate(studio.plate_path) or {}).get("pid"))
+        _focus_studio_window((paths.read_plate(studio.plate_path) or {}).get("pid"))
         print(str(e))
         return 0
     url = f"http://127.0.0.1:{studio.port}"
-
-    win = None
-    debug = "--debug" in rest
-    if use_webview:
-        try:
-            import webview                     # pywebview (WebView2 shell)
-            from webview.menu import Menu, MenuAction
-        except ImportError:
-            print("pywebview not installed — falling back to the browser "
-                  "(pip install pywebview for the native window)")
-        else:
-            # 尺寸按 **CSS 像素**给（WebView2 会按系统 DPI 再放大）：150% 缩放下
-            # 1440×900 会变成 2160 物理宽、越界出屏（2026-11-22 实测）。
-            import ctypes
-            u32 = ctypes.windll.user32
-            try:
-                scale = u32.GetDpiForSystem() / 96.0
-            except Exception:                  # noqa: BLE001 — pre-1607 fallback
-                scale = 1.0
-            sw = u32.GetSystemMetrics(0) / scale
-            sh = u32.GetSystemMetrics(1) / scale
-
-            def _reload(window):
-                """窗口内刷新（调试静态文件用）：重载当前 URL。"""
-                try:
-                    window.evaluate_js("location.reload()")
-                except Exception:              # noqa: BLE001 — window gone
-                    pass
-
-            menu = Menu("View", [
-                MenuAction("Reload page", _reload),
-            ])
-            win = webview.create_window(
-                "GENIE-OPTICS Studio", url,
-                width=int(min(1440, sw * 0.92)),
-                height=int(min(900, sh * 0.92)),
-                menu=[menu])               # pywebview 6: a list, not one Menu
-
-            # 会话在跑时关窗口会中断它（进程退出 = 引擎停）——先问一句
-            # （站长 2026-12-09 拍 A）。confirm 只问一次，确认后不再拦。
-            closing_ok = {"v": False}
-
-            def _on_closing():
-                if closing_ok["v"]:
-                    return True
-                from .campaign import any_running
-                try:
-                    busy = bool(any_running(studio.workspace))
-                except Exception:            # noqa: BLE001 — never block close on a bug
-                    busy = False
-                if not busy:
-                    return True
-                try:
-                    ok = win.create_confirmation_dialog(
-                        "会话还在跑",
-                        "Agent 这一轮还没结束。关闭窗口会中断它；"
-                        "已经做完的动作都落在盘上，重开后可以接着跑。\n\n要关闭吗？")
-                except Exception:            # noqa: BLE001 — dialog unavailable
-                    return True
-                if ok:
-                    closing_ok["v"] = True
-                return bool(ok)
-
-            win.events.closing += _on_closing
+    win = _native_window(studio, url) if native else None
     print(f"Genie Studio: {url}"
           f" (genie {_version_text()}; workspace: {studio.workspace};"
           f" plate: {studio.plate_path}"
           + ("" if win is not None else "; Ctrl+C to stop") + ")")
     try:
-        if win is not None:
-            # 窗口/任务栏图标 = 品牌 favicon（部署产物，母版在 20-market/brand）；
-            # pywebview 6 的 icon 在 start() 上（winforms 后端生效），不在 create_window。
-            icon = os.path.join(os.path.dirname(os.path.dirname(__file__)),
-                                "static", "brand", "favicon.ico")
-            webview.start(debug=debug,
-                          icon=icon if os.path.isfile(icon) else None)
+        if win is None:
+            threading.Event().wait()               # browser mode: block to keep serving
         else:
-            threading.Event().wait()           # browser mode: block to keep serving
+            _run_window(win, "--debug" in rest)
     except KeyboardInterrupt:
         pass
     finally:
         studio.stop()
     return 0
 
-
 def _focus_studio_window(pid) -> bool:
-    """把**那扇已经开着的** Studio 窗口提到前面（双击快捷方式时的期望）。
-
-    单实例守卫只报错退出；桌面入口没有控制台，光报错 = 双击没反应。按门牌里的
-    pid 找它的顶层窗口（标题会撞：dev 与用户侧两扇窗同名），SW_RESTORE +
-    SetForegroundWindow。非 Windows / 没有该 pid 的窗口 → 静默返回 False。
-    """
     if os.name != "nt" or not pid:
         return False
     import ctypes
@@ -270,76 +234,56 @@ def _focus_studio_window(pid) -> bool:
     u32.SetForegroundWindow(hwnd)
     return True
 
-
 def _mcp(rest) -> int:
-    """Agent adapter (Q6.6): hand off to ``genie.agent`` on stdio.
-
-    Imported lazily and on purpose — the adapter is Studio's *client*, not
-    part of the host; a plain Studio run never loads it. Locked by a test:
-    importing this module must not import ``genie.agent``.
-    """
     from ..agent.mcp import main as agent_main
     return agent_main(rest)
 
+_AGENT_OPTS = {"--case": "case", "--session": "session", "--preset": "preset",
+               "--model": "model", "--base-url": "base_url"}
 
 def _agent(rest) -> int:
-    """``genie agent "<task>"`` — the shift machine (Q141 M2).
-
-    Parse + read the model config + hand off; the loop itself lives in
-    ``genie.agent.runner`` (imported lazily, same reason as ``mcp``).
-    """
-    case, task, first, cap, session = ".", None, "explorer", None, None
-    over: dict[str, str] = {}
-    usage = ("usage: genie agent \"<task>\" [--case DIR] [--preset NAME] "
-             "[--max-shifts N] [--model NAME] [--base-url URL]")
+    opts, message = {}, None
+    usage = ("usage: genie agent [\"<message>\"] [--case DIR] [--session ID] "
+             "[--preset NAME] [--model NAME] [--base-url URL]")
     i = 0
     while i < len(rest):
         a = rest[i]
-        if a in ("--case", "--preset", "--max-shifts", "--model", "--base-url",
-                 "--session"):
+        if a in _AGENT_OPTS:
             if i + 1 >= len(rest):
                 print(usage)
                 return 2
-            v = rest[i + 1]
+            opts[_AGENT_OPTS[a]] = rest[i + 1]
             i += 2
-            if a == "--case":
-                case = v
-            elif a == "--preset":
-                first = v
-            elif a == "--session":
-                session = v
-            elif a == "--max-shifts":
-                try:
-                    cap = int(v)
-                except ValueError:
-                    print(usage)
-                    return 2
-            else:
-                over["model" if a == "--model" else "base_url"] = v
         elif a.startswith("-"):
             print(usage)
             return 2
-        elif task is None:
-            task = a
+        elif message is None:
+            message = a
             i += 1
         else:
-            print(usage + "  (the task is one argument; quote it)")
+            print(usage + "  (the message is one argument; quote it)")
             return 2
-    if task is None:
-        from .campaign import current as _current, sessions as _sessions
-        sid = session or _current(case)
-        if sid is None:
-            print("genie agent: no conversation — pass a task "
-                  "(genie agent \"<task>\")")
+    from .chat import accept, current as _current, new_session as _new, set_preset
+    case, session, preset = opts.get("case", "."), opts.get("session"), opts.get("preset")
+    if preset is not None:                # which instructions this conversation answers with
+        session = session or _current(case) or _new(case)
+        res = set_preset(case, session, preset)
+        if not res.get("ok"):
+            print(f"genie agent: {res['error']}")
             return 2
-        from pathlib import Path as _Path
-        d = _Path(case) / "agent" / "sessions" / sid
-        if not (d / "task.md").is_file() and not (d / "inbox.md").is_file():
-            print("genie agent: nothing to do — this conversation has no task "
-                  "and no new message")
+    if message is not None:               # the CLI writes the human's row, like the host
+        session = session or _current(case) or _new(case)
+        res = accept(case, session, message)
+        if not res.get("ok"):
+            print(f"genie agent: {res['error']}")
+            return 2
+    elif session is None:
+        session = _current(case)
+        if session is None:
+            print("genie agent: no conversation — pass a message "
+                  "(genie agent \"<message>\")")
             return 2
     cfg = cred.load_model()
-    cfg.update({k: v for k, v in over.items() if v})
+    cfg.update({k: opts[k] for k in ("model", "base_url") if opts.get(k)})
     from ..agent.runner import main as run_agent
-    return run_agent(case, task=task, model_cfg=cfg, first_preset=first,
-                     max_shifts=cap, session=session)
+    return run_agent(case, session=session, model_cfg=cfg)

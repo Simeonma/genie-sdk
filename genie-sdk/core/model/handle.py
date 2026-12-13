@@ -1,35 +1,4 @@
-"""genie.core.model.handle -- Model (the core-side body: shared structure
-+ declared solver envelopes) + collection views + short references + the
-id allocator (Q15).
-
-Model grows no actions: no run / submit / _wait / _cancel / networking /
-persistence at all -- the action surface lives in worker/run (locked by
-tests). Short references do not cache item objects -- every attribute
-access resolves back to the draft by id, so they naturally become
-invalid once the item is removed.
-
-Q15 layering (the API language mirrors the optics repo), Q18 per-solver
-envelope shapes:
-
-- **structure** (shared by every solver, one copy per model):
-  ``materials`` / ``geometry`` / ``parameters``;
-- **solver envelopes** (one per declared solver, each in its own
-  vocabulary): fdtd speaks ``domain`` (base grid dx/dy/dz since Q30) /
-  ``meshes`` (named refinement boxes) / ``sources`` / ``monitors``
-  (Q15+Q30); mode speaks ``domain`` (base grid: spacing-or-coords) /
-  ``meshes`` / ``boundary`` + top-level ``wavelength`` / ``n_modes``
-  (Q18+Q30 — no fake symmetry: an eigenproblem takes no excitations,
-  hence no sources/monitors);
-- solvers are declared explicitly (``add_solver``) — no default; **one
-  fdtd envelope per document** (2026-11-24 站长拍): the wire carries the
-  kind only, so a second fdtd instance would be a name the rest of the
-  system cannot even express (run verbs / GUI address it as "fdtd"),
-  while mode instances are each a real eigen-question;
-- ``to_config(solver)`` assembles one wire-shaped SimConfig per run:
-  shared structure copied in + that solver's envelope + the ``solver``
-  field (omitted for the fdtd default -- legacy payloads stay
-  byte-identical; protocol b8 frozen).
-"""
+'genie.core.model.handle -- Model (the core-side body: shared structure + declared solver envelopes) + collection views + short references + the id allocator …'
 from __future__ import annotations
 
 import copy
@@ -83,22 +52,13 @@ _MON: dict = {
     "index": DRAFT_OF[_wire.IndexMonSpec],
 }
 _MESH: dict = {
-    # Q30: mesh = named refinement-box object (one-kind collection — the
-    # draft carries no ``type`` discriminator; add_mesh is the only verb).
     "mesh": DRAFT_OF[_wire.MeshSpec],
 }
 _MODE_MESH: dict = {
     "mesh": DRAFT_OF[_wire.ModeMeshSpec],
 }
 
-
 class _Allocator:
-    """Global id allocator (one shared by all four kinds): monotonically
-    increasing, ids are never reused after removal, cannot be reset,
-    cannot be set by hand; ``raise_to`` is the only external input
-    (opening a document "takes the max"); ``last_id`` is the only
-    read-only port (saving writes state.json)."""
-
     __slots__ = ("_next",)
 
     def __init__(self) -> None:
@@ -115,17 +75,10 @@ class _Allocator:
 
     @property
     def last_id(self) -> int:
-        """The highest issued (or raised-to) id -- the value saved
-        as the ``allocator`` key of ``state.json``."""
+        'The highest issued (or raised-to) id -- the value saved as the ``allocator`` key of ``state.json``.'
         return self._next - 1
 
-
 class _Ref:
-    """Short reference: resolves the address once at construction
-    (name→id); afterwards every attribute access resolves back to the
-    draft by id -- unaffected by renames, raises "not found" after
-    removal. Not a variable that must be kept."""
-
     __slots__ = ("_view", "_id")
 
     def __init__(self, view: "_CollectionView", iid: int) -> None:
@@ -149,11 +102,7 @@ class _Ref:
     def __repr__(self):
         return f"<{self._view._label}#{self._id}>"
 
-
 class _CollectionView:
-    """Collection view over the four item kinds: ``add_*`` takes only
-    an address, ``remove(name|id)``, ``[name|id]`` dual addressing."""
-
     def __init__(self, owner: "Model", label: str, items: list,
                  kinds: dict) -> None:
         self._model = owner
@@ -188,10 +137,7 @@ class _CollectionView:
         raise LookupError(f"{self._label}: id {iid} vanished mid-remove")
 
     def add(self, kind: str, name=None, node=None) -> str:
-        """Add an object of ``kind`` (a wire kind: box / sphere / const /
-        plane_wave / freq / mesh … — the one creation verb; there are no
-        per-kind shells, the kind list lives in one place). Returns the
-        name. ``node`` = a whole material node (assemble_nk output)."""
+        'Add an object of ``kind`` (a wire kind: box / sphere / const / plane_wave / freq / mesh … — the one creation verb; there are no per-kind shells, the kind list …'
         iid = self._model._alloc.issue()
         # Narrow exception: material add accepts a
         # **whole node** -- only the output form of
@@ -237,16 +183,8 @@ class _CollectionView:
     def __len__(self):
         return len(self._items)
 
-
-
 class Solver:
-    """One declared solver's envelope: ``domain`` (singleton, direct
-    assignment — carries the base grid ``dx/dy/dz`` since Q30) +
-    ``meshes`` / ``sources`` / ``monitors`` (collections; meshes = named
-    refinement-box objects). The envelope belongs to the solver, not to
-    the model (Q15); structure (materials / geometry / parameters) lives
-    on the Model and is shared by every solver."""
-
+    "One declared solver's envelope: ``domain`` (singleton, direct assignment — carries the base grid ``dx/dy/dz`` since Q30) + ``meshes`` / ``sources`` / …"
     __slots__ = ("id", "name", "kind", "domain", "meshes", "sources",
                  "monitors", "_mesh", "_source", "_monitor")
 
@@ -280,21 +218,10 @@ class Solver:
     def __repr__(self):
         return f"<solver {self.name!r}>"
 
-
 class ModeEnvelope:
-    """mode 求解器的包络（Q18）：``domain`` / ``boundary`` 段 + 顶层
-    ``wavelength`` / ``n_modes`` + ``meshes`` 集合（Q30 对称迁移：带名
-    2D 加密区对象；domain 携带基础网格）——**无 sources / monitors**
-    （本征问题不吃激励，不造假对称）。整段是一枚 ModeConfigDraft
-    （反射生成、赋值点拦类型/形状错，值只经 ``=``）；提升时的存在性
-    守卫（横截面两轴必填、波长必填）在 validate_for_ui，draft 阶段留
-    未填态。"""
-
+    'mode 求解器的包络（Q18）：``domain`` / ``boundary`` 段 + 顶层 ``wavelength`` / ``n_modes`` + ``meshes`` 集合（Q30 对称迁移：带名 2D 加密区对象；domain 携带基础网格）——**无 sources / monitors** …'
     __slots__ = ("id", "name", "kind", "_cfg", "meshes")
 
-    #: 包络字段（= ModeConfigSpec 顶层〔mesh 除外——它是集合〕；读写都
-    #: 路由进 config draft）。n_ref（Q20）：搜索折射率，缺省 None =
-    #: 截面最大折射率（内核缺省）。
     _FIELDS = ("domain", "boundary", "wavelength", "n_modes",
                "n_ref", "rotate_axis", "rotate_angle", "rotate_radius")
 
@@ -306,7 +233,7 @@ class ModeEnvelope:
         object.__setattr__(self, "kind", "mode")
         cfg = ModeConfigDraft()
         cfg.domain = ModeDomainDraft()      # 急建单件：genie.mode.domain.axis 直达
-        cfg.mesh = []                       # Q30：带名加密区对象列表
+        cfg.mesh = []
         cfg.boundary = {}
         object.__setattr__(self, "_cfg", cfg)
         object.__setattr__(self, "meshes",
@@ -335,39 +262,14 @@ class ModeEnvelope:
     def __repr__(self):
         return f"<solver {self.name!r} (mode)>"
 
-
-#: 求解器名 → 包络类（Q18：认识的求解者各拿各的形状；未列名的沿用 fdtd
-#: 形通用包络 Solver——开放集合，wire 对未列名求解器的 config 原样透传
-#: dict，与 protocol._CONFIG_OF 的「认识谁验谁」同一条线）。
 _ENVELOPE_OF = {"mode": ModeEnvelope}
 
-
 class Model:
-    """The core-side body: shared structure + declared solver envelopes
-    (semantics live in core, values live in worker).
-
-    - Field values enter only via ``=``; commands take only an address;
-    - structure: ``materials`` / ``geometry`` / ``attributes`` collections +
-      ``parameters`` key-value pairs, shared by every solver;
-    - solvers: ``add_solver(name)`` declares — no default, no
-      auto-vivify (one fdtd envelope per document);
-    - promotion ``to_config(solver)`` must go through
-      ``validate_for_ui`` (the single validation surface);
-    - **no run / submit / networking / persistence** (the action surface
-      lives in worker/run).
-    """
-
+    'The core-side body: shared structure + declared solver envelopes (semantics live in core, values live in worker).'
     def __init__(self) -> None:
         self._alloc = _Allocator()
         self.parameters: dict = {}
-        #: 全局 source 设置（文档级单例，2026-11-28）：{freq_center,
-        #: freq_bw, delay}（2026-12-01 词汇统一；phase/amplitude 归各源
-        #: 自己——2026-11-30 第二拍）。文档只存显式字段，载荷由 resolver
-        #: 展开；跟随归子对象 use_global 槽。
         self._global_source: dict = {}
-        #: 全局 monitor 设置（文档级单例，2026-11-28 B 案）：{freq_center,
-        #: freq_bw, freq_n, apodize, spectrum_from_source}。测量频谱独立
-        #: 于激励（global_source）；跟随归子对象 use_global 槽。
         self._global_monitor: dict = {}
         self._geometry: list = []
         self._materials: list = []
@@ -404,8 +306,7 @@ class Model:
             raise ValueError(
                 f"solver kind must be fdtd|mode, got {kind!r}")
         if kind == DEFAULT_SOLVER and any(
-                getattr(s, "kind", None) == DEFAULT_SOLVER
-                for s in self._solvers.values()):
+                s.kind == DEFAULT_SOLVER for s in self._solvers.values()):
             raise ValueError(
                 "one document holds one fdtd envelope — the fdtd solver "
                 "is already declared (edit genie.fdtd; another mode "
@@ -417,12 +318,7 @@ class Model:
         return s
 
     def rename_solver(self, old: str, new: str) -> None:
-        """Rename a declared solver (2026-11-25 站长拍：mode 实例可改名）。
-
-        Name is the document identity: the tree, cards and scripts address the
-        solver by it. **References are not rewritten** — a monitor pointing at
-        the old name dangles exactly like a deleted solver (serialize emits the
-        raw ref, ``validate_for_ui`` 422s at run with the name in the error)."""
+        'Rename a declared solver (2026-11-25 站长拍：mode 实例可改名）。'
         if old not in self._solvers:
             raise LookupError(
                 f"solver {old!r} is not declared — cannot rename it")
@@ -435,35 +331,17 @@ class Model:
         if new in self._solvers:
             raise ValueError(
                 f"solver {new!r} is already declared — names are identities")
+        object.__setattr__(self._solvers[old], "name", new)
         items = [(new if k == old else k, v) for k, v in self._solvers.items()]
         self._solvers.clear()
-        for k, v in items:
-            if k == new:
-                if hasattr(v, "name"):
-                    object.__setattr__(v, "name", new)
-            self._solvers[k] = v
+        self._solvers.update(items)
 
     def remove_solver(self, name: str) -> None:
-        """Undeclare a solver (2026-11-24 站长拍：声明制对称——能声明
-        就能反悔). The whole envelope goes with it: domain / sources /
-        monitors / meshes live inside the envelope, so the cascade **is**
-        the pop. Shared model structure (materials / geometry /
-        parameters / attributes) survives — it belongs to the model, not
-        the solver (Q15/Q17).
-
-        Deleting a mode solver referenced by some monitor's
-        ``mode_expansion`` is **allowed** (C，站长拍)：the reference
-        dangles, serialization emits it raw, and ``validate_for_ui``
-        422s at run — exactly how a dangling material reference behaves.
-        No deletion-time guard."""
+        'Undeclare a solver (2026-11-24 站长拍：声明制对称——能声明 就能反悔).'
         self._solvers.pop(name, None)
 
     def envelope(self, name) -> Solver:
-        """The declared solver's envelope. **No default** (2026-11-24
-        站长拍)：fdtd declares like any other solver — an undeclared name
-        is a one-line error pointing at ``add_solver`` (this also catches
-        typos: ``genie.fdtc`` fails here instead of silently building an
-        empty run)."""
+        "The declared solver's envelope. **No default** (2026-11-24 站长拍)：fdtd declares like any other solver — an undeclared name is a one-line error pointing at …"
         try:
             return self._solvers[name]
         except KeyError:
@@ -474,22 +352,12 @@ class Model:
             raise AttributeError(
                 f"model has no attribute {name!r}") from None
 
-    @property
-    def solvers(self) -> tuple:
-        """The declared solver names (insertion order; read-only)."""
-        return tuple(self._solvers)
-
     def solver_list(self, global_source: dict | None = None,
                     global_monitor: dict | None = None) -> list:
-        """The declared solvers as ``[{"id", "name", "kind", "config"}]``
-        (the GUI's one fact source — solvers are model declarations, not
-        wire payload: the list rides the cfg snapshot and never the submit
-        payload). ``config`` = that solver's **effective** envelope
-        (defaults filled; global-source inheritance expanded; the document
-        itself stays sparse)."""
+        'The declared solvers as ``[{"id", "name", "kind", "config"}]`` (the GUI\'s one fact source — solvers are model declarations, not wire payload: the list rides …'
         out = []
         for n, s in self._solvers.items():
-            kind = getattr(s, "kind", DEFAULT_SOLVER)
+            kind = s.kind
             out.append({"id": s.id, "name": n, "kind": kind,
                         "config": effective_config(
                             self._envelope_conf_raw(s), kind,
@@ -500,23 +368,6 @@ class Model:
     # -- promotion ------------------------------------------------------
 
     def _wire_monitor_raw(self, mon) -> dict:
-        """Resolve an SDK ``mode_solver`` reference for the wire.
-
-        ``mon.mode_expansion`` may be a dict ``{"mode_solver": "probe",
-        "freq": ...}``; the payload must carry the *profile*, never the
-        local name (the remote job has no document). The reference stays
-        on the draft (``_mode_expansion_ref``) and is **re-resolved on
-        every serialize** — the link is live: editing the mode solver
-        propagates to its referencing monitors.
-
-        Dangling or wrong-kind (the referenced solver was deleted / since
-        re-declared as another kind): emit the **raw** reference dict —
-        never crash the snapshot. ``validate_for_ui`` 422s at run with
-        the name in the error — the same position and shape as a
-        dangling material reference (2026-11-24 站长拍 C). Deterministic:
-        the raw dict wins over any previously-resolved profile frozen on
-        the draft, so behavior never depends on snapshot history.
-        """
         me = getattr(mon, "mode_expansion", None)
         ref = getattr(mon, "_mode_expansion_ref", None)
         if ref is None:
@@ -564,28 +415,14 @@ class Model:
             mon.mode_expansion = old
 
     def to_config(self, solver: str | None = None) -> dict:
-        """Promotion: draft → the **effective** wire payload for one run:
-        shared structure under ``model``, that solver's envelope under
-        ``config``, defaults filled (L-62). The document is not changed;
-        defaults live only at this boundary.
-
-        **No ``run`` section** (Q38): resources are action parameters
-        assembled into the payload at submit, never document state. The
-        caller must then go through ``genie.core.param.validate_for_ui``
-        (the single validation surface).
-
-        **No default solver** (2026-11-24 站长拍)：``solver=None`` means
-        "snapshot the model as-is" — zero declared solvers → a model-only
-        dict (the empty-workspace boot snapshot; never a valid submit),
-        otherwise the **first declared** solver (submission verbs pass
-        their solver explicitly, so this only feeds snapshots/bands)."""
+        "Promotion: draft → the **effective** wire payload for one run: shared structure under ``model``, that solver's envelope under ``config``, defaults filled …"
         if solver is not None:
             s = self.envelope(solver)
         elif not self._solvers:
             return drop_disabled({"model": self._document_model()})
         else:
             s = self._solvers[next(iter(self._solvers))]
-        kind = getattr(s, "kind", DEFAULT_SOLVER)
+        kind = s.kind
         model = effective_model(
             self._document_model(), with_global_source=(kind == "fdtd"),
             with_global_monitor=(kind == "fdtd"))
@@ -605,25 +442,8 @@ class Model:
         return drop_disabled(cfg)
 
     def to_view(self, resolved: bool = False) -> dict:
-        """The GUI projection: the **document shape** with effective values.
-
-        Same ``{model, solvers}`` schema as :meth:`to_document`; the only
-        difference is that every solver config (and the document-level
-        global source) has its authoring defaults filled, and each source
-        carries ``use_global`` (membership in ``global_source.sources``).
-        No flattened copy, no payload wrapper — the form reads one solver
-        slot.
-
-        ``resolved=True`` returns the same view with **every expression slot
-        evaluated** (2026-11-29): both halves are walked — ``model``
-        (geometry / materials / parameters) and each solver ``config``
-        (domain / mesh / source / monitor / boundary) — by the single
-        evaluator ``genie.core.param.resolve``. This is the rendering twin
-        (3D / derived readouts); the form keeps the document shape. Errors
-        propagate (the caller decides whether to ship a twin).
-        """
-        kinds = [getattr(s, "kind", DEFAULT_SOLVER)
-                 for s in self._solvers.values()]
+        'The GUI projection: the **document shape** with effective values.'
+        kinds = [s.kind for s in self._solvers.values()]
         with_gs = "fdtd" in kinds or bool(self._global_source)
         with_gm = "fdtd" in kinds or bool(self._global_monitor)
         model = effective_model(
@@ -638,12 +458,6 @@ class Model:
 
     @staticmethod
     def _resolved_view(view: dict) -> dict:
-        """A view with every expression slot evaluated (see :meth:`to_view`).
-
-        One ``resolve_parameters`` call per solver evaluates both halves at
-        once (its walk covers ``model`` and the dispatched ``config``); the
-        model half is identical across solvers. Zero solvers → model only.
-        """
         from ..param.resolve import resolve_parameters
         solvers: list = []
         out_model = None
@@ -659,17 +473,11 @@ class Model:
         return {"model": out_model, "solvers": solvers}
 
     def to_document(self) -> dict:
-        """The **authoring document** (the ``simconfig.json`` member of a
-        ``.gensim``): shared structure + **every declared solver envelope,
-        by name** — nothing is silently dropped on save. Undeclared
-        solvers do not exist (no default, no auto-vivify). This is SDK-private shape: the wire payload is always
-        :meth:`to_config` (one solver), and resources are NOT document
-        state (Q38 — run is assembled at submit from action args)."""
+        'The **authoring document** (the ``simconfig.json`` member of a ``.gensim``): shared structure + **every declared solver envelope, by name** — nothing is …'
         mdl = self._document_model()
         solvers = []
         for name, s in self._solvers.items():
-            solvers.append({"id": s.id, "name": name,
-                            "kind": getattr(s, "kind", DEFAULT_SOLVER),
+            solvers.append({"id": s.id, "name": name, "kind": s.kind,
                             "config": self._envelope_conf_raw(s)})
         return {"model": mdl, "solvers": solvers}
 
@@ -690,15 +498,7 @@ class Model:
         return mdl
 
     def _envelope_conf_raw(self, s) -> dict:
-        """One solver envelope → its **raw** ``config`` section (explicit
-        choices only; fdtd four-part / mode Q18 v2 whole-draft; Nones
-        stripped by ``to_wire``). Defaults are applied by
-        :func:`genie.core.model.defaults.effective_config` at the payload
-        and view boundaries, never here."""
         if isinstance(s, ModeEnvelope):
-            # mode：包络段 = config draft 整体（Q18 v2 分段；Q30 起 mesh
-            # = 带名对象列表，draft 里的列表原样承运）；未填字段自然
-            # 缺省，缺必填在提升面（validate_for_ui）422。
             return to_wire(s._cfg)
         return {
             "domain": to_wire(s.domain),
@@ -709,25 +509,12 @@ class Model:
 
     @property
     def last_id(self) -> int:
-        """The id allocator's read-only port: when saving, the worker
-        writes the ``allocator`` key of ``state.json``. Read-only --
-        ``raise_to`` (take the max when opening a document) remains
-        the only input port."""
+        "The id allocator's read-only port: when saving, the worker writes the ``allocator`` key of ``state.json``."
         return self._alloc.last_id
 
     @classmethod
     def from_config(cls, cfg: dict, *, next_id: int | None = None) -> "Model":
-        """Open a document (the **Q38 slot layout**): ``{model, solvers:
-        [{name, kind, config}, …]}`` → Model with **every** declared
-        envelope restored by name — a save/open round-trip loses nothing
-        (the Q15① multi-solver slots, finally). Documents without a
-        ``solvers`` section (the 2.0.1a1–2.0.2a1 single-config shape) and
-        pre-2.0.1a1 flat documents fail loudly — the Q38 breaking cut, no
-        migration shim. A kind without an SDK envelope fails loudly
-        (restoring it as fdtd would silently mis-shape it). The id
-        allocator takes max(next_id, highest item id) (next_id is the
-        value recorded in state.json, preventing reuse after the highest
-        id is removed)."""
+        'Open a document (the **Q38 slot layout**): ``{model, solvers: [{name, kind, config}, …]}`` → Model with **every** declared envelope restored by name — a …'
         if "model" not in cfg or "solvers" not in cfg:
             raise ValueError(
                 "not a Q38 slot document (no 'model'/'solvers' section) — "

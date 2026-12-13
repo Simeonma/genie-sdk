@@ -1,4 +1,5 @@
 import { cfg, scene } from "./state.js";
+import { el } from "./util.js";
 "use strict";
 
 export const Dock = (function () {
@@ -6,8 +7,6 @@ export const Dock = (function () {
                                                * （+Visualize，Q68）；旧三面板
                                                * 存档作废，回默认布局 */
   const SAVED_KEY = "genie.dock.saved.v1";   /* 用户命名布局：{name: tree} */
-  /* 结构｜属性工作面（2026-10 站长裁决）：tree/config 结构上合为
-   * #struct-panel 一个原件（内部 42:58 + 拖拽分割），dock 只认它。 */
   const PANEL_IDS = ["struct-panel", "scene-panel", "json-panel",
                      "visualize-panel", "agent-panel"];
   const TITLE = { "struct-panel": "Objects",
@@ -18,9 +17,6 @@ export const Dock = (function () {
                         "json-panel": 200, "visualize-panel": 320,
                         "agent-panel": 340 };
   const MIN = DESKTOP_MIN;
-  /* 默认布局 = 两列（2026-11-25 站长拍）：左半 = Objects（树+属性）与
-   * Script 合叶堆叠，右半 = 3D Scene / Visualize 合叶（Q68）；Terminal 贴底。
-   * 依据：属性栏要装六面边界表，3D 只要一半就够看。 */
   const OBJECTS_SHARE = 0.55;   /* 宽屏按比例 */
   const OBJECTS_MIN = 700;      /* 窄屏按内容：700 让属性栏装得下六面边界表 */
 
@@ -35,7 +31,7 @@ export const Dock = (function () {
     ] });
   }
   const isLeaf = (n) => !n.dir;   /* 叶子 = {stack:[...]}；内节点有 dir */
-  /* "id" ↔ {stack:[id], active:0} 归一化（含 localStorage 旧格式） */
+  // "id" ↔ {stack:[id], active:0} 归一化（含 localStorage 旧格式）
   function norm(n) {
     if (Array.isArray(n)) return { stack: n, active: 0 };
     if (typeof n === "string") return { stack: [n], active: 0 };
@@ -49,14 +45,11 @@ export const Dock = (function () {
   let uidSeq = 0;
   const adopted = new Map();     // id → 面板 DOM 原件
   const adoptedActions = new Map(); // id → 动作钮原件（同收养纪律）
-  /* 脚本文件动作（script-open/save/saveas）归脚本面板头（语义针对
-   * script，站长裁决不迁）；term 动作同头。 */
   const ACTION_IDS = ["script-path", "run-py", "script-open-btn",
                       "script-save-btn", "script-saveas-btn", "term-stop",
                       "term-reset", "term-clear"];
   const leafByUid = new Map();   // uid → 叶子对象（drop 落点 → 树节点）
 
-  /* ── 持久化 ── */
   function load() {
     try {
       const t = JSON.parse(localStorage.getItem(STORAGE_KEY));
@@ -64,8 +57,7 @@ export const Dock = (function () {
       return norm(t);
     } catch { return null; }
   }
-  /* 存档必须恰好含当前面板集合（2026-11-25：Visualize 摘除后，旧存档里的
-   * phantom 面板会被渲染成空叶——整套作废，回默认布局）。 */
+  // 存档必须恰好含当前面板集合（2026-11-25：Visualize 摘除后，旧存档里的
   function treeIsCurrent(t) {
     if (!t) return false;
     const s = leafSet(t);
@@ -85,13 +77,6 @@ export const Dock = (function () {
     return s;
   }
 
-  /* ── 渲染 ── */
-  function el(tag, cls) {
-    const d = document.createElement(tag);
-    if (cls) d.className = cls;
-    return d;
-  }
-
   function render(node, root) {
     PANEL_IDS.forEach((id) => {
       if (!adopted.has(id)) {
@@ -105,10 +90,6 @@ export const Dock = (function () {
         if (b) { b.classList.add("dock-adopted"); adoptedActions.set(id, b); }
       }
     });
-    /* 收养原件先摘离 main-layout——render 的 innerHTML="" 会销毁一切
-     * 未摘离的子树；面板由 build 重新挂载尚可幸免，但「当前活动面板
-     * 头部用不到的动作钮」（如移动模式 3D 激活时的脚本存开钮）会
-     * 游离被毁 → boot 按钮接线空引用（2026-10 移动模式实测）。 */
     adopted.forEach((p) => { if (p.parentNode) p.remove(); });
     adoptedActions.forEach((b) => { if (b.parentNode) b.remove(); });
     root.innerHTML = "";
@@ -179,13 +160,7 @@ export const Dock = (function () {
   }
 
   const PANEL_ACTIONS = {                              /* 面板 → 动作钮（原件收养） */
-    /* 动作钮右组：文件 I/O 已上收 File 菜单，面板头各留唯一动作钮 */
-    /* 动作钮右组：仿真 open/save 在 File 菜单，脚本头留 Run+脚本两钮 */
-    /* Script 卡 = 编辑器 + 终端（2026-11-25 站长拍）：脚本动作与终端动作
-     * 合并到同一张卡的头部——进度 chip / 停止 / 清理重启 / 清屏跟着它走。 */
-    "json-panel": ["script-path", "run-py", "script-open-btn",
-                   "script-save-btn", "script-saveas-btn",
-                   "term-stop", "term-reset", "term-clear"],
+    "json-panel": ACTION_IDS,
   };
   function makeHead(leafObj) {
     const head = el("div", "dock-head");
@@ -266,15 +241,11 @@ export const Dock = (function () {
     const leafEl = under && under.closest ? under.closest(".dock-leaf") : null;
     if (!leafEl || !leafByUid.has(leafEl.dataset.uid)) return null;
     if (leafEl.dataset.uid === uidOfLeaf(drag && drag.fromLeaf)) {
-      /* 源叶自落：单面板叶 = 无处可落；合堆叶 = 允许（把页签拆到本窗
-       * 四边是正当操作，2026-10 站长实测交互缺陷①） */
       const lf = leafByUid.get(leafEl.dataset.uid);
       if (!lf || lf.stack.length <= 1) return null;
     }
     const r = leafEl.getBoundingClientRect();
     const dx = (x - r.left) / r.width, dy = (y - r.top) / r.height;
-    /* 五落区（2026-10 站长裁决②）：上/下/左/右 25% 边带 = 四向 dock，
-     * 其余（含角区按最近边归属）= 中心合堆。阴影始终画「半边」或全格。 */
     const m = Math.min(dx, 1 - dx, dy, 1 - dy);
     let zone = "center";
     if (m < 0.25) {
@@ -305,9 +276,6 @@ export const Dock = (function () {
     document.body.removeChild(drag.ghost);
     document.body.classList.remove("dock-dragging-panel");
     const d = drag; drag = null;
-    /* 同叶落点放行给 applyDrop（合堆叶四边拆出 = 正当操作；center 原地
-     * 由 applyDrop 自行 no-op）——这里不能再拦源叶，否则同窗拖出被吞
-     * （2026-10 站长实测缺陷②的第二处根因） */
     if (!hit) return;
     applyDrop(d.panelId, hit, d.fromLeaf);
   }
@@ -317,7 +285,7 @@ export const Dock = (function () {
     return null;
   }
 
-  /* 树变换：先 detach（空栈剪枝、单子节点塌缩）再按落区插入 */
+  // 树变换：先 detach（空栈剪枝、单子节点塌缩）再按落区插入
   function detach(node, panelId) {
     if (isLeaf(node)) {
       if (!node.stack.includes(panelId)) return node;
@@ -343,10 +311,6 @@ export const Dock = (function () {
         node.active = node.stack.length - 1;
         return node;
       }
-      // 四边 dock：目标叶一分为二（沿落区轴向）。尺寸守恒：新叶取一半但
-      // 双方都不得跌破各自最小值——否则连续分栏会把窗口一路减半成缝
-      // half 由 applyDrop 从 DOM 预量传入——同窗拆出时 targetLeaf 是
-      // detach 新建的对象，此处再查 DOM 必然扑空（2026-10 缺陷②根因）。
       const dir = zone === "west" || zone === "east" ? "row" : "col";
       const before = zone === "west" || zone === "north";
       return { dir, sizes: before ? [half, null] : [null, half],
@@ -368,8 +332,6 @@ export const Dock = (function () {
     if (!targetLeaf) return;
     const wasSource = targetLeaf === fromLeaf;
     if (wasSource && hit.zone === "center") return;   /* 原地合堆 = 无事 */
-    /* 源叶含 panelId 时 detach 会重建该叶对象——先记「剩余成员」，
-     * 落树后按成员集合重定位目标叶（同窗拖出，2026-10 站长缺陷②） */
     const remain = targetLeaf.stack.filter((x) => x !== panelId);
     let t = detach(tree, panelId);
     if (!t) return;
@@ -385,23 +347,10 @@ export const Dock = (function () {
     const half = Math.max(120, Math.round(full / 2));   /* 弹性子由 min-floor 兜底 */
     t = insert(t, dst, panelId, hit.zone, half);
     tree = t;
-    clampSizes(tree);
     save();
     renderAll();
   }
-  function clampSizes(node) {
-    if (isLeaf(node)) return;
-    const spring = node.sizes.indexOf(null);
-    node.children.forEach((c, i) => {
-      if (i !== spring && Array.isArray(c)) {
-        const m = MIN[c.stack[0]] ?? 80;
-        if (node.sizes[i] !== null && node.sizes[i] < m) node.sizes[i] = m;
-      }
-      clampSizes(c);
-    });
-  }
 
-  /* ── splitter：拖拽 = 相邻两 cell 沿轴让渡 px（弹性子只被动吸收） ── */
   function makeSplitter(node, idx) {
     const sp = el("div", `dock-split dock-split-${node.dir}`);
     sp.setAttribute("role", "separator");
@@ -446,7 +395,7 @@ export const Dock = (function () {
     cell.style.minWidth = "0"; cell.style.minHeight = "0";
   }
 
-  /* 拖拽后把 DOM 实测尺寸写回树的 sizes（弹性子保持 null） */
+  // 拖拽后把 DOM 实测尺寸写回树的 sizes（弹性子保持 null）
   function saveFromDom(node) {
     (function walk(n, host) {
       if (isLeaf(n)) return;
@@ -459,7 +408,6 @@ export const Dock = (function () {
     })(tree, document.getElementById("main-layout"));
   }
 
-  /* ── 场景重投影 ── */
   function notifyScene() {
     if (!ro) ro = new ResizeObserver(() => { if (typeof scene !== "undefined" && scene) scene.onResize(); });
     const c = document.getElementById("three-container");
@@ -474,9 +422,7 @@ export const Dock = (function () {
       n.children.forEach(walk);
     })(tree);
   }
-  /* 把某面板顶到前台（激活其所在叶的对应页签）。Plot 新建时调——
-   * Visualize 可能不是当前活动页签，甚至被预设精简掉了：找不到时
-   * 合堆进 3D 所在叶（Plot 的语义近邻），再退而求全局第一叶。 */
+  // 把某面板顶到前台（激活其所在叶的对应页签）。Plot 新建时调——
   function announce(id) {
     /* 通用事件：某面板被显示/重建（面板自己决定要不要在此时恢复视图状态）。 */
     try { document.dispatchEvent(new CustomEvent("dock-panel-activated", { detail: { id } })); } catch {}
@@ -504,9 +450,6 @@ export const Dock = (function () {
     return true;
   }
 
-  /* ── #struct-split：结构｜属性内部比例拖拽（genie.struct.ratio.v2）──
-   * v2（2026-11-25）：属性列默认 62%（原 58%）——树给 38% 就够认对象。
-   * 与 dock 分离：这是面板内部分割，不入 dock 树、不随布局存档。 */
   (function wireStructSplit() {
     const wrap = document.getElementById("struct-panel");
     const split = document.getElementById("struct-split");
@@ -539,10 +482,6 @@ export const Dock = (function () {
     });
   })();
 
-  /* ── 让位（2026-11-25 C 批）──────────────────────────────────────
-   * 旧行为：固定列总宽 > 可用宽时，**全列等比 ×k 到 60px**——主工作面
-   * （树+属性）先碎。新规则：按 YIELD 顺序把"附属面板"先削到各自 MIN，
-   * struct-panel 最后动；全到 MIN 仍放不下就交给整页横向滚动兜底。 */
   const YIELD = ["json-panel", "scene-panel"];
   function leafIdOfChild(c) { return isLeaf(c) ? c.stack[0] : null; }
   function fitSizes() {
@@ -584,9 +523,7 @@ export const Dock = (function () {
     fitRaf = setTimeout(fitSizes, 250);
   });
 
-  /* ── #term-split：Script 卡内「编辑器 / 终端」高度比例（2026-11-25 站长拍）
-   * 比例存 genie.script.termFrac.v1（按窗高换算，不存 px）；两端保底：
-   * 终端 ≥80、编辑器 ≥120。 ── */
+  // ── #term-split：Script 卡内「编辑器 / 终端」高度比例（2026-11-25 站长拍）
   function wireTermSplit() {
     const panel = document.getElementById("json-panel");
     const term = document.getElementById("term-dock");
@@ -620,12 +557,9 @@ export const Dock = (function () {
     window.addEventListener("resize", () => apply(frac));
   }
 
-  /* ── 对外 ── */
   function init() {
     const host = document.getElementById("main-layout");
     if (!host) return;
-    /* v6 = 三面板旧布局（没有 Visualize），已退役：清掉死键，避免留一份
-     * 永远读不回的存档（2026-12-03 站长拍）。 */
     try { localStorage.removeItem("genie.dock.layout.v6"); } catch {}
     const saved = load();
     tree = saved || defaultTree();
@@ -636,15 +570,10 @@ export const Dock = (function () {
     wireTermSplit();          /* render 之后才有真实高度 */
     window.addEventListener("beforeunload", save);
   }
-  function reset() {
-    localStorage.removeItem(STORAGE_KEY);
-    tree = defaultTree();
-    renderAll();
-  }
   /* 期③ 预设入口：名字 → 树；存档并重排 */
   const PRESETS = {
     default: defaultTree,
-    /* 宽 3D：Objects 收窄（左半 42%），3D 拿剩下的；Script 仍与 Objects 合叶。 */
+    // 宽 3D：Objects 收窄（左半 42%），3D 拿剩下的；Script 仍与 Objects 合叶。
     wide3d() {
       const w = window.innerWidth;
       return norm({ dir: "row", sizes: [Math.round(w * 0.42), null], children: [
@@ -682,12 +611,11 @@ export const Dock = (function () {
     const saved = getSaved()[name];
     if (!treeIsCurrent(saved)) return false;
     tree = norm(saved);
-    clampSizes(tree);
     save();
     renderAll();
     return true;
   }
 
-  return { init, reset, preset, PRESETS, saveLayout, deleteLayout, loadLayout,
+  return { init, preset, PRESETS, saveLayout, deleteLayout, loadLayout,
            activatePanel, getSaved, get tree() { return tree; } };
 })();

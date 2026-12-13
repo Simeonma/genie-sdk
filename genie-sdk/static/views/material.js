@@ -1,15 +1,3 @@
-/* views/material.js — 材料库面（2026-12-03 站长拍；重接 L-38 / 解 L-30）
- *
- * 一个入口（工具栏 MATERIALS 组的 Library）：左侧材料列表 → 选中 → Add to
- * model：`genie.add_material(type='library', library=<名>)` + 默认拟合窗口
- * 400–800 nm 写进材料 meta；拟合结果在材料卡里看/重拟。
- * 同一弹窗：Delete（只删用户库；内置库只读）与 New material（手工录 n/k 进
- * `GENIE_HOME/library/`，唯一的新增入口）。
- * 列表数据 = worker `genie._material_library()` 的 matlib 事件（唯一来源，
- * 与脚本面同一条：库文件就是事实）。GUI 不算颜色以外的任何东西。
- * 材料卡的 n/k 图 = 公开读面 `genie.get('material.<name>', 'fit')`（Q139：
- * 与脚本读到的是同一份）；弹窗里未入模材料的原始表才走 `_material_points`。
- */
 "use strict";
 
 import { exec } from "../core/bus.js";
@@ -53,7 +41,6 @@ async function refreshRows() {
   return waitRows();
 }
 
-/* ── 小部件 ───────────────────────────────────────────────────── */
 function swatch(name) {
   const hex = "#" + matColor(name).toString(16).padStart(6, "0");
   const s = document.createElement("span");
@@ -95,13 +82,6 @@ function uniqueName(taken, base) {
   return base + "_" + i;
 }
 
-/* ── Library…（Q72 一个入口；Q73 两栏 + 右侧 n/k 数值面）──
- * 左：材料列表（名字 / 颜色 / 来源）→ 选中 → Add to model（主）/ Delete
- * （仅 user 行、二次确认）；New material 手工录入 → 用户库。
- * 右：选中材料的原始 n/k 数据表（波长 µm / n / k；各向异性按唯一轴分块）。
- * 列表 = worker 的 matlib 事件；数值 = `_material_points` 的 matfit 事件
- * （与卡片 / `get(…,'fit')` 同一份形状，Q139；库文件唯一真相，GUI 不算数）。
- * 双击行 = Add。 */
 let _libCtl = null;                      /* 打开的 Library 弹窗（matfit 到达时重绘） */
 
 export function openLibraryDialog() {
@@ -175,7 +155,7 @@ export function openLibraryDialog() {
     if (inp) inp.value = text;
   }
 
-  /* 末尾保底空行：最后一行有值就再长一行（表格"自动向下扩展"）。 */
+  // 末尾保底空行：最后一行有值就再长一行（表格"自动向下扩展"）。
   function ensureTrailingRow(tbody) {
     const rows = tbody.children;
     const last = rows[rows.length - 1];
@@ -185,8 +165,7 @@ export function openLibraryDialog() {
     if (filled) addEditRow(tbody);
   }
 
-  /* Excel 式块粘贴：从当前格开始铺，行列自动扩，已有值覆盖；单行/单列
-   * 一样按矩阵语义（一列多行 = 纵向）。单个值不拦截（走浏览器默认）。 */
+  // Excel 式块粘贴：从当前格开始铺，行列自动扩，已有值覆盖；单行/单列
   function bindPaste(table, tbody) {
     table.addEventListener("paste", (e) => {
       const txt = (e.clipboardData
@@ -221,7 +200,7 @@ export function openLibraryDialog() {
     return groups.length > 1 ? "anisotropic" : "isotropic";
   }
 
-  /* 查看 / 添加共用同一套排版：Name + Type + 7 列表。查看只读、添加可编。 */
+  // 查看 / 添加共用同一套排版：Name + Type + 7 列表。查看只读、添加可编。
   function renderDetail(mode) {
     editMode = mode === "edit";
     left.classList.toggle("locked", editMode);
@@ -273,7 +252,7 @@ export function openLibraryDialog() {
       for (let i = 0; i < 5; i++) addEditRow(tbody);
       bindPaste(table, tbody);
 
-      /* isotropic：ny/ky/nz/kz 只读灰显，镜像 nx/kx 的值（Q77）。 */
+      // isotropic：ny/ky/nz/kz 只读灰显，镜像 nx/kx 的值（Q77）。
       const lockIsoCols = (iso) => {
         for (const tr of tbody.children) {
           const ins = tr.querySelectorAll("input");
@@ -466,8 +445,7 @@ export function openLibraryDialog() {
     });
   }
 
-  /* 底部按钮行：浏览 = Delete / New material / Add to model；添加 =
-   * Cancel / Save new material。 */
+  // 底部按钮行：浏览 = Delete / New material / Add to model；添加 =
   function renderActs() {
     w.acts.innerHTML = "";
     if (editMode) {
@@ -498,18 +476,12 @@ export function openLibraryDialog() {
   return w;
 }
 
-/* ── 材料卡图（Q71/Q139）：拟合前 = 数据散点，拟合后 = 散点 + 拟合线 ──
- * 数据 = 公开读面 `genie.get('material.<name>', 'fit')` 的 matfit 事件
- * （与脚本读到的同一份 payload，按 name 缓存）；图只画事实，不猜。
- * 散点抽到 ≤600 点（Si 那种 4001 点全画会卡渲染）。 */
-const _fits = new Map();         // name → {params, fits: [...]}（Q139：
-                                 // 未拟合时 fits 条目无 *_fit 键）
+const _fits = new Map();
 
 function _close(a, b) {
   return Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
 }
 
-/* 缓存里的曲线只在参数与卡上 meta 完全一致时才算数（改参数 = 作废）。 */
 function _sameParams(p, meta) {
   if (!p || !meta) return false;
   const bandOk = Array.isArray(p.band) && p.band.length === 2
@@ -522,7 +494,7 @@ function _sameParams(p, meta) {
     && !!p.make_passive === !!meta.make_passive;
 }
 
-/* 卡上画什么：参数匹配的缓存 → 有曲线画线、没曲线画散点；还没到货 = null。 */
+// 卡上画什么：参数匹配的缓存 → 有曲线画线、没曲线画散点；还没到货 = null。
 export function materialPlot(name, meta) {
   const f = _fits.get(name);
   if (f && _sameParams(f.params, meta)) {
@@ -542,62 +514,39 @@ export function ingestMatfit(data) {
   }
 }
 
-/* 弹窗打开某材料时拉一次原始表（每个 name 一次）；exec 被丢就退避重试。 */
-const _libPending = new Set();
-const _libRetry = new Map();
-function requestLibraryPoints(name) {
-  const key = "lib:" + name;
-  if (_fits.has(key) || _libPending.has(name)) return;
-  const tries = _libRetry.get(name) || 0;
+// 两个拉取口共用：没到货就退避重试（最多 20 次，间隔 1s×2ⁿ，封顶 60s）。
+const _pending = new Set();
+const _retry = new Map();
+function _fetchRetry(key, code, arrived, retry) {
+  if (_pending.has(key)) return;
+  const tries = _retry.get(key) || 0;
   if (tries > 20) return;
-  _libPending.add(name);
-  exec("genie._material_points(" + py(name) + ")", { echo: false })
+  _pending.add(key);
+  exec(code, { echo: false })
     .catch(() => {})
     .finally(() => {
-      _libPending.delete(name);
-      if (!_fits.has(key)) {
-        _libRetry.set(name, tries + 1);
-        setTimeout(() => requestLibraryPoints(name),
-                   Math.min(1000 * 2 ** tries, 60000));
-      } else {
-        _libRetry.delete(name);
-      }
+      _pending.delete(key);
+      if (arrived()) { _retry.delete(key); return; }
+      _retry.set(key, tries + 1);
+      setTimeout(retry, Math.min(1000 * 2 ** tries, 60000));
     });
 }
 
-/* 打开库材卡时读一次 `get(…,'fit')`（每个 name 一次；只读、不重拟，worker
- * 回 matfit 事件后重画）。host 在 worker 忙时可能把 exec 静默丢弃（L-50）
- * ——没拿到数据就退避重试几次（总量有限，不无限打）。 */
-/* 卡片取数：缓存与卡上 meta 一致就不重读；参数改了（缓存作废）再读一次
- * ——worker 回的未拟合 payload 就是散点。 */
-const _pending = new Set();
-const _retry = new Map();
+/* 弹窗打开某材料时拉一次原始表（每个 name 一次）；exec 被丢就退避重试。 */
+function requestLibraryPoints(name) {
+  const key = "lib:" + name;
+  if (_fits.has(key)) return;
+  _fetchRetry(key, "genie._material_points(" + py(name) + ")", () => _fits.has(key),
+    () => requestLibraryPoints(name));
+}
+
 export function requestMaterialFit(name, meta, addr) {
   const f = _fits.get(name);
   if (f && _sameParams(f.params, meta)) return;
-  if (_pending.has(name)) return;
-  const tries = _retry.get(name) || 0;
-  if (tries > 20) return;
-  _pending.add(name);
-  exec("genie.get(" + py(addr || ("material." + name)) + ", 'fit')",
-       { echo: false })
-    .catch(() => {})
-    .finally(() => {
-      _pending.delete(name);
-      const now = _fits.get(name);
-      if (!(now && _sameParams(now.params, meta))) {
-        _retry.set(name, tries + 1);
-        setTimeout(() => requestMaterialFit(name, meta, addr),
-                   Math.min(1000 * 2 ** tries, 60000));
-      } else {
-        _retry.delete(name);
-      }
-    });
+  _fetchRetry(name, "genie.get(" + py(addr || ("material." + name)) + ", 'fit')",
+    () => { const now = _fits.get(name); return !!(now && _sameParams(now.params, meta)); },
+    () => requestMaterialFit(name, meta, addr));
 }
-
-/* ── 拟合图（Q86）：每唯一轴一块，块内 n | k 两栏并排；共享 x 轴
- * （波长 nm，刻度规整）；交互 = 滚轮缩放（以光标为中心）/ 拖拽平移 /
- * 双击复位，事件挂在 host 上（重画只换 innerHTML，不重复绑定）。 */
 
 function _fmtTick(v) {
   if (!Number.isFinite(v)) return "";
@@ -622,30 +571,23 @@ function _ticks(lo, hi, n) {
 
 let _plotSeq = 0;
 
+// 图版式（像素）：n 上 k 下两面板，左边留刻度与栏名。
+const PLOT = { H: 400, L: 46, R: 10, T: 12, B: 28, GAPY: 28 };
+const PANEL_H = (PLOT.H - PLOT.T - PLOT.B - PLOT.GAPY) / 2;
+
+// ε = (n+ik)² → ε′ = n²−k²、ε″ = 2nk（与拟合同一口径）；缺 k 的点按 0。
+const _epsRe = (ns, ks) => ns.map((n, i) => { const k = ks[i] ?? 0; return n * n - k * k; });
+const _epsIm = (ns, ks) => ns.map((n, i) => { const k = ks[i] ?? 0; return 2 * n * k; });
+
 function _blockSvg(f, mode, view, W, quantity) {
-  const H = 400, L = 46, R = 10, T = 12, B = 28, GAPY = 28;
-  const pw = W - L - R;
-  const panelH = (H - T - B - GAPY) / 2;
+  const { H, L, T, B, GAPY } = PLOT;
+  const pw = W - L - PLOT.R;
+  const panelH = PANEL_H;
   const xs = (f.wl || []).map((v) => v * 1e9);
   const isFit = mode === "fit";
   const perm = quantity === "permittivity";
-  /* permittivity 视图：ε = (n+ik)² → ε′ = n²−k²，ε″ = 2nk（与拟合同一口径） */
-  const eR = (f.n || []).map((n, i) => {
-    const k = (f.k || [])[i] ?? 0;
-    return n * n - k * k;
-  });
-  const eI = (f.n || []).map((n, i) => {
-    const k = (f.k || [])[i] ?? 0;
-    return 2 * n * k;
-  });
-  const eRf = (f.n_fit || []).map((n, i) => {
-    const k = (f.k_fit || [])[i] ?? 0;
-    return n * n - k * k;
-  });
-  const eIf = (f.n_fit || []).map((n, i) => {
-    const k = (f.k_fit || [])[i] ?? 0;
-    return 2 * n * k;
-  });
+  const eR = _epsRe(f.n || [], f.k || []), eI = _epsIm(f.n || [], f.k || []);
+  const eRf = _epsRe(f.n_fit || [], f.k_fit || []), eIf = _epsIm(f.n_fit || [], f.k_fit || []);
   const cols = [
     { label: "n", vals: f.n || [], fits: isFit ? (f.n_fit || null) : null,
       y0: T, xr: view.xn, yz: view.yn },
@@ -742,8 +684,7 @@ export function plotSvg(fits, mode, band, view, width, quantity) {
   return parts.join("");
 }
 
-/* 交互（Q96）：n（上）/ k（下）两面板各自 x 范围与 y 缩放；滚轮 / 框选只
- * 作用光标（框）所在面板；双击复位。 */
+// 交互（Q96）：n（上）/ k（下）两面板各自 x 范围与 y 缩放；滚轮 / 框选只
 export function bindPlot(host, plot) {
   if (!host || host.dataset.plotBound) return;
   host.dataset.plotBound = "1";
@@ -767,18 +708,18 @@ export function bindPlot(host, plot) {
     const r = svg.getBoundingClientRect();
     return { r, scale: (W || 520) / r.width };
   };
-  const G = { L: 46, PW: W - 56, H: 400, T: 12, B: 28, GAPY: 28 };
+  const G = { L: PLOT.L, PW: W - PLOT.L - PLOT.R };
   const ro = new ResizeObserver(() => {
     const w = measure();
     if (Math.abs(w - W) > 2) {
       W = w;
-      G.PW = w - 56;
+      G.PW = w - PLOT.L - PLOT.R;
       redraw();
     }
   });
   ro.observe(host);
-  const panelH = (G.H - G.T - G.B - G.GAPY) / 2;
-  const NY0 = G.T, KY0 = G.T + panelH + G.GAPY;
+  const panelH = PANEL_H;
+  const NY0 = PLOT.T, KY0 = PLOT.T + panelH + PLOT.GAPY;
   let sel = null;
   const clearSel = () => {
     if (sel && sel.box && sel.box.parentNode) sel.box.parentNode.removeChild(sel.box);
@@ -832,7 +773,7 @@ export function bindPlot(host, plot) {
       if (c === "n") view.yn = yr;
       else view.yk = yr;
     };
-    /* 只缩框中心所在的面板（框边缘擦到另一面板不算）。 */
+    // 只缩框中心所在的面板（框边缘擦到另一面板不算）。
     const gyMid = (gy + gy2) / 2;
     if (gyMid >= NY0 && gyMid <= NY0 + panelH) setCol("n");
     else if (gyMid >= KY0 && gyMid <= KY0 + panelH) setCol("k");

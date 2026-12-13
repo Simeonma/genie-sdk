@@ -1,4 +1,4 @@
-import { $ } from "./util.js";
+import { $, el } from "./util.js";
 import { toast } from "./state.js";
 import { termExec } from "./term.js";
 export async function runScript() {
@@ -23,7 +23,7 @@ export const PY_HL_RE = new RegExp([
   "(@[A-Za-z_][\\w.]*)",                                   // 5 decorator
 ].join("|"), "g");
 
-/* 把源码渲染进 <pre> 镜像层（DOM 节点拼装，零 innerHTML） */
+// 把源码渲染进 <pre> 镜像层（DOM 节点拼装，零 innerHTML）
 export function renderPythonHighlight(pre, code) {
   if (!pre) return;
   const frag = document.createDocumentFragment();
@@ -32,11 +32,8 @@ export function renderPythonHighlight(pre, code) {
   let m;
   while ((m = PY_HL_RE.exec(code)) !== null) {
     if (m.index > last) frag.appendChild(document.createTextNode(code.slice(last, m.index)));
-    const span = document.createElement("span");
-    span.className = m[1] ? "py-cmt" : m[2] ? "py-str" : m[3] ? "py-kw"
-      : m[4] ? "py-num" : "py-dec";
-    span.textContent = m[0];
-    frag.appendChild(span);
+    frag.appendChild(el("span", m[1] ? "py-cmt" : m[2] ? "py-str" : m[3] ? "py-kw"
+      : m[4] ? "py-num" : "py-dec", m[0]));
     last = m.index + m[0].length;
     if (m[0].length === 0) PY_HL_RE.lastIndex++;   // 防零宽死循环
   }

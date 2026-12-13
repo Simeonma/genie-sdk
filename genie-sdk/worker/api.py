@@ -1,40 +1,4 @@
-"""genie.worker.api — the unified user surface (Q25 / Q54 / docs/API-STYLE.md).
-
-One address grammar, one write verb, one read verb:
-
-    genie.add_parameter / add_material / add_geometry / add_attribute /
-    add_analysis / add_sweep / add_structure / add_solver /
-    <solver>.add_source / add_monitor / add_mesh
-    genie.set(addr, **fields)           # the ONLY write channel
-    genie.get(addr[, field])            # the ONLY read verb — two tables
-    genie.remove(addr)
-    genie.fit_material(name)            # explicit library fit
-    genie.run_fdtd() / run_mode(name) / build_fdtd() / build_structure(name) /
-    run_sweep(name) / run_analysis(name)
-    genie.save(path=None) / open(path)
-
-``get`` is **ambidextrous**: the field is looked up in the object's config
-fields (the live model) first, then in its **result members** (the
-``.gensim``) — results attach to the object that produced them:
-
-    genie.get('fdtd.tr')               # config snapshot (dict)
-    genie.get('fdtd.tr', 'freq_center')# config field (live model)
-    genie.get('fdtd.tr', 'Ex')         # result field (the .gensim h5)
-    genie.get('fdtd.tr', 'result')     # the whole domain object
-    genie.get('fdtd.tr', 'expansion')  # the mode-expansion result
-    genie.get('mode', 'modes')         # mode solver: ModeSweepResult
-    genie.get('analysis.Q', 'output')  # analysis: the Dataset output (h5 /3)
-
-The two tables are disjoint by naming guard (config names vs physics
-component names); a miss on both is one line listing both tables.
-
-Addresses are ``<family>.<name>`` for top-level objects, ``<solver>`` for a
-solver itself, ``<solver>.<name>`` for its children (sources, monitors,
-mesh objects; one shared namespace per solver), and ``global_source`` for
-the document-level global source singleton (Q50). Q30: the base grid
-dx/dy/dz lives on the solver's domain; ``add_mesh`` creates named
-refinement boxes.
-"""
+'genie.worker.api — the unified user surface (Q25 / Q54 / docs/API-STYLE.md).'
 from __future__ import annotations
 
 import copy
@@ -52,10 +16,10 @@ from genie.core import material as core_material
 from genie.core import results as core_results
 from genie.core import structurelib as core_structurelib
 from genie.core.model import Model
-from genie.core.model.draft import digest
 from genie.net import GenieJobError
 
 from . import analysis, chain, structure as structure_mod, sweep as sweep_mod
+from .recipe import compose_script, parse_entry
 from .chain import (ROW_ANALYSIS_FAILED, ROW_CANCELED, ROW_DONE, ROW_FAILED,
                     ROW_SUBMIT_ONE)
 from genie.net import TERMINAL_OK
@@ -67,11 +31,6 @@ _SEG = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 _FAMILIES = ("parameter", "material", "geometry", "attribute", "analysis",
              "sweep", "structure")
 
-#: Target kinds that shape the **model** (Q134): while a live result is
-#: bound to the model these are locked — `get('fdtd.refl')` reads results
-#: through model objects, so the model must stay the one the result was
-#: computed from. Analysis (re-working stored results), sweep definitions
-#: and structures stay open. Key = `genie.switch_to_edit()`.
 _MODEL_KINDS = frozenset({"parameter", "material", "geometry", "attribute",
                            "solver", "source", "monitor", "mesh",
                            "global_source", "global_monitor"})
@@ -79,22 +38,15 @@ _MODEL_KINDS = frozenset({"parameter", "material", "geometry", "attribute",
 #: material types accepted by ``add_material`` (wire type in parentheses)
 _MAT_TYPES = {"const": "const", "lorentz": "lorentz", "library": "lorentz"}
 
-#: attribute types accepted by ``add_attribute`` (one path: named frame)
-_ATTR_TYPES = {"matrix_frame"}
+#: accepted types per creation verb (the wire kind carries the same name)
+_TYPES = {
+    "geometry": {"box", "sphere", "cylinder", "ngon_z", "polygon_z",
+                 "ellipse_z", "ring_z"},
+    "attribute": {"matrix_frame"},
+    "source": {"plane_wave", "soft_source", "gaussian_beam", "mode"},
+    "monitor": {"time", "freq", "index"},
+}
 
-#: geometry types → wire kinds (same name on both sides)
-_GEO_TYPES = {"box", "sphere", "cylinder", "ngon_z", "polygon_z",
-              "ellipse_z", "ring_z"}
-
-#: source / monitor types → wire kinds
-_SRC_TYPES = {"plane_wave", "soft_source", "gaussian_beam", "mode"}
-_MON_TYPES = {"time", "freq", "index"}
-
-#: solver-flattened fields: user name → (section, wire field). Q30: the
-#: base grid dx/dy/dz lives on domain; the caps (max_refinement /
-#: min_cells) are deleted from the language. Q31: per-axis spacing
-#: tables (mutually exclusive with dx — auto_grid writes them).
-#: 放置词汇 v2（2.0.6a1）：x/y/z_range → center + size（站长拍断代）。
 _SOLVER_FIELDS = {
     "center": ("domain", "center"), "size": ("domain", "size"),
     "total_time": ("domain", "total_time"),
@@ -105,16 +57,32 @@ _SOLVER_FIELDS = {
     "z_spacing": ("domain", "z_spacing"),
 }
 
-#: temporal source/monitor 别名层已删（2026-12-01 词汇统一）：freq_center
-#: / freq_bw / freq_n 就是 wire 本名——此前 freq(=center)/bandwidth 与
-#: monitor 嵌套 freq={center,bw,n} 的三套拼法全部收敛到这一套。
+def _check_type(kind, type):
+    if type not in _TYPES[kind]:
+        raise ValueError(
+            f"{kind} type {type!r} is invalid (expected: "
+            f"{', '.join(sorted(_TYPES[kind]))})")
 
-_SEVERITY = "error"
+def _auto_name(base, taken) -> str:
+    name, i = base, 1
+    while name in taken:
+        i += 1
+        name = f"{base}_{i}"
+    return name
 
+def _unique_tables(tables) -> "list[tuple[list, tuple]]":
+    groups = []
+    for ax in ("x", "y", "z"):
+        tab = tables[ax]
+        for axes, owner in groups:
+            if owner is tab:
+                axes.append(ax)
+                break
+        else:
+            groups.append(([ax], tab))
+    return groups
 
 class _Target:
-    """One resolved address: kind + the thing + how to read/write its fields."""
-
     __slots__ = ("kind", "family", "name", "obj", "solver")
 
     def __init__(self, kind, family, name, obj=None, solver=None):
@@ -132,49 +100,27 @@ class _Target:
             return f"{self.family}.{self.name}"
         return self.name
 
-
 def library_groups(name, user_dir):
-    """Library name → the raw n-k data grouped by **unique table**
-    (iso = one group owning x/y/z; uniaxial = two; biaxial = three —
-    Q39 identity de-dup). The one grouping for every material read:
-    ``[{axes, wl, n, k}]``, lists of floats, metres."""
-    tables = core_material._load_axes(name, user_dir=user_dir)
-    groups: list = []
-    seen: dict = {}
-    for ax in ("x", "y", "z"):
-        tab = tables[ax]
-        if id(tab) not in seen:
-            seen[id(tab)] = len(groups)
-            groups.append({"axes": [ax], "wl": [float(x) for x in tab[0]],
-                           "n": [float(x) for x in tab[1]],
-                           "k": [float(x) for x in tab[2]]})
-        else:
-            groups[seen[id(tab)]]["axes"].append(ax)
-    return groups
-
+    'Library name → the raw n-k data grouped by **unique table** (iso = one group owning x/y/z; uniaxial = two; biaxial = three — Q39 identity de-dup).'
+    return [{"axes": axes,
+             "wl": [float(x) for x in tab[0]],
+             "n": [float(x) for x in tab[1]],
+             "k": [float(x) for x in tab[2]]}
+            for axes, tab in _unique_tables(
+                core_material._load_axes(name, user_dir=user_dir))]
 
 def fit_params(meta):
-    """The knobs a fit ran with (the ``params`` half of the payload)."""
+    'The knobs a fit ran with (the ``params`` half of the payload).'
     band = meta.get("band")
     return {
         "band": [float(band[0]), float(band[1])] if band else None,
         "tolerance": float(meta.get("tolerance", 0.1)),
         "max_poles": int(meta.get("max_poles", 10)),
-        "make_passive": bool(meta.get("make_passive", False)),
+        "make_passive": bool(meta.get("make_passive", True)),
     }
 
-
 def fit_payload(name, groups, meta):
-    """(name, [(axes, NKFit)], meta) → the ``matfit`` event payload —
-    the one shape behind the material card's plot **and** the public
-    read ``get(addr, "fit")`` (Q139: GUI and API are the same surface).
-
-    Every unique table gets
-    ``{axes, band, n_poles, tolerance, summary, quality, warnings,
-    wl/n/k (raw data inside the band), wl_fit/n_fit/k_fit (dense grid)}``
-    plus the knobs it ran with in ``params`` — the GUI draws the plot
-    from this one payload and never fits a second time for it.
-    """
+    '(name, [(axes, NKFit)], meta) → the ``matfit`` event payload — the one shape behind the material card\'s plot **and** the public read ``get(addr, "fit")`` …'
     fits = []
     for axes, fit in groups:
         raw = fit.curve()
@@ -202,10 +148,8 @@ def fit_payload(name, groups, meta):
         "fits": fits,
     }
 
-
 class Surface:
-    """The user-facing surface bound to one model + session env."""
-
+    'The user-facing surface bound to one model + session env.'
     __slots__ = ("_model", "_env", "_state")
 
     def __init__(self, model, env):
@@ -243,7 +187,6 @@ class Surface:
                 "monitor singleton")
 
     def _family_members(self, family):
-        """family → {name: obj/tuple} (live view)."""
         m = self._model
         if family == "parameter":
             return {k: ("parameter", k) for k in m.parameters}
@@ -264,7 +207,6 @@ class Surface:
         return {}
 
     def _solver_children(self, solver):
-        """solver → {name: _Target} for sources / monitors / mesh objects."""
         env = self._model.envelope(solver)
         out = {}
         src = getattr(env, "_source", None)
@@ -275,14 +217,13 @@ class Surface:
         if mon is not None:
             for it in mon:
                 out[it.name] = _Target("monitor", solver, it.name, it, solver)
-        meshes = getattr(env, "meshes", None)     # fdtd + mode (Q30)
+        meshes = getattr(env, "meshes", None)
         if meshes is not None:
             for it in meshes._items:
                 out[it.name] = _Target("mesh", solver, it.name, it, solver)
         return out
 
     def _all_candidates(self):
-        """{short name: [_Target, ...]} across every family + solver child."""
         cands: dict = {}
 
         def push(t):
@@ -298,10 +239,6 @@ class Surface:
         return cands
 
     def _guard_result_bound(self) -> None:
-        """Q134: model writes are refused while a live result is bound to
-        the model (archive.binds_result over the document's run history —
-        read on every write, no cache: a stale cache once let the first
-        write after a run slip through). The key is `genie.switch_to_edit()`."""
         doc = getattr(self._env, "doc_path", None)
         if doc and os.path.isfile(doc) and chain.has_live_result(doc):
             raise RuntimeError(
@@ -357,7 +294,7 @@ class Surface:
 
     def _ensure_free(self, name, family):
         if family not in ("analysis", "sweep", "structure"):
-            self._guard_result_bound()           # Q134: adding reshapes the model
+            self._guard_result_bound()
         self._check_name(name)
         if name in self._family_members(family):
             raise ValueError(f"{family}.{name} already exists")
@@ -395,32 +332,21 @@ class Surface:
 
     def add_geometry(self, name, type):  # noqa: A002
         self._ensure_free(name, "geometry")
-        if type not in _GEO_TYPES:
-            raise ValueError(
-                f"geometry type {type!r} is invalid (expected: "
-                f"{', '.join(sorted(_GEO_TYPES))})")
+        _check_type("geometry", type)
         self._model.geometry.add(type, name)
         self._tag_owner("geometry", name)
         return f"geometry.{name}"
 
     def add_attribute(self, name, type="matrix_frame"):  # noqa: A002
-        """Named, reusable object attribute (today: ``matrix_frame``)."""
+        'Named, reusable object attribute (today: ``matrix_frame``).'
         self._ensure_free(name, "attribute")
-        if type not in _ATTR_TYPES:
-            raise ValueError(
-                f"attribute type {type!r} is invalid (expected: "
-                f"{', '.join(sorted(_ATTR_TYPES))})")
+        _check_type("attribute", type)
         self._model.attributes.add(type, name)
         return f"attribute.{name}"
 
     def add_analysis(self, name=None):
         if name is None:                       # GUI 便利：分析/分析_2 …
-            taken = self._env.analysis
-            name = "analysis"
-            i = 1
-            while name in taken:
-                i += 1
-                name = f"analysis_{i}"
+            name = _auto_name("analysis", self._env.analysis)
         self._ensure_free(name, "analysis")
         analysis.add_verb(self._env, name)          # creates the empty recipe
         return f"analysis.{name}"
@@ -429,14 +355,10 @@ class Surface:
         self._ensure_free(name, "sweep")
         self._env.sweeps[name] = {"parameters": {}, "mode": "product",
                                   "n_gpu": None, "on_failure": "continue"}
-        sweep_mod.sync_sweeps(self._env)
+        chain.sync_member(self._env, archive.write_sweeps, self._env.sweeps)
         return f"sweep.{name}"
 
     def _tag_owner(self, family, name):
-        """Q12 owner accounting: while a structure build runs
-        (``env._structure_ctx``), every geometry / material the add verbs
-        create is stamped with the active structure's name — the foreign
-        key on the child (rebuild = delete same-owner + regenerate)."""
         owner = getattr(self._env, structure_mod.CTX_ATTR, None)
         if owner is None:
             return
@@ -445,10 +367,7 @@ class Surface:
             item.owner = owner
 
     def add_structure(self, name=None, *, library=None):
-        """Q12：建结构组条目。``library`` 给定时从随包库导入（清单 =
-        默认 inputs；脚本是**纯脚本正文**——直接跑，无 def 包裹；装齐即
-        build）。省 name = 自动名（structure / structure_2 …）。先解析
-        库条目、后动注册表——未知库名不留半条目。"""
+        'Q12：建结构组条目。``library`` 给定时从随包库导入（清单 = 默认 inputs；脚本是**纯脚本正文**——直接跑，无 def 包裹；装齐即 build）。省 name = 自动名（structure / structure_2 …）。先解析 库条目、后动注册表——未知库名不留半条目。'
         entry = None
         if library is not None:
             if name is not None and name != library:
@@ -458,25 +377,20 @@ class Surface:
             name = library
             entry = core_structurelib.load_structure_entry(library)
         if name is None:                     # GUI 便利：structure/structure_2 …
-            taken = self._env.structures
-            name = "structure"
-            i = 1
-            while name in taken:
-                i += 1
-                name = f"structure_{i}"
+            name = _auto_name("structure", self._env.structures)
         self._ensure_free(name, "structure")
         structure_mod.add_verb(self._env, name)
         if entry is not None:
-            parsed = structure_mod.parse_entry(entry["script"], name)
+            parsed = parse_entry(entry["script"], name)
             self._env.structures[name]["script"] = entry["script"]
             self._env.structures[name]["inputs"] = {
                 p: entry["inputs"].get(p) for p in parsed["params"]}
-            structure_mod.sync_structures(self._env)
+            chain.sync_member(self._env, archive.write_structures, self._env.structures)
             structure_mod.build(self._env, name)
         return f"structure.{name}"
 
     def add_solver(self, name=None, type=None):  # noqa: A002
-        self._guard_result_bound()               # Q134
+        self._guard_result_bound()
         type = type or name
         if type not in ("fdtd", "mode"):
             raise ValueError(f"solver type {type!r} is invalid (expected: "
@@ -485,32 +399,20 @@ class Surface:
             # GUI buttons / 终端便利：省 name = 自动唯一实例名
             # (mode, mode_2, mode_3, ...) — the naming rule lives here,
             # not in the caller.
-            taken = self._model._solvers
-            name = type
-            i = 1
-            while name in taken:
-                i += 1
-                name = f"{type}_{i}"
+            name = _auto_name(type, self._model._solvers)
         self._check_name(name)
         self._model.add_solver(name, type)
         return name
-
-    def solver(self, name):
-        """The solver-child creation handle (``genie.fdtd.add_source(...)``)."""
-        return _SolverChildren(self, name)
 
     # ══════════════════════════════════════════════════════════════
     # the single write channel
     # ══════════════════════════════════════════════════════════════
 
     def set(self, addr, **fields):
-        """The one write channel: keyword fields (Q139 — the whole-node
-        material exception is retired with the research verbs; a library
-        material's poles are the fit's business, a hand-built one takes
-        ``poles=[genie.Drude(...), genie.Lorentz(...)]`` like any field)."""
+        "The one write channel: keyword fields (Q139 — the whole-node material exception is retired with the research verbs; a library material's poles are the fit's …"
         t = self._resolve(addr)
         if t.kind in _MODEL_KINDS:
-            self._guard_result_bound()           # Q134: writes only
+            self._guard_result_bound()
         if not fields:
             raise ValueError(f"set({addr!r}): no fields given")
         writer = getattr(self, f"_set_{t.kind}")
@@ -527,16 +429,9 @@ class Surface:
                 f"{t.addr()}.value: expected a number or an expression "
                 f"string, got {type(val).__name__}")
         self._model.parameters[t.name] = val
-        # 参数写的伴生重建（2026-12-01 站长拍）：结构输入的表达式引用
-        # 参数表，值变了结构要重跑（rebuild_all 全量、失败记 status 不炸）。
         structure_mod.rebuild_all(self._env)
 
     def _set_global_source(self, t, fields):
-        """The document-level global source values: the genuinely shared trio
-        (freq_center / freq_bw / delay — 2026-12-01 词汇统一). Which sources
-        follow it is each source's own ``use_global`` slot; ``phase`` /
-        ``amplitude`` are per-source properties and stay on the source
-        (2026-11-30 站长两拍)."""
         self._only(t, fields, {"freq_center", "freq_bw", "delay"})
         gs = self._model._global_source
         for k, v in fields.items():
@@ -547,11 +442,6 @@ class Surface:
             gs[k] = v
 
     def _set_global_monitor(self, t, fields):
-        """The document-level global monitor values (B 案, 2026-11-28):
-        measurement spectrum + point count + apodize. Followership is each
-        freq monitor's own ``use_global`` slot (2026-11-30 站长拍).
-        ``spectrum_from_source``（拍 A，同日）：布尔——成员频段跟
-        global_source 走（默认 on = 借源侧频段）。"""
         self._only(t, fields, {"freq_center", "freq_bw", "freq_n", "apodize",
                                "spectrum_from_source"})
         gm = self._model._global_monitor
@@ -599,7 +489,7 @@ class Surface:
                             f"n-k library")
                 meta[k] = v
                 meta["quality"] = None          # invalidate the fit
-                meta.pop("fits", None)          # …and its curves (Q139)
+                meta.pop("fits", None)
                 continue
             setattr(draft, k, v)
 
@@ -619,35 +509,22 @@ class Surface:
                         f"(existing: {self._names_hint(self._family_members('attribute'))})")
             setattr(draft, k, v)
 
-    def _set_attribute(self, t, fields):
+    def _set_fields(self, t, fields):
         draft = t.obj
         self._only(t, fields, set(type(draft).model_fields))
         for k, v in fields.items():
             setattr(draft, k, v)
 
+    _set_attribute = _set_source = _set_mesh = _set_fields
+
     def _set_solver(self, t, fields):
         env = t.obj
         for k, v in fields.items():
             if k == "name":
-                # 名字是字段（身份是 id，2026-11-25）：改名走同一条写通道
                 self._model.rename_solver(t.name, v)
                 continue
             if "." in k:                  # nested path (GUI boundary edits)
-                node, attr = env, None
-                parts = k.split(".")
-                for part in parts[:-1]:
-                    if isinstance(node, dict):
-                        node = node.setdefault(part, {})
-                    else:
-                        node = getattr(node, part)
-                        if node is None:
-                            raise ValueError(f"{t.addr()}.{k}: no parent "
-                                             f"object {part!r}")
-                attr = parts[-1]
-                if isinstance(node, dict):
-                    node[attr] = v
-                else:
-                    setattr(node, attr, v)
+                self._set_path(t, env, k, v)
                 continue
             if hasattr(env, "_FIELDS") and k in env._FIELDS:
                 # 包络自有字段优先（mode：boundary 在 ModeConfigSpec 顶层，
@@ -666,23 +543,24 @@ class Surface:
                 f"unknown field {k!r} on solver {t.addr()!r} — fields: "
                 f"{', '.join(sorted(_SOLVER_FIELDS))} (or a dotted path)")
 
-    #: 写这些字段 = source 要自己的时域值 → 退出全局继承（GUI 同语义：
-    #: Use global on 时 Spectrum/Temporal 表不渲染，能编就是独立态）。
-    #: 2026-12-01 词汇统一：freq_center/freq_bw 即 wire 本名——别名层
-    #: （freq/bandwidth → wire）已随统一删除，一条路。
-    _TEMPORAL_FIELDS = {"freq_center", "freq_bw", "delay", "phase",
-                        "amplitude"}
-
-    def _set_source(self, t, fields):
-        draft = t.obj
-        self._only(t, fields, set(type(draft).model_fields))
-        for k, v in fields.items():
-            setattr(draft, k, v)
+    @staticmethod
+    def _set_path(t, node, k, v):
+        parts = k.split(".")
+        for part in parts[:-1]:
+            if isinstance(node, dict):
+                node = node.setdefault(part, {})
+            else:
+                node = getattr(node, part)
+                if node is None:
+                    raise ValueError(f"{t.addr()}.{k}: no parent "
+                                     f"object {part!r}")
+        if isinstance(node, dict):
+            node[parts[-1]] = v
+        else:
+            setattr(node, parts[-1], v)
 
     def _set_monitor(self, t, fields):
         draft = t.obj
-        # freq_center/freq_bw/freq_n 即 wire 平铺本名（2026-12-01 统一；
-        #: 此前的 _MON_BAND 别名 + 嵌套 freq dict 合并已删）
         self._only(t, fields, set(type(draft).model_fields))
         from ..core.model.handle import ModeEnvelope
         for k, v in fields.items():
@@ -694,7 +572,7 @@ class Surface:
                 if not isinstance(env, ModeEnvelope):
                     raise ValueError(
                         f"mode_expansion.mode_solver={name!r} is kind "
-                        f"{getattr(env, 'kind', 'fdtd')!r}, not 'mode'")
+                        f"{env.kind!r}, not 'mode'")
                 extra = set(ref) - {"mode_solver", "freq"}
                 if extra:
                     raise ValueError(
@@ -714,40 +592,29 @@ class Surface:
             if draft.id in ids:
                 gm["monitors"] = [x for x in ids if x != draft.id]
 
-    def _set_mesh(self, t, fields):
-        draft = t.obj
-        self._only(t, fields, set(type(draft).model_fields))
-        for k, v in fields.items():
-            setattr(draft, k, v)
-
     def _set_analysis(self, t, fields):
-        """分析写通道（Q67：与结构组同形——签名 = 输入表，值住文档）：
-        ``script=<文本或 .py 路径>``（整份函数导入，门在此）；其余键 = 输入
-        值（名必须在签名里，未知名一句话拒）。写不跑——产物是档案，不是
-        模型状态。"""
         fields = dict(fields)
         val = fields.pop("script", None)
         if val is not None:
             if not isinstance(val, str) or not val.strip():
                 raise ValueError(f"{t.addr()}.script: expected source text "
                                  f"or a .py file path")
-            code, src = val, None
-            if "\n" not in val and val.endswith(".py"):
-                if not Path(val).is_file():
-                    raise ValueError(
-                        f"{t.addr()}.script: cannot read analysis script "
-                        f"file {val!r}")
-                code = Path(val).read_text(encoding="utf-8")
-                src = val
+            code, src = self._script_text(t.addr(), val, "analysis")
             analysis.set_code(self._env, t.name, code, src)
             self._state.setdefault("sources", {})[t.name] = src
         if fields:
             analysis.set_inputs(self._env, t.name, fields)
 
+    @staticmethod
+    def _script_text(addr, val, kind):
+        if "\n" not in val and val.endswith(".py"):
+            if not Path(val).is_file():
+                raise ValueError(
+                    f"{addr}.script: cannot read {kind} script file {val!r}")
+            return Path(val).read_text(encoding="utf-8"), val
+        return val, None
+
     def _set_sweep(self, t, fields):
-        """定义字段写腿（parameters / mode / n_gpu / on_failure）+ **改名**
-        （``name=``，2026-12-01 站长拍：树上双击改——与其余对象同一条
-        ``set(addr, name=…)`` 通道，名字规则复用 add 的同一个校验器）。"""
         self._only(t, fields, {"parameters", "mode", "n_gpu", "on_failure",
                               "name"})
         rec = dict(self._env.sweeps[t.name])
@@ -780,20 +647,9 @@ class Surface:
                 self._env.sweeps.pop(t.name, None)
                 name = nn
         self._env.sweeps[name] = rec
-        sweep_mod.sync_sweeps(self._env)
+        chain.sync_member(self._env, archive.write_sweeps, self._env.sweeps)
 
     def _set_structure(self, t, fields):
-        """Q12 写通道（A 案：档内是**完整函数文本**）：
-
-        - ``script=<文本或 .py 路径>``：整份函数导入（头部的参数表回填
-          输入表；已有同名输入值保留，新参数置 None=未填）；
-        - ``body=<函数体文本>``：GUI 脚本格的写腿——按**当前输入表**的
-          参数重写函数头，只换体；
-        - ``<param>=<值>``：写参数值（参数名 = 函数头形参，不一致即
-          重写头部）；``None`` = 删除该参数（头部随之收缩）。
-
-        写即重建：script 非空即 build（缺值=None 的参数 quiet 拒绝——
-        见 structure.build）。"""
         entry = self._env.structures[t.name]
         fields = dict(fields)
         if "name" in fields:
@@ -803,43 +659,11 @@ class Surface:
                     f"{t.addr()}.name: invalid structure name {new!r} "
                     f"(letters / digits / '_' / '-' only, no '.')")
             if new != t.name:
-                if new in self._env.structures:
-                    raise ValueError(
-                        f"structure {new!r} already exists")
-                code = entry.get("script") or ""
-                if code:
-                    parsed = structure_mod.parse_entry(code, t.name)
-                    entry["script"] = structure_mod.compose_script(
-                        new, list(entry.get("inputs") or {}),
-                        parsed["body"])
-                # 产物的 owner = 结构名（外键在子侧）——改名即同时改外键，
-                # 否则重跑找不到旧产物、remove 也删不干净
-                for coll in (self._model._geometry, self._model._materials):
-                    for it in coll:
-                        if getattr(it, "owner", None) == t.name:
-                            it.owner = new
-                self._env.structures[new] = entry
-                del self._env.structures[t.name]
-                status = self._env.structure_status or {}
-                if t.name in status:
-                    status[new] = status.pop(t.name)
-                log = self._env.structure_log or {}
-                if t.name in log:
-                    log[new] = log.pop(t.name)
-                structure_mod.sync_structures(self._env)
-                if entry.get("script"):
-                    structure_mod.build(self._env, new)
+                self._rename_structure(t, entry, new)
                 return f"structure.{new}"
         pos = fields.pop("position", None)
         if pos is not None:
-            ok = (isinstance(pos, (list, tuple)) and len(pos) == 3
-                  and all(isinstance(v, (int, float))
-                          and not isinstance(v, bool) for v in pos))
-            if not ok:
-                raise ValueError(
-                    f"{t.addr()}.position: expected [x, y, z] numbers in "
-                    f"metres, got {pos!r}")
-            entry["position"] = [float(v) for v in pos]
+            entry["position"] = self._position(t, pos)
         if "enabled" in fields:
             en = fields.pop("enabled")
             if en is not None and not isinstance(en, bool):
@@ -853,14 +677,8 @@ class Surface:
                 raise ValueError(
                     f"{t.addr()}.script: expected function text or a .py "
                     f"file path")
-            code = val
-            if "\n" not in val and val.endswith(".py"):
-                if not Path(val).is_file():
-                    raise ValueError(
-                        f"{t.addr()}.script: cannot read structure script "
-                        f"file {val!r}")
-                code = Path(val).read_text(encoding="utf-8")
-            parsed = structure_mod.parse_entry(code, t.name)
+            code, _ = self._script_text(t.addr(), val, "structure")
+            parsed = parse_entry(code, t.name)
             old = entry.get("inputs") or {}
             entry["script"] = code
             entry["inputs"] = {p: old.get(p) for p in parsed["params"]}
@@ -868,30 +686,11 @@ class Surface:
             body = fields.pop("body")
             if not isinstance(body, str):
                 raise ValueError(f"{t.addr()}.body: expected text")
-            params = list(entry.get("inputs") or {})
-            entry["script"] = structure_mod.compose_script(
-                t.name, params, body)
+            entry["script"] = compose_script(
+                t.name, list(entry.get("inputs") or {}), body)
         if fields:
-            for k in fields:
-                if not re.fullmatch(r"[A-Za-z_]\w*", k):
-                    raise ValueError(
-                        f"{t.addr()}.{k}: input names must be Python "
-                        f"identifiers (they become the function's "
-                        f"parameters)")
-            for k, v in fields.items():
-                if v is None:                 # None = 删除参数
-                    entry.setdefault("inputs", {}).pop(k, None)
-                    continue
-                if not isinstance(v, (str, bool, int, float, list, dict)):
-                    raise ValueError(
-                        f"{t.addr()}.{k}: input values must be scalar / "
-                        f"str / list / dict, got {type(v).__name__}")
-                entry.setdefault("inputs", {})[k] = v
-            if entry.get("script"):
-                parsed = structure_mod.parse_entry(entry["script"], t.name)
-                entry["script"] = structure_mod.compose_script(
-                    t.name, list(entry.get("inputs") or {}), parsed["body"])
-        structure_mod.sync_structures(self._env)
+            self._set_structure_inputs(t, entry, fields)
+        chain.sync_member(self._env, archive.write_structures, self._env.structures)
         if entry.get("script"):
             try:
                 structure_mod.build(self._env, t.name)
@@ -899,6 +698,65 @@ class Surface:
                 if "needs input(s)" not in str(e):
                     raise
                 # 缺值参数：只记账（表格逐行填值时不该每一步都报错）
+
+    def _rename_structure(self, t, entry, new):
+        if new in self._env.structures:
+            raise ValueError(
+                f"structure {new!r} already exists")
+        code = entry.get("script") or ""
+        if code:
+            parsed = parse_entry(code, t.name)
+            entry["script"] = compose_script(
+                new, list(entry.get("inputs") or {}), parsed["body"])
+        # 产物的 owner = 结构名（外键在子侧）——改名即同时改外键，
+        # 否则重跑找不到旧产物、remove 也删不干净
+        for coll in (self._model._geometry, self._model._materials):
+            for it in coll:
+                if getattr(it, "owner", None) == t.name:
+                    it.owner = new
+        self._env.structures[new] = entry
+        del self._env.structures[t.name]
+        status = self._env.structure_status or {}
+        if t.name in status:
+            status[new] = status.pop(t.name)
+        log = self._env.structure_log or {}
+        if t.name in log:
+            log[new] = log.pop(t.name)
+        chain.sync_member(self._env, archive.write_structures, self._env.structures)
+        if entry.get("script"):
+            structure_mod.build(self._env, new)
+
+    @staticmethod
+    def _position(t, pos):
+        ok = (isinstance(pos, (list, tuple)) and len(pos) == 3
+              and all(isinstance(v, (int, float))
+                      and not isinstance(v, bool) for v in pos))
+        if not ok:
+            raise ValueError(
+                f"{t.addr()}.position: expected [x, y, z] numbers in "
+                f"metres, got {pos!r}")
+        return [float(v) for v in pos]
+
+    def _set_structure_inputs(self, t, entry, fields):
+        for k in fields:
+            if not re.fullmatch(r"[A-Za-z_]\w*", k):
+                raise ValueError(
+                    f"{t.addr()}.{k}: input names must be Python "
+                    f"identifiers (they become the function's "
+                    f"parameters)")
+        for k, v in fields.items():
+            if v is None:                 # None = 删除参数
+                entry.setdefault("inputs", {}).pop(k, None)
+            elif not isinstance(v, (str, bool, int, float, list, dict)):
+                raise ValueError(
+                    f"{t.addr()}.{k}: input values must be scalar / "
+                    f"str / list / dict, got {type(v).__name__}")
+            else:
+                entry.setdefault("inputs", {})[k] = v
+        if entry.get("script"):
+            parsed = parse_entry(entry["script"], t.name)
+            entry["script"] = compose_script(
+                t.name, list(entry.get("inputs") or {}), parsed["body"])
 
     @staticmethod
     def _only(t, fields, allowed):
@@ -908,22 +766,12 @@ class Surface:
                 f"unknown field {bad[0]!r} on {t.kind} {t.addr()!r} — "
                 f"fields: {', '.join(sorted(allowed))}")
 
-    # ══════════════════════════════════════════════════════════════
-    # the single read verb (config fields + result members, Q54)
-    # ══════════════════════════════════════════════════════════════
-
     def get(self, addr, field=None):
-        """One read verb, two tables: the field is looked up in the
-        object's config fields (the live model) first, then in its result
-        members (the ``.gensim``) — results attach to the object that
-        produced them. A miss on both is one line listing both tables."""
+        "One read verb, two tables: the field is looked up in the object's config fields (the live model) first, then in its result members (the ``.gensim``) — results …"
         t = self._resolve(addr)
         snap = getattr(self, f"_get_{t.kind}")(t)
         if field is None:
             return snap
-        # 标量快照（参数值 = np.float64 等）没有容器语义——`field in snap`
-        # 在这里炸 TypeError（L-78：'numpy.float64' object is not
-        # iterable）；非 dict 快照直接走 miss 路（一句话列两表，不崩）。
         if isinstance(snap, dict) and field in snap:
             return snap[field]
         if t.kind == "monitor":
@@ -945,8 +793,6 @@ class Surface:
             if isinstance(t.obj, ModeEnvelope) and field == "modes":
                 return self._read_current(lambda d: d.get_modes())
             raise ValueError(self._miss_msg(t, field))
-        # 未写的 enabled 快照里不出现（None = 照常参与）——读它给 True，
-        # 否则"查这个对象开没开"会在未写时报 unknown field（2026-11-30）。
         _TOGGLEABLE = ("geometry", "materials", "source", "monitor", "mesh")
         if field == "enabled" and t.kind in _TOGGLEABLE:
             return snap.get("enabled") is not False
@@ -957,13 +803,6 @@ class Surface:
         raise ValueError(self._miss_msg(t, field))
 
     def _material_fit_payload(self, t):
-        """``get(material, "fit")`` — the material card's plot data as a
-        public read (Q139): fitted → the same ``fit_payload`` the
-        ``matfit`` event carries (curves + report; read back from the
-        fit the material node already holds — never a refit); not
-        fitted yet → the raw data alone (no ``*_fit`` keys). Read-only:
-        never fits, never touches the model. Emits the ``matfit`` event
-        too, so a GUI-driven read refreshes the card."""
         meta = self._mat_meta.get(t.name)
         if meta is None:
             raise ValueError(
@@ -999,17 +838,11 @@ class Surface:
 
     @staticmethod
     def _mon_getter(d, t):
-        """Domain dispatch by the monitor's declared type — no trial loop
-        (Q54; the retired get_result guessed freq/time/index by trying
-        all three)."""
         typ = getattr(t.obj, "type", None)
         return {"freq": d.get_freq, "time": d.get_time,
                 "index": d.get_index}[typ]
 
     def _read_current(self, pick):
-        """The current results: resolve → ``open_member`` (the single
-        member-opening machine) → ``pick`` → close (eager, zero terminal
-        lines; the scratch belongs to the opened object)."""
         jid = analysis.resolve_result(self._env)
         data = core_results.open_member(self._env.doc_path, jid)
         try:
@@ -1018,10 +851,6 @@ class Surface:
             data.close()
 
     def _analysis_output(self, t):
-        """The analysis object's output member → ``Dataset`` (the /3
-        container: fields + dims + coords + units). No document / no
-        output yet → one clear line; the retired npz family → a loud
-        断代 line (``archive.read_analysis``)."""
         import h5py
         doc = self._env.doc_path
         if not doc or not os.path.isfile(doc):
@@ -1032,18 +861,8 @@ class Surface:
         with h5py.File(io.BytesIO(blob), "r") as h5:
             return core_results.read_dataset(h5, t.name)
 
-    # ── GUI plot data (Q68: one internal bridge, one event kind) ────────
-    def plot_data(self, addr, *, rid=None, field=None, axes=None, slices=None,
-                  component="abs", output=None):
-        """Resolve one result source → one ``Dataset`` view event.
-
-        Sources: ``<solver>.<monitor>`` (its current result), ``analysis.<name>``
-        (its stored output), ``sweep.<name>`` (a sweep cube; ``output`` names
-        which per-point result to lift — without it the reply lists the
-        available outputs and the GUI asks again). **Never raises**: a
-        failure rides the same event as ``{ok: false, error}`` so the plot
-        card can show it without a terminal line.
-        """
+    def _plot_data(self, addr, *, rid=None, field=None, axes=None,
+                   slices=None, component="abs", output=None):
         payload = {"rid": rid, "addr": addr}
         try:
             ds, info = self._plot_dataset(addr, output=output)
@@ -1062,7 +881,6 @@ class Surface:
         return None
 
     def _plot_dataset(self, addr, *, output=None):
-        """One address → ``(Dataset, None)`` or ``(None, needs_output info)``."""
         if addr.startswith("sweep."):
             name = addr[len("sweep."):]
             folder = sweep_mod.sweep_dir(self._env, name)
@@ -1082,8 +900,6 @@ class Surface:
 
     @staticmethod
     def _sweep_outputs(sw) -> list:
-        """The first successful point's result names (analysis first, then
-        monitors) — what ``sw.get(addr)`` can read for this sweep."""
         rows = sorted((r for r in sw.jobs.values() if r.get("ok")),
                       key=lambda r: int(r["i"]))
         if not rows:
@@ -1113,9 +929,6 @@ class Surface:
     def _get_global_monitor(self, t):
         return copy.deepcopy(self._model._global_monitor)
 
-    # what a library material exposes as config: the knobs the user sets
-    # plus the fit report — never the fitted pole coefficients (those are
-    # the implementation; the curve is read with get(…, "fit"), Q139)
     _LIB_META_KEYS = ("library", "band", "window_kind", "tolerance",
                       "max_poles", "imaginary_weight", "make_passive",
                       "quality")
@@ -1124,16 +937,13 @@ class Surface:
         meta = self._mat_meta.get(t.name)
         if meta is not None:
             return {k: meta[k] for k in self._LIB_META_KEYS if k in meta}
+        return self._get_fields(t)
+
+    def _get_fields(self, t):
         return {k: getattr(t.obj, k) for k in type(t.obj).model_fields
                 if getattr(t.obj, k, None) is not None}
 
-    def _get_geometry(self, t):
-        return {k: getattr(t.obj, k) for k in type(t.obj).model_fields
-                if getattr(t.obj, k, None) is not None}
-
-    def _get_attribute(self, t):
-        return {k: getattr(t.obj, k) for k in type(t.obj).model_fields
-                if getattr(t.obj, k, None) is not None}
+    _get_geometry = _get_attribute = _get_source = _get_monitor = _get_mesh = _get_fields
 
     def _get_solver(self, t):
         env = t.obj
@@ -1149,20 +959,6 @@ class Surface:
                 out[user] = getattr(holder, wire)
         return out
 
-    def _get_source(self, t):
-        # 词汇统一后读面零翻译：wire 本名即用户名（别名翻译已删）
-        return {k: getattr(t.obj, k) for k in type(t.obj).model_fields
-                if getattr(t.obj, k, None) is not None}
-
-    def _get_monitor(self, t):
-        draft = t.obj
-        return {k: getattr(draft, k) for k in type(draft).model_fields
-                if getattr(draft, k, None) is not None}
-
-    def _get_mesh(self, t):
-        return {k: getattr(t.obj, k) for k in type(t.obj).model_fields
-                if getattr(t.obj, k, None) is not None}
-
     def _get_analysis(self, t):
         rec = self._env.analysis.get(t.name) or {}
         src = self._state.get("sources", {}).get(t.name)
@@ -1174,21 +970,16 @@ class Surface:
         return dict(self._env.sweeps[t.name])
 
     def _get_structure(self, t):
-        """Q12 读面：函数文本 + 函数体 + 参数表 + 值 + 当前产物清单。
-        ``complete`` = 每个形参都有值（缺值 → build 拒绝）。"""
         entry = self._env.structures.get(t.name) or {}
         code = entry.get("script") or ""
         try:
-            parsed = structure_mod.parse_entry(code, t.name) if code \
+            parsed = parse_entry(code, t.name) if code \
                 else {"params": [], "body": ""}
         except Exception:                     # noqa: BLE001 — read is total
             parsed = {"params": [], "body": ""}
         inputs = dict(entry.get("inputs") or {})
         pos = entry.get("position") or [0.0, 0.0, 0.0]
-        products = [f"geometry.{it.name}" for it in self._model._geometry
-                    if getattr(it, "owner", None) == t.name] \
-            + [f"material.{it.name}" for it in self._model._materials
-               if getattr(it, "owner", None) == t.name]
+        products = structure_mod.products_of(self._model, t.name)
         return {"script": code,
                 "body": parsed["body"],
                 "params": parsed["params"],
@@ -1211,7 +1002,7 @@ class Surface:
                 return addr
             raise
         if t.kind in _MODEL_KINDS:
-            self._guard_result_bound()           # Q134: writes only
+            self._guard_result_bound()
         if t.kind == "parameter":
             self._model.parameters.pop(t.name, None)
             # 同 _set_parameter：删了被表达式引用的参数 → 重建把错误
@@ -1228,13 +1019,10 @@ class Surface:
             analysis.delete_verb(self._env, t.name)
         elif t.kind == "sweep":
             self._env.sweeps.pop(t.name, None)
-            sweep_mod.sync_sweeps(self._env)
+            chain.sync_member(self._env, archive.write_sweeps, self._env.sweeps)
         elif t.kind == "structure":
             structure_mod.delete_verb(self._env, t.name)
         elif t.kind == "solver":
-            # 声明制对称（2026-11-24 站长拍）：删求解器 = 其包络整体
-            # 消失（domain/source/monitor/mesh 级联——它们住在包络里）；
-            # 被 mode_expansion 引用的拒删（报错列引用者）。
             self._model.remove_solver(t.name)
         else:                                   # solver child
             env = self._model.envelope(t.solver)
@@ -1242,7 +1030,7 @@ class Surface:
                 env.sources.remove(t.name)
             elif t.kind == "monitor":
                 env.monitors.remove(t.name)
-            else:                               # mesh object (Q30)
+            else:
                 env.meshes.remove(t.name)
         return t.addr()
 
@@ -1296,38 +1084,32 @@ class Surface:
                         f"the full data range instead; set band to force a "
                         f"window")
                 band = None
-        # Q39: three axes, one fit each — the same table object fits once
-        # (iso); the report is the constant three-key dict {"x","y","z"}.
-        fitted: dict = {}
-        report: dict = {}
         groups: list = []                   # [(axes, NKFit)] one per unique table
+        fits: dict = {}                     # axis → the fit of its table
+        report: dict = {}
+        for axes, tab in _unique_tables(tables):
+            wl, n, k = tab
+            fit = core_material.fit_nk(
+                wl, n, k, band=band,
+                tolerance=meta.get("tolerance", 0.1),
+                max_poles=int(meta.get("max_poles", 10)),
+                imaginary_weight=float(meta.get("imaginary_weight", 1.0)),
+                make_passive=bool(meta.get("make_passive", True)))
+            if note is not None:
+                fit = dataclasses.replace(
+                    fit, warnings=tuple(fit.warnings) + (note,))
+            groups.append((axes, fit))
+            for ax in axes:
+                fits[ax] = fit
         for ax in ("x", "y", "z"):
-            t = tables[ax]
-            if id(t) not in fitted:
-                wl, n, k = t
-                fitted[id(t)] = core_material.fit_nk(
-                    wl, n, k, band=band,
-                    tolerance=meta.get("tolerance", 0.1),
-                    max_poles=int(meta.get("max_poles", 10)),
-                    imaginary_weight=float(meta.get("imaginary_weight", 1.0)),
-                    make_passive=bool(meta.get("make_passive", False)))
-                if note is not None:
-                    fitted[id(t)] = dataclasses.replace(
-                        fitted[id(t)],
-                        warnings=tuple(fitted[id(t)].warnings) + (note,))
-                groups.append(([ax], fitted[id(t)]))
-            else:
-                groups[-1][0].append(ax)
-            fit = fitted[id(t)]
+            fit = fits[ax]
             report[ax] = {
                 **{k2: (float(v) if isinstance(v, (int, float)) else v)
                    for k2, v in fit.quality.items()},
                 "n_poles": int(fit.n_poles),
                 "warnings": list(fit.warnings)}
         node = core_material.assemble_nk(
-            {"xx": fitted[id(tables["x"])],
-             "yy": fitted[id(tables["y"])],
-             "zz": fitted[id(tables["z"])]}, name=name)
+            {"xx": fits["x"], "yy": fits["y"], "zz": fits["z"]}, name=name)
         draft = self._family_members("material")[name]
         draft.eps_inf = node.get("eps_inf", 1.0)
         for f in ("eps_inf_xx", "eps_inf_yy", "eps_inf_zz"):
@@ -1336,8 +1118,6 @@ class Surface:
         meta["band"] = band
         meta["quality"] = report
         meta["fits"] = groups             # kept for get(…, "fit") — no refit
-        # The card's plot rides this one event (Q71): one fit, one
-        # payload — the GUI never fits a second time for the curve.
         self._env.emit(ipc.out(
             f"material fit {name}", kind=ipc.OUT_KIND_MATFIT,
             data=fit_payload(name, groups, meta)))
@@ -1348,18 +1128,9 @@ class Surface:
             if meta.get("quality") is None:
                 self.fit_material(name)
 
-    # ══════════════════════════════════════════════════════════════
-    # auto grid (Q31)
-    # ══════════════════════════════════════════════════════════════
-
     def _backfill_grid_tables(self, jid, solver):
-        """Write a build report's planned spacing tables into the solver's
-        domain (Q55: the report is the only truth; the document stores
-        tables as input). Tables and uniform dx are mutually exclusive on
-        the wire → clear dx. A report without tables (a server stack
-        predating protocol 2.0.10) is stated loudly — the model is left
-        untouched. Returns {axis: segment count}."""
-        tables = self._job_digest_grid(jid).get("tables")
+        comp = self._job_digest_compute(jid) or {}
+        tables = (comp.get("grid") or {}).get("tables")
         if not tables:
             raise RuntimeError(
                 f"auto_grid: the build report for job {jid} carries no "
@@ -1374,19 +1145,11 @@ class Surface:
         return {a: len(tables[a]) for a in "xyz"}
 
     def _job_digest_compute(self, jid):
-        """终态 digest 的 ``compute``（statuses 透传，P1-21——SDK 不解释
-        digest 其余部分）：格/dt/步数/显存/能量比，即一份 build / plan
-        报告的全部（Q133：报告记在跑史条目上）。无 digest → None。"""
         for st in self._env.client().job_statuses([jid]):
             comp = (st.get("digest") or {}).get("compute")
             if comp is not None:
                 return comp
         return None
-
-    def _job_digest_grid(self, jid):
-        """终态 digest 的 compute.grid（auto_grid 的回执）。"""
-        comp = self._job_digest_compute(jid) or {}
-        return comp.get("grid") or {}
 
     # ══════════════════════════════════════════════════════════════
     # actions
@@ -1398,29 +1161,15 @@ class Surface:
                                 auto_grid=auto_grid, expect="fdtd")
 
     def build_fdtd(self, *, n_gpu=None, auto_grid=False):
-        """Q35 build 预演：run.build=true 提交，内核 build 后即收——
-        格/dt/步数、实测显存、index 监视器、mode 源 neff 一份报告，
-        不跑时间步。fdtd 专属（mode 无贵的后半段）。**产物 = 报告**
-        （Q133 改裁 Q35③）：记在本档跑史的 build 条目上，不进 results/、
-        不作废已有仿真结果——测量不动被测量的东西。"""
+        'Q35 build 预演：run.build=true 提交，内核 build 后即收—— 格/dt/步数、实测显存、index 监视器、mode 源 neff 一份报告， 不跑时间步。fdtd 专属（mode 无贵的后半段）。**产物 = 报告** （Q133 改裁 Q35③）：记在本档跑史的 build …'
         self._fit_pending()
         return self._run_solver("fdtd", n_gpu=n_gpu, build=True,
                                 auto_grid=auto_grid, expect="fdtd")
 
     def _run_solver(self, solver, *, n_gpu=None, build=False,
                     auto_grid=False, expect="fdtd"):
-        # verb↔kind guard (2026-11-24): solver names are document labels;
-        # the wire carries the kind — a name declared under another kind
-        # must fail loudly here, not silently submit the other solver.
         got = getattr(self._model.envelope(solver), "kind", None)
-        if auto_grid and expect != "fdtd":
-            raise ValueError("auto_grid: the planner is fdtd-only (the "
-                             "mode-side planner is not migrated yet, "
-                             "LEDGER L-62)")
         if auto_grid:
-            # Q134 补（站长实机 2026-12-06）：带规划的 build 会把段表回填进
-            # domain——那是改模型。结果绑着模型时，改了它 get('fdtd.refl')
-            # 读到的就是旧几何的数据。纯测量（auto_grid=False）不碰模型，放行。
             self._guard_result_bound()
         if got != expect:
             raise ValueError(
@@ -1431,17 +1180,12 @@ class Surface:
         env = self._env
         cfg = self._model.to_config(solver)
         chain._validate([cfg])
-        # Q133：三种动作一台机器，跑史记 kind——run 是仿真（产物 = 结果
-        # h5 进 results/）；build / plan 是对文档的测量（产物 = 终态 digest
-        # 的 compute 报告，记在跑史条目上；不进 results/、不作废 run 的结果）
-        # Q55 v2：auto_grid 不是独立提交——plan 与本动作同一作业发出，
-        # 一次排队；报告回 tables 后在收结果处回填 domain。
         kind = "build" if (build or auto_grid) else "run"
-        jid = chain.submit(env, self._model, cfg, n_gpu=n_gpu,
+        jid = chain.submit(env, cfg, n_gpu=n_gpu,
                            build=build or auto_grid, plan=auto_grid)
         env.emit(ipc.out(ROW_SUBMIT_ONE.format(id=jid)))
         chain.stage(env, self._model, [jid], kind=kind)
-        outcome = chain.wait(env, [jid])[0]
+        outcome = list(chain.as_completed(env, [jid]))[0]
         if outcome["state"] in TERMINAL_OK:
             if auto_grid:
                 self._backfill_grid_tables(jid, solver)
@@ -1469,7 +1213,7 @@ class Surface:
         else:                                      # killed / canceled
             env.emit(ipc.out(ROW_CANCELED.format(id=jid)))
         chain.settle(env, env.doc_path, jid, outcome["state"],
-                     outcome.get("error"))   # Q133：终态回写（非成功）
+                     outcome.get("error"))
         raise GenieJobError(jid, outcome["state"],
                             error=outcome.get("error"))
 
@@ -1478,9 +1222,7 @@ class Surface:
         return self._run_solver(name, n_gpu=n_gpu, expect="mode")
 
     def run_sweep(self, name, points=None):
-        """Run a named sweep; ``points=[i, …]`` = (re)run only those
-        points from their own point documents — a point re-run is not a
-        new verb (Q133 verb surface). Rest of the batch untouched."""
+        'Run a named sweep;'
         self._fit_pending()
         if name not in self._env.sweeps:
             raise ValueError(f"run_sweep({name!r}): no such sweep "
@@ -1488,19 +1230,14 @@ class Surface:
         return sweep_mod.run_verb(self._env, self._model, name, points=points)
 
     def switch_to_edit(self):
-        """Leave the result-bound state (Q134): void the last run so the
-        model can be edited again — the GUI's Edit button and scripts
-        share this one door. The results stay on disk until the next run
-        replaces them. Returns True if a binding was released."""
-        released = chain.void_last_run(self._env, self._env.doc_path)
-        return released
+        "Leave the result-bound state (Q134): void the last run so the model can be edited again — the GUI's Edit button and scripts share this one door."
+        return chain.void_last_run(self._env, self._env.doc_path)
 
     def run_analysis(self, name=None):
         return analysis.run_verb(self._env, name)
 
     def build_structure(self, name):
-        """Q12：显式重建（= set 触发的同一台机器；重开档后、手改产物
-        漂移后收敛）。返回产物地址清单。"""
+        'Q12：显式重建（= set 触发的同一台机器；重开档后、手改产物 漂移后收敛）。返回产物地址清单。'
         entry = self._env.structures.get(name)
         if entry is None:
             raise ValueError(
@@ -1514,11 +1251,6 @@ class Surface:
 
     @staticmethod
     def _follow_home(path) -> None:
-        """**档在哪，家就在哪**（2026-12-02 站长拍）：open / 另存把档落到
-        别的目录时，worker 的 cwd 跟过去——exec 里相对路径写的产物从此落在
-        档旁边，不再留在旧 workspace。锚只有档路径；cwd 是它的消费者，
-        不构成第二个真相（旧 spawn-cwd 锚由 session 的 respawn 跟随档目录
-        收口，见 session ``_live_home``）。只在成功后调用（失败不动家）。"""
         d = os.path.dirname(os.path.abspath(str(path)))
         try:
             same = os.path.realpath(d) == os.path.realpath(os.getcwd())
@@ -1528,12 +1260,6 @@ class Surface:
             os.chdir(d)
 
     def _new(self):
-        """Blank document (File → New): empty model, recipes, sweeps and
-        structure accounts cleared, doc path cleared (the GUI shows
-        "Untitled"; a bare Ctrl+S then prompts for a location — Set
-        directory / 甲拍板 2026-11-30). Internal bridge (no user-facing
-        verb change); the GUI refreshes from the cfg snapshot exec
-        always emits."""
         env = self._env
         env.model = Model()
         env.doc_path = None
@@ -1542,6 +1268,7 @@ class Surface:
         env.structures = {}
         env.structure_status = {}
         env.structure_log = {}
+        env._reinject_genie()       # 换了模型，名字当场跟上（与 open 同款）：同一条
         return True
 
     def save(self, path=None):
@@ -1571,7 +1298,6 @@ class Surface:
         except Exception as e:                  # noqa: BLE001 — one-line error
             raise RuntimeError(f"cannot open {str(path)!r}: {e}") from e
         model = Model.from_config(cfg, next_id=state.get("allocator"))
-        # 读面先跑完再动 env：旧档断代（Q67）必须响亮，不能先把档换上去
         try:
             recipes = archive.read_recipes(path)
         except archive.LegacyDocumentError:
@@ -1601,8 +1327,6 @@ class Surface:
                 "inputs": _v.get("inputs") or {},
                 "position": list(_v.get("position") or [0.0, 0.0, 0.0]),
                 "enabled": _v.get("enabled")}
-        # 惰性恢复（Q12 待拍③）：产物已随 simconfig 在位，不自动重跑；
-        # 要重建走 genie.build_structure(name)。
         env.structure_status = {}
         env.structure_log = {}
         object.__setattr__(self, "_model", model)
@@ -1612,22 +1336,27 @@ class Surface:
         self._follow_home(path)                    # 开别处的档 = 家跟过去
         return str(path)
 
-    def __repr__(self):
-        return "<genie surface>"
-
-
-class _SolverChildren:
-    """``genie.fdtd.add_source / add_monitor / add_mesh`` (mode solvers
-    expose ``add_mesh`` too — Q30 symmetric migration)."""
-
+class _SolverHandle:
     __slots__ = ("_s", "_name")
 
     def __init__(self, surface, name):
-        self._s = surface
-        self._name = name
+        object.__setattr__(self, "_s", surface)
+        object.__setattr__(self, "_name", name)
 
-    def _env(self):
-        return self._s._model.envelope(self._name)
+    def __getattr__(self, name):
+        raise AttributeError(
+            f"genie.{self._name}.{name}: the solver handle carries only "
+            f"verbs (add_source / add_monitor / add_mesh) — field reads "
+            f"go through genie.get({self._name!r}[, field]), writes "
+            f"through genie.set")
+
+    def __setattr__(self, name, value):
+        raise AttributeError(
+            f"genie.{self._name}.{name}: attributes are read-only — use "
+            f"genie.set({self._name + '.' + name!r}, ...)")
+
+    def __repr__(self):
+        return f"<genie.{self._name}>"
 
     def _free(self, name):
         Surface._check_name(name)
@@ -1635,49 +1364,33 @@ class _SolverChildren:
             raise ValueError(f"{self._name}.{name} already exists")
 
     def add_source(self, name, type):  # noqa: A002
-        self._s._guard_result_bound()         # Q134
+        self._s._guard_result_bound()
         self._free(name)
-        if type not in _SRC_TYPES:
-            raise ValueError(f"source type {type!r} is invalid (expected: "
-                             f"{', '.join(sorted(_SRC_TYPES))})")
-        env = self._env()
-        env.sources.add(type, name)
-        # 跟随全局 = source 自己的 use_global 槽（None = 自动：没写时域字段
-        # 就跟随）。不再有文档级名单（2026-11-30 站长拍）。
+        _check_type("source", type)
+        self._s._model.envelope(self._name).sources.add(type, name)
         return f"{self._name}.{name}"
 
     def add_monitor(self, name, type):  # noqa: A002
-        self._s._guard_result_bound()         # Q134
+        self._s._guard_result_bound()
         self._free(name)
-        if type not in _MON_TYPES:
-            raise ValueError(f"monitor type {type!r} is invalid (expected: "
-                             f"{', '.join(sorted(_MON_TYPES))})")
-        env = self._env()
-        env.monitors.add(type, name)
+        _check_type("monitor", type)
+        self._s._model.envelope(self._name).monitors.add(type, name)
         return f"{self._name}.{name}"
 
     def add_mesh(self, name):
-        self._s._guard_result_bound()         # Q134
-        """Q30: a named refinement box (factor_x/y/z XOR absolute dx/dy/dz
-        per axis; the base grid lives on the solver's domain)."""
+        "Q30: a named refinement box (factor_x/y/z XOR absolute dx/dy/dz per axis; the base grid lives on the solver's domain)."
+        self._s._guard_result_bound()
         self._free(name)
-        self._env().meshes.add("mesh", name)
+        self._s._model.envelope(self._name).meshes.add("mesh", name)
         return f"{self._name}.{name}"
 
-    def __repr__(self):
-        return f"<solver {self._name} children>"
-
-
 def _payload(kind, **fields):
-    """Wire-shaped pole payload (a value, not a model object)."""
     node = {"kind": kind}
     node.update(fields)
     return node
 
-
 def Drude(*, omega_p, gamma):
     return _payload("drude", omega_p=omega_p, gamma=gamma)
-
 
 def Lorentz(*, omega_0, gamma, delta_eps, axis=None):
     node = _payload("lorentz", omega_0=omega_0, gamma=gamma,

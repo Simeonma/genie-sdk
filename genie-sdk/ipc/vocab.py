@@ -1,15 +1,4 @@
-"""genie.ipc.vocab — the words and constructors of the host↔worker pipe (their one and only home).
-
-This module is implementation only:
-
-- Zero IO: imports nothing, only builds dicts (directly ``json.dumps``-able);
-- No schema / versioning / handshake (both ends are the same package at the same commit);
-- Structured kinds are frozen in ``OUT_KINDS`` — adding a word means editing this module.
-
-The sending side (session) builds only ops; the receiving side (worker)
-builds only evs; message literals must not appear in code on either end
-(any found are folded in here).
-"""
+'genie.ipc.vocab — the words and constructors of the host↔worker pipe (their one and only home).'
 from __future__ import annotations
 
 __all__ = [
@@ -40,17 +29,6 @@ OUT_KIND_ERROR = "error"     # red error line; the text is the payload
 # contract in the optics repo docs/DIGEST.md; statuses carry it, SDK
 # passes it through untouched); a single run is a batch of length 1
 OUT_KIND_PROGRESS = "progress"
-# Material fit (emitters = f.fit_material — the model's fit — and the
-# public read f.get(material, "fit"); f._material_points sends the same
-# shape for a library material that is not in the model; consumer = the
-# material card's plot and the Library dialog's n/k table). One payload
-# from all three so one plot renders either way (Q139: GUI and API are
-# the same surface). Not-fitted payloads carry the raw data only (no
-# *_fit keys):
-# data = {name, params: {band, tolerance, max_poles, make_passive} | null,
-#         fits: [{axes, band, n_poles, tolerance, summary, quality,
-#                 warnings, wl:[], n:[], k:[], wl_fit:[], n_fit:[],
-#                 k_fit:[]}]}
 OUT_KIND_MATFIT = "matfit"
 # Material-library name list (emitter = f.material_library; consumer = the
 # GUI's material dialog picker). Data = {materials: [{name, source}, ...]}.
@@ -64,37 +42,24 @@ OUT_KIND_DATASET = "dataset"
 OUT_KINDS = frozenset({OUT_KIND_ERROR, OUT_KIND_PROGRESS,
                        OUT_KIND_MATFIT, OUT_KIND_MATLIB, OUT_KIND_DATASET})
 
-
 # ── op (host → worker; built by session)──────────────────────────────
 
 def exec(id, code, *, fresh=False, echo=True):
-    """The one and only write channel. ``fresh=True`` = execute in a shallow
-    copy of the old namespace and, only on success, swap the copy in
-    wholesale as the current namespace and atomically replace the model (Run
-    semantics); ``echo=False`` = silent execution (form delta: stdout does
-    not enter the terminal ring). ``id`` is issued by the session and echoed
-    back unchanged in ``done``.
-    """
+    'The one and only write channel.'
     return {"op": OP_EXEC, "id": int(id), "code": str(code),
             "fresh": bool(fresh), "echo": bool(echo)}
-
 
 # ── ev (worker → host; built by worker)────────────────────────────────
 
 def ready():
-    """Worker-ready signal (consumed by the session's spawn wait)."""
+    "Worker-ready signal (consumed by the session's spawn wait)."
     return {"ev": EV_READY}
 
-
 def out(text, kind=None, data=None):
-    """Terminal-ring entry. ``kind`` allows only the frozen ``OUT_KINDS`` set;
-    keys that are ``None`` never appear; ``data`` must accompany a structured
-    ``kind``.
-    """
-    if kind is None:
-        if data is not None:
-            raise ValueError("out: data requires a structured kind")
-    elif kind not in OUT_KINDS:
+    'Terminal-ring entry.'
+    if kind is None and data is not None:
+        raise ValueError("out: data requires a structured kind")
+    if kind is not None and kind not in OUT_KINDS:
         raise ValueError(f"out: unknown kind {kind!r} "
                          f"(frozen set: {sorted(OUT_KINDS)})")
     m = {"ev": EV_OUT, "text": str(text)}
@@ -104,23 +69,15 @@ def out(text, kind=None, data=None):
             m["data"] = data
     return m
 
-
 def cfg(snapshot, resolved=None):
-    """Model projection (a SimConfig-shaped dict, sent up the pipe unchanged;
-    snapshot fields only, no meta fields).
-
-    ``resolved`` (2026-11-29) is the same projection with every expression
-    slot evaluated — the rendering twin (3D / derived readouts). Omitted when
-    absent (evaluation failed: a half-evaluated twin would be a second truth).
-    """
+    'Model projection (a SimConfig-shaped dict, sent up the pipe unchanged; snapshot fields only, no meta fields).'
     m = {"ev": EV_CFG, "cfg": snapshot}
     if resolved is not None:
         m["resolved"] = resolved
     return m
 
-
 def done(id, ok, err=None):
-    """Exec completion signal (busy released); ``err`` is a short human-readable phrase."""
+    'Exec completion signal (busy released);'
     m = {"ev": EV_DONE, "id": int(id), "ok": bool(ok)}
     if err is not None:
         m["err"] = str(err)

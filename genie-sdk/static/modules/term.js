@@ -1,6 +1,4 @@
-
-import { $, guiViewOf } from "./util.js";
-import { apiNotice } from "./api.js";
+import { $, el, guiViewOf } from "./util.js";
 import { exec } from "../core/bus.js";
 import { pollOnce } from "../core/ring.js";
 import { cancel, restart } from "./app.js";
@@ -10,9 +8,7 @@ import { updateScene } from "./scene.js";
 import { cfg, setCfg, setDisplayCfg, toast } from "./state.js";
 import { runBtnRefresh } from "./toolbar.js";
 import { renderTree } from "./tree.js";
-/* modules/term.js — Terminal + 模型同步器（SessionSync/termExec/空闲订阅/busy 排队）
- * G5 拆分（2026-10-14）：自 app.js 机械切出，零行为变化；
- * 经典 script 按序加载，跨模块引用为运行期全局查找。 */
+/* modules/term.js — Terminal + 模型同步器（SessionSync/termExec/空闲订阅/busy 排队）。ES module：依赖经 import。 */
 /* ══ Terminal（terminal 战役）：worker 命令面 ═══════════════════
  * 三条命令腿同汇 /api/exec：①输入行逐条指令 ②脚本「运行」整体 exec
  * ③工具栏 Run = genie.run()。输出唯一滚在这里；cfg 快照驱动
@@ -41,30 +37,14 @@ export const SessionSync = {
   lineSeq: 0, cfgSeq: 0, _subs: [],
   onSnapshot(fn) { this._subs.push(fn); },
   ingest(j) {                       /* j = /api/exec/output 增量响应 */
-    /* 生命周期快照（2026-10 站长裁决「状态监测架构收敛」）：按钮/停止/
-     * 进度条 = worker 现值的纯投影——termBusy 降级为纯提交闸门（防本页
-     * 双发），显示一律不信它（外部 exec/刷新恢复都靠这里的 server 态）。 */
-    /* 脚本（配方）：worker 里那份变了（agent 改的 / 另一处改的）→ 回填编辑器。
-     * 用户正在编辑器里敲字时不抢（焦点保护同 live.js 的纪律）。 */
-    if (typeof j.script === "string") {
-      const ed = document.getElementById("code-editor");
-      if (ed && document.activeElement !== ed && ed.value !== j.script) {
-        ed.value = j.script;
-        if (typeof hlRefresh === "function") hlRefresh();
-      }
-    }
+    // 生命周期快照（2026-10 站长裁决「状态监测架构收敛」）：按钮/停止/
     if (typeof j.busy === "boolean") {
       setStopVisible(j.busy);
     }
     for (const l of (j.lines || [])) {
       this.lineSeq = Math.max(this.lineSeq, l.seq);
       const kind = l.kind || "stdout";   /* 兜底：旧服务窗口期无 kind */
-      if (kind === "input") { renderTermInput(l); continue; }
-      if (kind === "job-progress" || kind === "progress" || kind === "state") {
-        /* 行长进度（2026-12-06）：rollup 行不进终端——行真相由 boot 的
-         * snap.job_progress 每拍喂 result.runRows（一拍只认最新一帧）；
-         * 终端只收叙事（"汇总为王，点级降噪"）。kind=state 是 v1 残留
-         * （环里从未出现），一并并入静默。 */
+      if (kind === "job-progress") {
         continue;
       }
       termAppend(l.text, kindClass(kind));
@@ -77,36 +57,25 @@ export const SessionSync = {
   },
 };
 
-/* kind → 着色类（环条目结构化 2026-10-11）：报错/进程级 stderr 红、
- * 管理 note 灰；stdout 与其余不着色。input 不走这里（特殊处理）。 */
+// kind → 着色类（环条目结构化 2026-10-11）：报错/进程级 stderr 红；
 export function kindClass(kind) {
   if (kind === "error" || kind === "stderr") return "term-err";
-  if (kind === "note") return "term-note";
-  if (kind === "job") return "term-job";   /* 运行阶段提示（提交/运行中/下载） */
   return null;
 }
 
-/* input 行渲染（VS Code 式 echo 的服务端形态）：mark 非空先打一行来源
- * 标注（term-note），随后 "❯ " 前缀 + 原文（两个 span，与旧客户端 echo
- * 同款 DOM——标注来源时前缀 ❯⋯，视觉与旧 echoMark 通道一致）。不建
- * DOM 容器防过度工程：时序即块；环裁剪致首块无头 input 照常平铺。 */
+// input 行渲染（VS Code 式 echo 的服务端形态）：mark 非空先打一行来源
 export function renderTermInput(l) {
   const out = $("term-out");
   if (!out) return;
   _termLast = null;          /* 命令回显 = 合并链断开 */
   termCloseBlock();          /* 命令回显 = 上一段输出的封口 */
   if (l.mark) termAppend("⋯ " + l.mark + "\n", "term-note");
-  const sym = document.createElement("span");
-  sym.className = "term-prompt-mark";
-  sym.textContent = l.mark ? "❯⋯ " : "❯ ";
-  const tx = document.createElement("span");
-  tx.textContent = l.text + "\n";
-  out.appendChild(sym);
-  out.appendChild(tx);
+  out.appendChild(el("span", "term-prompt-mark", l.mark ? "❯⋯ " : "❯ "));
+  out.appendChild(el("span", null, l.text + "\n"));
   termQueueScroll();   /* 与 termAppend 同一 rAF 合批（逐行强读 = 逐行 reflow）*/
 }
 
-/* 终端滚动合批：一帧至多一次强读排版（大环回放的主线程杀手） */
+// 终端滚动合批：一帧至多一次强读排版（大环回放的主线程杀手）
 export function termQueueScroll() {
   if (_termScrollQueued) return;
   _termScrollQueued = true;
@@ -192,10 +161,6 @@ export function termAppendFoldable(text) {
   termQueueScroll();
 }
 
-/* ── 连续同文同色的行合并成一条 ×N（2026-11-25）──
- * 同一条 ValueError 连刷七行会把输出区占满，用户分不清是"同一次失败点了
- * 七次"还是"七种失败"。计数只活在 DOM；环仍是唯一记录（session 逐条留），
- * 重连按环回放会重算。断连续的任何行（输入/note/stdout）都会清空游标。 */
 let _termLast = null;   // {cls, text, el, n}
 
 export function termAppend(text, cls) {
@@ -223,11 +188,6 @@ export function termAppend(text, cls) {
   termQueueScroll();
 }
 
-
-/* 执行主流程：排队 → 置忙 → 提交 → 轮询到 done。
- * 排队而非丢弃（G13①）：worker 先发 cfg 快照后发 done，丢弃语义曾静默
- * 吞命令；kernel 本就串行，单槽排队即正确语义（Jupyter 同款）。 */
-/* busy 期提交的待执行命令（单槽排队；L-35 起 edit.js 已删，唯一消费者在此） */
 let _pendingExec = null;
 function setPendingExec(v) { _pendingExec = v; }
 
@@ -252,15 +212,13 @@ export async function _execFlow(label, submit) {
 export function termExec(code, opts = {}) {
   code = code || "";
   if (!code.trim()) { setStopVisible(false); return; }
-  /* 用户代码腿（终端输入行 / 脚本编辑器 Run）：mode=build = fresh 整份
-   * 换模型；输入回显在本地（L-35：execToTerminal 断链改为直连 exec）。 */
+  // 用户代码腿（终端输入行 / 脚本编辑器 Run）：mode=build = fresh 整份
   const fresh = (opts.mode || "run") === "build";
   const send = () => exec(code, { fresh, echo: true });
   return _execFlow("exec", async () => {
     renderTermInput({ text: code, mark: opts.label || "" });
     const r = await send();
-    /* 宿主忙（刷新过页面后本地 termBusy 已丢）：不丢这一次点击——
-     * 排进单槽队列，等忙完自动续跑（2026-12-05 站长：第二次点了要有反应）。 */
+    // 宿主忙（刷新过页面后本地 termBusy 已丢）：不丢这一次点击——
     if (r && r.busy) {
       setPendingExec({ label: "exec", submit: send });
       termAppend("… 上一段还在执行——已排队，跑完自动运行\n", "term-note");
@@ -268,25 +226,18 @@ export function termExec(code, opts = {}) {
   });
 }
 
-/* ── 工具栏执行腿（M1 重接，Q44：按钮 → exec → 公开动词）────────── */
+// 一条作业腿（Run / Build / MODE Run）：回显进终端，由轮询收尾。
+const _job = (label, code) =>
+  _execFlow(label, () => exec(code, { fresh: false, echo: true }));
 
-/** FDTD 页 Run：提交当前 fdtd 模型（不改模型，回显进终端）。 */
-export function runModel() {
-  return _execFlow("run", () =>
-    exec("genie.run_fdtd()", { fresh: false, echo: true }));
-}
+// FDTD 页 Run：提交当前 fdtd 模型（不改模型）。
+export function runModel() { return _job("run", "genie.run_fdtd()"); }
 
-/** FDTD 页 Build：Q35 本地预演（网格/步数，不提交云端）。 */
-export function runBuild() {
-  return _execFlow("build", () =>
-    exec("genie.build_fdtd()", { fresh: false, echo: true }));
-}
+// FDTD 页 Build：本地预演（网格/步数，不提交云端）。
+export function runBuild() { return _job("build", "genie.build_fdtd()"); }
 
-/** MODE 页 Run：mode 求解（缺省实例名 mode；多实例走脚本）。 */
-export function runMode() {
-  return _execFlow("run", () =>
-    exec("genie.run_mode()", { fresh: false, echo: true }));
-}
+// MODE 页 Run：mode 求解（缺省实例名 mode；多实例走脚本）。
+export function runMode() { return _job("run", "genie.run_mode()"); }
 
 export function _startPolling() {
   if (termPollTimer) clearInterval(termPollTimer);
@@ -314,34 +265,15 @@ export function _startPolling() {
   }, 350);
 }
 
-/* cfg 快照 → 全视图刷新（表单是 f 的只读投影；不重置用户选中位）
- *
- * M3b：快照分两类——
- *   变更型（exec/build/restore/attach/replace/load）：替换本地缓冲 + 整面板重渲；
- *   回声型（patch）：只刷新"服务端已知状态"（patch 的 diff 基准），
- *                   **不动编辑缓冲、不重渲染**——本地已经是对的。
- * 这一条就是"敲字段时面板被重建、焦点被抽走"那个老毛病的根治点。 */
-/* 把**别人**写进来的路径同步进本地编辑缓冲（M3b 双标签修正）。
- *
- * 规则：本地有未提交编辑的路径 → 本地优先（最后写入者生效，与文档一致）；
- * 其余的照抄服务端。少了这一步，第二个标签会因为"回声被跳过"而停在旧值，
- * 它下一次编辑求出的 diff 会把别人刚改的字段**一起打回去**。 */
+// cfg 快照 → 全视图刷新（表单是 f 的只读投影；不重置用户选中位）
 export function applyCfgSnapshot(c, resolved, seq, origin, paths) {
-  /* 纯投影（2026-11-23 终态）：GUI 不持可编辑副本——快照到达 → 投影一次 →
-   * 重画。没有 diff 基准、没有回声抑制、没有本地编辑合并。
-   * 唯一的状态保护：**正在编辑的输入框不被重建**（焦点/光标/半截输入）。
-   */
   if (!c) return;
-  c = guiViewOf(c);                            /* Q17 嵌套 → GUI 平铺视图 */
+  c = guiViewOf(c);
   if (resolved) resolved = guiViewOf(resolved);
   setCfg(c);
   setDisplayCfg(resolved || c);                /* 表达式槽 → 数值副本（3D/小注用） */
-  syncSolverTabs(c);                           /* 求解器页签：声明了才显示（Q44） */
+  syncSolverTabs(c);
   FormPanel.setCfg(cfg);
-  /* 唯一的状态保护：**正在敲字的输入框不被重建**（焦点/光标/半截输入）。
-   * 2026-11-25 收窄：只保护 text input / textarea。此前把"焦点在 #config-content
-   * 里"一律算编辑中——下拉框切完焦点还在 select 上，快照到了面板却不重画
-   * （Boundary kind 切到 pml 后 Advanced 段不出现，就是这个洞）。 */
   const ae = document.activeElement;
   const typing = ae && (ae.tagName === "TEXTAREA"
     || (ae.tagName === "INPUT" && !ae.readOnly));
@@ -352,16 +284,11 @@ export function applyCfgSnapshot(c, resolved, seq, origin, paths) {
     renderTree();
   }
   updateScene();
-  if (origin === "reject") {
-    apiNotice("改动没被接受（原因见终端）", "err");
-  }
 }
 
 SessionSync.onSnapshot(applyCfgSnapshot);   /* 投影订阅同步器（收敛③） */
 
-/* 求解器页签显隐（Q44：一个求解器一页，声明了才显示）。
- * 数据源 = 快照的 solvers:[{name,kind}]（exec.py gui_snapshot）。
- * 当前页被隐藏时回落 DESIGN。 */
+// 求解器页签显隐（Q44：一个求解器一页，声明了才显示）。
 export function syncSolverTabs(c) {
   const kinds = new Set((c && c.solvers || []).map(s => s && s.kind));
   const fdtdTab = document.getElementById("tab-fdtd");
@@ -430,8 +357,6 @@ if (termResetBtn) termResetBtn.addEventListener("click", (e) => {
   restart().catch(() => {});   /* 重启 worker */
 });
 
-/* 清屏（2026-11-25）：只清可见 DOM，不碰环/游标——刷新后按环回放自然恢复。
- * 与 ↻ 清理重启分工不同：那个换执行态，这个什么都不换。 */
 const termClearBtn = $("term-clear");
 if (termClearBtn) termClearBtn.addEventListener("click", (e) => {
   e.stopPropagation();
@@ -440,4 +365,3 @@ if (termClearBtn) termClearBtn.addEventListener("click", (e) => {
   termCloseBlock();
   _termLast = null;
 });
-

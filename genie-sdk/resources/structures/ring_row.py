@@ -1,7 +1,4 @@
-"""A row of n coaxial rings (one geometry object per ring) - the
-multi-object generation style."""
-
-
+'A row of n coaxial rings (one geometry object per ring) - the multi-object generation style.'
 def ring_row(genie, n, period, r_outer, width, height, eps):
     genie.add_material(name="ring_row_si", type="const")
     genie.set("material.ring_row_si", eps=eps)

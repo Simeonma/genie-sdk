@@ -9,9 +9,10 @@ import { ingestDatasets } from "./visualize.js";
 import { ingestMatlib, ingestMatfit } from "../views/material.js";
 
 import { $, py } from "./util.js";
-import { genieForgetUser } from "./api.js";
 import { Dock } from "./dock.js";
-import { maybeShowAgentPanel } from "./agentpanel.js";import { FormPanel } from "../views/form.js";
+import { maybeShowAgentPanel } from "./agentpanel.js";
+import { FormPanel } from "../views/form.js";
+import { styleOnce } from "../core/modal.js";
 import { iconEl } from "../icons.js";
 import { renderInspector } from "./inspector.js";
 import { previewEl } from "../views/previews.js";
@@ -21,25 +22,15 @@ import { cfg, scene, toast } from "./state.js";
 
 import { buildToolbar, syncViewMirror } from "./toolbar.js";
 import { renderTree } from "./tree.js";
-/* modules/boot.js — 接线与启动（FormPanel/工具条/场景 init、gutter、快捷键、连接框、开屏对齐、自动恢复）
- * G5 拆分（2026-10-14）：自 app.js 机械切出，零行为变化；
- * 经典 script 按序加载，跨模块引用为运行期全局查找。 */
 
-
-
-/* ══ FILE（M6/L-41）：文档腿 = pick(拿路径) → exec(公开动词) ════
- * 零本地状态：当前文档路径与脏标唯一来源 = cfg 快照的 doc 键
- * （worker gui_snapshot 随每次 exec / 启动恢复下发）。
- * 成功不 toast——快照本身就是反馈（路径变、• 消失）；失败 = 终端红行
- * （stderr 恒进环）。New 语义（c785897）：脏则先自动保存再新建，
- * 一条 exec 里 save 失败 REPL 即停、_new 不会执行；无落点先选位置
- * （甲拍板：不静默落 <工作目录>/genie.gensim——撞旧档风险）。
- * 工作目录唯一住所 = host（/pick 起步目录、script.py、扫参账全在它
- * 那边）；GUI 不持目录值，Set directory 只是替 host 改它。 */
 const _doc = () => (cfg && cfg.doc) || {};
-const _pick = async (mode, initial) => {
+// .py 的两次选择（脚本 Open / Save As）多带过滤名与对话框标题。
+const PY_PICK = { pattern: "*.py", label: "Python script" };
+
+// host 的原生文件对话框：mode = open / save / folder；拿不到路径 = 取消或对话框不可用。
+const _pick = async (mode, initial, extra) => {
   try {
-    const j = await post("/pick", { mode, initial });
+    const j = await post("/pick", { mode, initial, ...extra });
     return (j && j.path) || null;
   } catch (e) {
     toast("文件对话框不可用：" + (e && e.message || e), "err");
@@ -47,38 +38,31 @@ const _pick = async (mode, initial) => {
   }
 };
 
-export async function fileNew() {
+const _saveFirst = async (initial) => {
   const d = _doc();
-  if (d.dirty && !d.path) {
-    const p = await _pick("save");
-    if (!p) return null;
-    return exec("genie.save(" + py(p) + ")\ngenie._new()",
-      { echo: true }).catch(() => {});
-  }
-  const code = (d.dirty ? "genie.save()\n" : "") + "genie._new()";
-  return exec(code, { echo: true }).catch(() => {});
+  if (!d.dirty) return "";
+  if (d.path) return "genie.save()\n";
+  const sp = await _pick("save", initial);
+  return sp ? "genie.save(" + py(sp) + ")\n" : null;
+};
+
+export async function fileNew() {
+  const pre = await _saveFirst();
+  if (pre === null) return null;
+  /* 一条 exec：save 失败 REPL 即停、_new 不会执行 */
+  return exec(pre + "genie._new()", { echo: true }).catch(() => {});
 }
 
 export async function fileOpen() {
   const p = await _pick("open");
   if (!p) return null;
-  /* 换档前先存（好习惯，与 New 同规）：一条 exec 里 save 失败 REPL
-   * 即停、open 不执行——未保存改动绝不静默丢（无脏标显示后的兜底）。
-   * Untitled 有改动 → 先选位置存（取消 = 放弃换档，不丢）。 */
-  const d = _doc();
-  if (d.dirty && !d.path) {
-    const sp = await _pick("save");
-    if (!sp) return null;
-    return exec("genie.save(" + py(sp) + ")\ngenie.open(" + py(p) + ")",
-      { echo: true }).catch(() => {});
-  }
-  const code = (d.dirty ? "genie.save()\n" : "")
-    + "genie.open(" + py(p) + ")";
-  return exec(code, { echo: true }).catch(() => {});
+  /* 一条 exec 里 save 失败 REPL 即停、open 不执行——未保存改动绝不静默丢 */
+  const pre = await _saveFirst();
+  if (pre === null) return null;
+  return exec(pre + "genie.open(" + py(p) + ")", { echo: true }).catch(() => {});
 }
 
 export function fileSave() {
-  /* 无落点（Untitled / worker 旧档守卫）→ Save As 选位置（甲拍板） */
   if (!_doc().path) return fileSaveAs();
   return exec("genie.save()", { echo: true }).catch(() => {});
 }
@@ -89,20 +73,30 @@ export async function fileSaveAs() {
   return exec("genie.save(" + py(p) + ")", { echo: true }).catch(() => {});
 }
 
-/* Set directory：新建 case 的入口（2026-12-02 锚 = 档路径，"档在哪家就在哪"
- * ——open/另存会自动搬家；这里只管没档可跟时的显式换目录）：worker 重启、
- * host 落盘到 ~/.genie/host.json。脚本文档随切换重载（各项目各的 script.py）；
- * 未保存/忙时 host 会 409 拒（先存再换）。 */
+const _awaitIdle = async () => {
+  for (let i = 0; i < 200; i++) {
+    if (!(await pollOnce().catch(() => false))) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return false;
+};
+
+// Set directory：新建 case 的入口（2026-12-02 锚 = 档路径，"档在哪家就在哪"
 export async function setDirectory() {
   const p = await _pick("folder");
   if (!p) return null;
+  const pre = await _saveFirst(p + "/genie.gensim");   /* 对话框取它的目录 */
+  if (pre === null) return null;
   try {
+    if (pre) {
+      await exec(pre, { echo: true }).catch(() => {});
+      await _awaitIdle();
+    }
     await post("/setdir", { path: p });
     const s = await getScript().catch(() => null);
     const ed = $("code-editor");
     if (ed && s && typeof s.text === "string") {
       ed.value = s.text;                    /* 不发 input：避免把旧文本写进新缓冲 */
-      if (typeof window.hlRefresh === "function") window.hlRefresh();
     }
     refreshScriptChip(s);
     toast("工作目录已切换：" + p, "ok");
@@ -118,11 +112,6 @@ $("file-save-btn")?.addEventListener("click", () => fileSave());
 $("file-saveas-btn")?.addEventListener("click", () => fileSaveAs());
 $("file-setdir-btn")?.addEventListener("click", () => setDirectory());
 
-/* 文档路径/脏标不设显示（2026-12-01 站长拍）：run/build 提交即自动落盘
- * （staging = 一次 save），脏窗口只剩"改了还没跑"；快照的 doc 键仅供
- * 动作逻辑用（New 的先存判断 / Save 的落点），不再投影到任何 UI。 */
-
-
 /* ══ 接线（显示链路 + 表单编辑通道；工具条等器官仍不接线） ══════ */
 /* 阶段 5b 单模式：表单编辑实时写入活动 SimConfig 并刷新全部视图；
  * 「模型已改」徽标提示与脚本分叉（重跑脚本即整体重建，语义如此）。 */
@@ -130,7 +119,7 @@ FormPanel.init("config-content");
 
 buildToolbar();
 initScene();
-Dock.init();   /* dock 工作台（2026-10-15）：面板收养 + splitter + 布局持久化 */
+Dock.init();
 (() => {
   const btn = document.getElementById("dock-layout-btn");
   const menu = document.getElementById("dock-layout-menu");
@@ -271,37 +260,19 @@ Dock.init();   /* dock 工作台（2026-10-15）：面板收养 + splitter + 布
   activate(TABS.includes(saved) ? saved : "design");
 })();
 
-/* Agent（Q141 M4e）：入口 = dock 里的 AGENT 页签（与 Objects/Script 同列），
- * 顶栏不再留一个重复的钮；这个 case 里有 campaign 时，进页面直接把面板露出来。 */
 setTimeout(() => { maybeShowAgentPanel(); }, 600);
-
-/* Domain / Mesh 直达钮已删（2026-11-24 站长拍）：入口在左树，直达是冗余。 */
 
 requestAnimationFrame(animate);
 window.addEventListener("resize", () => scene && scene.onResize());
 
-/* 全站 [data-icon] 注入（v1 app.js:5553 同款；v2 重建时遗失——场景
- * 工具条 .tool-btn 与停止钮的图标全靠它）。已有 svg 跳过防二次注入；
+/* 全站 [data-icon] / [data-preview] 注入（两批元素互不嵌套）：已有 svg 跳过防二次注入；
  * 纯图标钮的 a11y 语义由 aria-label 承担（svg 自身 aria-hidden）。 */
-document.querySelectorAll("[data-icon]").forEach((b) => {
+document.querySelectorAll("[data-icon], [data-preview]").forEach((b) => {
   if (b.querySelector("svg")) return;
-  const ic = iconEl(b.dataset.icon);
+  const ic = b.dataset.icon ? iconEl(b.dataset.icon) : previewEl(b.dataset.preview);
   if (ic) b.insertBefore(ic, b.firstChild);
 });
 
-/* [data-preview] 注入（2026-10-17 图标族统一）：与 [data-icon] 并行的第二条
- * 导轨——工具条对象类/File/View 用渲染风预览，树/检查器继续用线稿。 */
-document.querySelectorAll("[data-preview]").forEach((b) => {
-  if (b.querySelector("svg")) return;
-  const pv = previewEl(b.dataset.preview);
-  if (pv) b.insertBefore(pv, b.firstChild);
-});
-
-/* （L-35 拔线的 import-cfg 转发块不复存在；文件腿见顶部 FILE 段。） */
-
-/* 行号 gutter + 语法高亮镜像（唯一实现住 views/codeedit.js；结构卡的
- * 函数体编辑器用同一套）。2026-10-21：同一钩子兼管两件事——行号与高亮
- * 镜像层 <pre id="code-hl"> 与 textarea 同字号同 padding 叠在底层。 */
 attachCodeEditor($("code-editor"), { interceptValueSetter: true });
 
 /* 脚本面板：唯一活编辑面（terminal 战役：运行 = 整体 exec，运行即生效）。
@@ -310,22 +281,8 @@ attachCodeEditor($("code-editor"), { interceptValueSetter: true });
 $("code-editor").addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === "Enter") { e.preventDefault(); runScript(); }
 });
-/* ── 脚本文件动作（Q57 2026-12-03 站长拍：编辑器是缓冲，文件是文件）───
- * Open… = /script/target 读文件入缓冲；Save = /script/save 显式落盘
- * （防抖未 flush 也不写旧字——save 带 text）；Save As… = pick +
- * /script/save {path}（目标跟随）。打字不再碰磁盘。 */
-const _pickPy = async (mode) => {
-  try {
-    const j = await post("/pick", { mode, pattern: "*.py",
-                                    label: "Python script" });
-    return (j && j.path) || null;
-  } catch (e) {
-    toast("文件对话框不可用：" + (e && e.message || e), "err");
-    return null;
-  }
-};
 export async function scriptOpen() {
-  const p = await _pickPy("open");
+  const p = await _pick("open", undefined, PY_PICK);
   if (!p) return null;
   try {
     await post("/script/target", { path: p });   /* 读文件入缓冲 + 目标跟随 */
@@ -346,7 +303,7 @@ export function scriptSave() {
   }).catch(() => {});
 }
 export async function scriptSaveAs() {
-  const p = await _pickPy("save");
+  const p = await _pick("save", undefined, PY_PICK);
   if (!p) return null;
   try {
     const ed = $("code-editor");
@@ -360,17 +317,9 @@ export async function scriptSaveAs() {
 $("script-open-btn")?.addEventListener("click", () => scriptOpen());
 $("script-save-btn")?.addEventListener("click", () => scriptSave());
 $("script-saveas-btn")?.addEventListener("click", () => scriptSaveAs());
-/* 账号对话框（M1）：Sign in（未登录）/ Account（已登录）/ 子视图
- * （Create account、Reset password、Change password）。
- * 视觉：统一 gc-* 类（一次注入 style，替代散落 inline style）；
- * 主状态不设标题（内容自明），子视图保留小标题区分上下文。
- * 交互全走 wrap 事件委托（closest 分发）。 */
-export const GC_STYLE_ID = "v2-conn-style";
-export function ensureConnStyle() {
-  if (document.getElementById(GC_STYLE_ID)) return;
-  const st = document.createElement("style");
-  st.id = GC_STYLE_ID;
-  st.textContent = `
+/* 账号对话框：Sign in（未登录）/ Account（已登录）。视觉 = gc-* 类一次注入；
+ * 主状态不设标题（内容自明）；交互全走 wrap 事件委托（closest 分发）。 */
+const GC_CSS = `
 #v2-conn{position:fixed;inset:0;z-index:10000;background:rgba(16,21,26,.34);
   display:flex;align-items:center;justify-content:center;
   -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
@@ -403,11 +352,6 @@ export function ensureConnStyle() {
 #v2-conn .gc-input:hover{border-color:var(--text-muted,#5E6A76)}
 #v2-conn .gc-input:focus{outline:none;border-color:var(--border-active,#1F62B0);
   box-shadow:0 0 0 3px var(--accent-glow,rgba(31,98,176,.16))}
-#v2-conn .gc-input[readonly]{background:var(--bg-tertiary,#F6F7F9);
-  color:var(--text-muted,#5E6A76)}
-#v2-conn .gc-hint{min-height:16px;margin-top:5px;font-size:var(--fs-xs,12px);
-  color:var(--text-muted,#5E6A76)}
-#v2-conn .gc-hint:empty{min-height:0;margin:0}
 #v2-conn .gc-msg{display:none;margin-top:12px;padding:7px 10px;
   border-radius:var(--radius-sm,3px);font-size:var(--fs-xs,12px);line-height:1.45;
   background:var(--danger-soft,rgba(192,57,43,.10));color:var(--danger,#C0392B);
@@ -423,11 +367,6 @@ export function ensureConnStyle() {
 #v2-conn .gc-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;
   margin-top:18px}
 #v2-conn .gc-actions-btns{display:flex;gap:8px}
-/* 退出确认（2026-10-21）：一句话说清"重新登录=空模型"，不吓人但要看见。 */
-#v2-conn .gc-warn{margin-top:14px;padding:10px 12px;border-radius:var(--radius-sm,3px);
-  background:#FDF6EC;border:1px solid #E8C9A0}
-#v2-conn .gc-warn-t{font-size:var(--fs-xs,12px);font-weight:600;color:#8A5A1E}
-#v2-conn .gc-warn-b{margin-top:3px;font-size:var(--fs-xs,12px);line-height:1.5;color:#7A6242}
 #v2-conn .gc-btn{height:30px;padding:0 14px;border-radius:var(--radius-sm,3px);
   white-space:nowrap;
   font-size:var(--fs-xs,12px);font-weight:600;font-family:inherit;cursor:pointer;
@@ -440,12 +379,6 @@ export function ensureConnStyle() {
   border-color:var(--accent,#1F62B0)}
 #v2-conn .gc-btn.primary:hover{background:var(--accent-2,#1A518F);border-color:var(--accent-2,#1A518F)}
 #v2-conn .gc-btn:disabled{opacity:.5;cursor:default;filter:none}
-#v2-conn .gc-row{display:flex;gap:8px;align-items:stretch}
-#v2-conn .gc-row .gc-input{flex:1}
-#v2-conn .gc-row .gc-btn{height:30px;align-self:center}
-#v2-conn .gc-muted{color:var(--text-muted,#5E6A76);font-size:var(--fs-2xs,11px)}
-#v2-conn .gc-note{color:var(--text-muted,#5E6A76);font-size:var(--fs-xs,12px);
-  line-height:1.55;margin:0 0 4px}
 /* 本月账（2026-11-22）：key-value 三列行——量 / 配额 / 笔数；发丝线分行，
   等宽数字，不占输入框的形。 */
 #v2-conn .gc-usage-head{margin:2px 0 6px;font-size:var(--fs-2xs,11px);
@@ -464,13 +397,9 @@ export function ensureConnStyle() {
 #v2-conn .gc-usage-row .n{color:var(--text-muted,#5E6A76);
   font-variant-numeric:tabular-nums;min-width:52px;text-align:right}
 `;
-  document.head.appendChild(st);
-}
-
-/* ── 登出（v2 语义）：只撤 host 的云凭据（Q2.1），模型与脚本保留。 ── */
 
 export function connDialog(initialView) {
-  ensureConnStyle();
+  styleOnce("v2-conn-style", GC_CSS);
   const old = document.getElementById("v2-conn");
   if (old) old.remove();
 
@@ -550,7 +479,7 @@ export function connDialog(initialView) {
   };
   onKey = (e) => { if (e.key === "Escape" && !_authGate) close(); };
   document.addEventListener("keydown", onKey);
-  /* 闸门态：登录框不可关（没有可用的工作区可回） */
+  // 闸门态：登录框不可关（没有可用的工作区可回）
   if (_authGate) {
     const x = $("v2-conn-x");
     if (x) x.style.display = "none";
@@ -563,14 +492,12 @@ export function connDialog(initialView) {
     m.textContent = t; m.style.display = "block";
   };
   const msg = msgOf("v2-conn-msg");
-  /* 账本区块（2026-11-22 接通）：host `/usage` → 网关 `/api/usage`（唯一
-   * 拨号在 host）。key-value 三列行（量 / 配额 / 笔数），等宽数字右对齐；
-   * 拿不到（未登录 / 网关不在 / 老宿主）整块隐去，不留半截。 */
+  // 账本区块（2026-11-22 接通）：host `/usage` → 网关 `/api/usage`（唯一
   function fillAcctUsage() {
     const box = $("v2-acct-usage");
     if (!box) return;
     box.style.display = "none";
-    /* 配额 ≥999999 = 不限（与网关硬闸同约定）：分母写 ∞，与有限配额同列 */
+    // 配额 ≥999999 = 不限（与网关硬闸同约定）：分母写 ∞，与有限配额同列
     const cap = (v, c) => (typeof v === "number" ? v.toFixed(2) : "—")
       + (Number(c) >= 999999 ? " / ∞" : (" / " + (typeof c === "number" ? c : "?")));
     fetch("/usage").then((r) => r.json()).then((u) => {
@@ -594,7 +521,6 @@ export function connDialog(initialView) {
     if (v === "account") fillAcctUsage();
   };
 
-  /* ── Sign in（v2：host 代拨 /gw 并截获云 token；浏览器零 token）── */
   async function doLogin(u, p) {
     if (!u || !p) { msg("Enter your username and password"); return false; }
     try {
@@ -610,7 +536,6 @@ export function connDialog(initialView) {
     doLogin(u, p);
   }
 
-
   /* ── 事件委托 ── */
   wrap.addEventListener("click", (e) => {
     /* 闸门态：点遮罩/取消都不关（必须登录才能进） */
@@ -624,10 +549,8 @@ export function connDialog(initialView) {
         || hit("v2-conn-x")) { close(); return; }
     if (hit("v2-acct-signout")) {
       logout().catch(() => {});
-      localStorage.removeItem("genie_v2_api_key");
       localStorage.removeItem("genie_v2_username");
       localStorage.removeItem("genie_v2_script");
-      genieForgetUser();
       close(); location.reload();
       return;
     }
@@ -639,8 +562,6 @@ export function connDialog(initialView) {
   showView(initialView === "account" && loggedIn ? "account" : "login");
 }
 $("login-toggle").addEventListener("click", () => {
-  /* 站长裁决：已登录 = 按钮显示用户名，点击弹 Account 框（Sign out 主按钮）；
-   * 未登录 = Connect，点击弹登录框。v2 登录态 = host 凭据仓（GET /auth）。 */
   connDialog(_genieAuth && _genieAuth.logged_in ? "account" : "login");
 });
 $("login-toggle").title = "Sign in — the host holds the cloud token";
@@ -665,22 +586,15 @@ let _genieAuth = null;
     .catch(show);
 })();
 
-/* 「运行」接线（terminal 战役：整个脚本在 worker 里执行）
- * Q127：结果态同一个位置换成 Edit——告诉 host 退出结果态（Q131），不再跑。 */
 $("run-py").addEventListener("click", () => {
   if (resultMode) { requestEdit(); return; }
-  /* 运行中不吞点击（2026-12-05）：Run 可点 = 排队，当前作业跑完
-   * 由 termExec 的单槽队列自动续跑；编辑面仍由 run-lock 锁着。 */
   runScript();
 });
 /* title 已由 index.html 声明（英文），无需运行期覆盖 */
 
-
-
 /* 环批次 → 显示层：终端/表单/树/3D 由 SessionSync 统一收口 */
 onBatch((snap, epochChanged) => {
-  /* 结果态 = host 的事实（Q131）：每拍投影——刷新 / 重连 / 多标签同一真相。
-   * 进 = 一批作业了结，出 = Edit（POST /edit）或新作业进场；显示不猜。 */
+  // 结果态 = host 的事实（Q131）：每拍投影——刷新 / 重连 / 多标签同一真相。
   if (snap.result !== resultMode) {
     if (snap.result) enterResult(); else exitResult();
   }
@@ -688,8 +602,6 @@ onBatch((snap, epochChanged) => {
     const out = document.getElementById("term-out");
     if (out) out.textContent = "";
   }
-  /* 材料面事件先入缓存，再让 SessionSync 重绘卡片——同一次渲染里
-   * 图就能命中（Q71：拟合前散点、拟合后散点 + 拟合线）。 */
   if (snap.matlib) ingestMatlib(snap.matlib);
   if (snap.matfit) ingestMatfit(snap.matfit);
   SessionSync.ingest(snap);
@@ -697,15 +609,12 @@ onBatch((snap, epochChanged) => {
   if (snap.datasets && snap.datasets.length) ingestDatasets(snap.datasets);
 });
 
-/* 窗口内刷新（2026-11-22）：Ctrl+R / F5 重载；Ctrl+N/O/S/Shift+S =
- * 文件腿（M6/L-41 重接；Ctrl+S 同时接住编辑器冒泡——脚本本身仍由
- * worker 每次执行自动存档，S 不再是"拦掉就完事"的哑键）。 */
 document.addEventListener("keydown", (e) => {
   const ctrl = e.ctrlKey || e.metaKey;
   const k = e.key.toLowerCase();
   if (ctrl && !e.altKey && (k === "n" || k === "o" || k === "s")
       && runLocked()) {
-    e.preventDefault();   /* Q125：运行中编辑面已锁，文件快捷键不生效 */
+    e.preventDefault();
     return;
   }
   if ((ctrl && !e.shiftKey && !e.altKey && k === "r") || e.key === "F5") {
@@ -726,9 +635,8 @@ document.addEventListener("keydown", (e) => {
 /* ── 启动 ── */
 renderTree();          /* 首屏就画树（无模型给空态引导，不留白板） */
 renderInspector();
-/* 编辑器文本 = 工作区 script.py，由连线层（modules/app.js）载入/即敲即存。 */
+// 编辑器文本 = 工作区 script.py，由连线层（modules/app.js）载入/即敲即存。
 
-/* ── 开屏对齐：v2 环投影一拍（输出与 cfg 快照的唯一来源）────────── */
 export function bootSyncSession() {
   return pollOnce().catch(() => {});
 }
@@ -745,8 +653,6 @@ export function bootSyncSession() {
     b.appendChild(s);
     b.classList.add("on");
     b.title = "Account (" + name + ")";
-    window.dispatchEvent(new CustomEvent("genie-login",
-      { detail: { on: true, name } }));
   };
   status()
     .then((a) => {

@@ -1,21 +1,4 @@
-"""genie.agent.mcp — the stdio MCP server (Q6.6): five tools over Studio.
-
-Entry point is the CLI verb ``genie mcp`` (Q6.9), never a second script
-name. The server speaks MCP on stdio; the tools are the five verbs from
-``genie.agent`` (thin wrappers over the same host endpoints the browser
-uses — no second execution face, Q3.1).
-
-An agent runtime is wired in with ``client_config()`` (one line of JSON,
-one owner — Q140): ``genie mcp --print-config`` prints it, Studio's Agent
-dialog shows it, ``SKILL.md`` documents its shape. ``command`` is the
-**absolute path** of this install's ``genie`` executable (站长拍 A,
-2026-12-08): an agent runtime resolves ``command`` on *its own* PATH, and a
-bare ``genie`` is not on PATH unless Python was installed with "Add to
-PATH" (L-113, measured) — a path works everywhere.
-
-``GENIE_STUDIO_URL`` (+ ``GENIE_STUDIO_TOKEN``) overrides the studio plate;
-otherwise the adapter follows ``~/.genie/studio.json`` (Q3.2).
-"""
+'genie.agent.mcp — the stdio MCP server (Q6.6): five tools over Studio.'
 from __future__ import annotations
 
 import argparse
@@ -38,13 +21,7 @@ __all__ = ["build", "main", "INSTRUCTIONS", "client_config",
 #: The manual, as a path inside the installed package (``genie/manual/api.md``).
 MANUAL = "genie/manual/api.md"
 
-
 def _script_dirs() -> tuple[str, ...]:
-    """Where pip puts console scripts for the running interpreter — asked of
-    ``sysconfig``, not guessed: the default scheme (a venv → its ``Scripts`` /
-    ``bin``; a system Python → ``<python dir>\\Scripts``) and then the *user*
-    scheme (``pip install --user`` lands in ``%APPDATA%\\Python\\Python3xx\\Scripts``
-    — the case a non-admin install into a protected Python falls back to)."""
     dirs: list[str] = []
     for scheme in (sysconfig.get_default_scheme(), f"{os.name}_user"):
         try:
@@ -55,14 +32,8 @@ def _script_dirs() -> tuple[str, ...]:
             dirs.append(d)
     return tuple(dirs)
 
-
 def genie_command() -> str:
-    """This install's ``genie`` executable, absolute (Q140 / L-113).
-
-    Resolved for the interpreter that is running ``genie mcp`` (CLI) or
-    ``genie studio`` (the host serving the GUI), so dev venv and user-side
-    install each name their own. Nothing found → the bare name, i.e.
-    whatever the agent's PATH gives (the pre-L-113 behaviour)."""
+    "This install's ``genie`` executable, absolute (Q140 / L-113)."
     names = ("genie.exe", "genie") if os.name == "nt" else ("genie",)
     for d in _script_dirs():
         for n in names:
@@ -71,24 +42,15 @@ def genie_command() -> str:
                 return p
     return "genie"
 
-
 def client_config() -> dict:
-    """What an agent runtime needs in its MCP config to drive this Studio
-    (Q140). The one owner of that text: the CLI prints it, the host serves
-    it to the GUI, ``SKILL.md`` documents the shape."""
+    'What an agent runtime needs in its MCP config to drive this Studio (Q140).'
     return {"mcpServers": {"genie": {"command": genie_command(),
                                      "args": ["mcp"]}}}
 
-
 def client_config_text() -> str:
-    """``client_config()`` as the one line a config file takes (``genie mcp
-    --print-config``; same bytes from every door on a given install)."""
+    '``client_config()`` as the one line a config file takes (``genie mcp --print-config``; same bytes from every door on a given install).'
     return json.dumps(client_config())
 
-
-#: Handed to the agent at handshake: how to connect, when to use which verb,
-#: where the knowledge lives. Deliberately no API list / field names (Q6.5:
-#: the manual is the single source; this text only routes).
 INSTRUCTIONS = f"""\\
 GENIE Studio is a local photonic-FDTD workbench. You drive the same script
 and the same terminal the human sees in the browser — not a copy.
@@ -126,7 +88,7 @@ signature.
 
 
 def build(server_factory=None):
-    """Wire the five verbs onto an MCP server (``server_factory`` is a test seam)."""
+    'Wire the five verbs onto an MCP server (``server_factory`` is a test seam).'
     if server_factory is None:
         from mcp.server.mcpserver import MCPServer       # lazy: verbs work without mcp
         server_factory = MCPServer
@@ -134,35 +96,33 @@ def build(server_factory=None):
 
     @server.tool(name="read_script")
     def read_script() -> str:
-        """Read the editor buffer (text, path, dirty, version) — read before edit_script."""
+        'Read the editor buffer (text, path, dirty, version) — read before edit_script.'
         return _as_text(_read_script())
 
     @server.tool(name="edit_script")
     def edit_script(text: str) -> str:
-        """Replace the editor buffer wholesale with `text` (read_script first; disk untouched)."""
+        'Replace the editor buffer wholesale with `text` (read_script first; disk untouched).'
         return _as_text(_edit_script(text))
 
     @server.tool(name="save_script")
     def save_script(path: str | None = None) -> str:
-        """Save the buffer to the bound script.py (path = save-as; binding follows)."""
+        'Save the buffer to the bound script.py (path = save-as; binding follows).'
         return _as_text(_save_script(path))
 
     @server.tool(name="run_script")
     def run_script() -> str:
-        """Run the current editor buffer (Run = fresh namespace, model rebuilt)."""
+        'Run the current editor buffer (Run = fresh namespace, model rebuilt).'
         return _as_text(_run_script())
 
     @server.tool(name="run_code")
     def run_code(code: str) -> str:
-        """Run one snippet in the terminal's namespace (the model survives)."""
+        "Run one snippet in the terminal's namespace (the model survives)."
         return _as_text(_run_code(code))
 
     return server
 
-
 def _as_text(result: dict) -> str:
     return json.dumps(result, ensure_ascii=False)
-
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -196,7 +156,6 @@ def main(argv=None) -> int:
               f"(workspace {status.get('workspace')})", file=sys.stderr)
     build().run("stdio")
     return 0
-
 
 if __name__ == "__main__":          # pragma: no cover — the entry is `genie mcp`
     sys.exit(main())
