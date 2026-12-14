@@ -16,6 +16,7 @@ export function snapshot(batch) {
   const base = (batch.since || 0) - evs.length;
   const lines = [];
   const datasets = [];
+  const matfits = [];
   let cfg = null, resolved = null, cfgSeq = (batch.since || 0),
       lastProgress = null, matlib = null, matfit = null;
   for (let i = 0; i < evs.length; i++) {
@@ -29,6 +30,7 @@ export function snapshot(batch) {
       }
       if (kind === "matfit") {
         matfit = ev.data || null;
+        if (matfit) matfits.push(matfit);
         continue;
       }
       // 画图取数（Q68）：结构化数据不走终端，只交给 Visualize 面板
@@ -66,6 +68,7 @@ export function snapshot(batch) {
     datasets,
     matlib,
     matfit,
+    matfits,
   };
 }
 

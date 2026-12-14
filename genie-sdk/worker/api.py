@@ -487,6 +487,10 @@ class Surface:
                         raise ValueError(
                             f"{t.addr()}.library: {v!r} is not in the local "
                             f"n-k library")
+                if k == "make_passive" and not isinstance(v, bool):
+                    raise ValueError(
+                        f"{t.addr()}.make_passive: must be bool (True/False), "
+                        f"got {type(v).__name__} {v!r}")
                 meta[k] = v
                 meta["quality"] = None          # invalidate the fit
                 meta.pop("fits", None)

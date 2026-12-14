@@ -603,7 +603,11 @@ onBatch((snap, epochChanged) => {
     if (out) out.textContent = "";
   }
   if (snap.matlib) ingestMatlib(snap.matlib);
-  if (snap.matfit) ingestMatfit(snap.matfit);
+  if (snap.matfits && snap.matfits.length) {
+    for (const mf of snap.matfits) ingestMatfit(mf);
+  } else if (snap.matfit) {
+    ingestMatfit(snap.matfit);
+  }
   SessionSync.ingest(snap);
   if (snap.job_progress) runRows(snap.job_progress);
   if (snap.datasets && snap.datasets.length) ingestDatasets(snap.datasets);

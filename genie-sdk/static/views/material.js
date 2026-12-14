@@ -491,7 +491,7 @@ function _sameParams(p, meta) {
   return bandOk
     && _close(Number(p.tolerance ?? 0.1), Number(meta.tolerance ?? 0.1))
     && Number(p.max_poles ?? 10) === Number(meta.max_poles ?? 10)
-    && !!p.make_passive === !!meta.make_passive;
+    && (p.make_passive !== false) === (meta.make_passive !== false);
 }
 
 // 卡上画什么：参数匹配的缓存 → 有曲线画线、没曲线画散点；还没到货 = null。
@@ -511,6 +511,9 @@ export function ingestMatfit(data) {
      * 模型里的材料名相同，共用一个 key 会互相覆盖、来回重拉。 */
     _fits.set(data.params ? data.name : "lib:" + data.name, data);
     if (!data.params && _libCtl && _libCtl.onPoints) _libCtl.onPoints();
+    if (data.params) {
+      window.dispatchEvent(new CustomEvent("genie-matfit", { detail: data }));
+    }
   }
 }
 

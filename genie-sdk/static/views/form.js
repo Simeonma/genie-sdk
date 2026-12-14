@@ -1151,8 +1151,7 @@ export const FormPanel = {
       exec("genie.set(" + JSON.stringify(addr) + ", " + parts + ")",
         { echo: false }).catch(() => {});
     const commitMeta = (fields) => commitSet(
-      Object.entries(fields).map(([k, v]) =>
-        k + "=" + (typeof v === "string" ? JSON.stringify(v) : v)).join(", "));
+      Object.entries(fields).map(([k, v]) => k + "=" + py(v)).join(", "));
     let curLo = loM, curHi = hiM;
     const commitBand = () => commitSet(
       "band=(" + Number(curLo) + ", " + Number(curHi) + ")");
@@ -1210,10 +1209,9 @@ export const FormPanel = {
           (v) => commitMeta({ max_poles: v }), "max poles"),
         numCtrl(Number(meta.tolerance),
           (v) => commitMeta({ tolerance: v }), "tolerance"),
-        { kind: "select", value: meta.make_passive === true ? "on" : "off",
+        { kind: "select", value: meta.make_passive !== false ? "on" : "off",
           options: ["on", "off"],
-          onPick: (v) => commitMeta(
-            { make_passive: v === "on" ? "True" : "False" }) },
+          onPick: (v) => commitMeta({ make_passive: v === "on" }) },
       ] }],
     }, sec.body);
 
@@ -1278,7 +1276,7 @@ export const FormPanel = {
       const cur = fits[names.indexOf(selAxis)];
       const host = document.createElement("div");
       host.className = "mat-plot";
-      host.innerHTML = plotSvg([cur], plot.mode, plot.band);
+      host.innerHTML = plotSvg([cur], plot.mode, plot.band, null, null, quantity);
       bindPlot(host, { fits: [cur], mode: plot.mode, band: plot.band, quantity });
       body.appendChild(host);
       const ax = (cur.axes || [])[0];
