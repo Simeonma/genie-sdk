@@ -176,13 +176,18 @@ _GAIN_MARGIN = 1e-9
 def _gain_points(b1, b0, a0, a1):
     'Stationary points of N on x >= 0 (numerical roots of N`, plus x = 0) where N < 0.'
     P = len(b1)
-    N = np.zeros(1)
+    qs = [np.array([b0[j] ** 2, b1[j] ** 2 - 2.0 * b0[j], 1.0]) for j in range(P)]
+    pref = [np.ones(1)] * P
+    for j in range(1, P):
+        pref[j] = np.convolve(pref[j - 1], qs[j - 1])
+    suff = [np.ones(1)] * P
+    for j in range(P - 2, -1, -1):
+        suff[j] = np.convolve(suff[j + 1], qs[j + 1])
+    N = np.zeros(2 * P)
     for k in range(P):
-        pr = np.ones(1)
-        for j in range(P):
-            if j != k:
-                pr = np.convolve(pr, [b0[j] ** 2, b1[j] ** 2 - 2.0 * b0[j], 1.0])
-        N = np.polyadd(N, np.convolve([a0[k] * b1[k] - a1[k] * b0[k], a1[k]], pr))
+        pr = suff[0] if k == 0 else pref[P - 1] if k == P - 1 else np.convolve(pref[k], suff[k])
+        term = np.convolve(np.array([a0[k] * b1[k] - a1[k] * b0[k], a1[k]]), pr)
+        N[:term.size] += term
     N = np.trim_zeros(N, 'b')
     d = np.trim_zeros(np.arange(1, N.size) * N[1:], 'b')
     if not (np.all(np.isfinite(N)) and np.all(np.isfinite(d))):
@@ -223,71 +228,108 @@ def _solve(K, g):
         return np.linalg.lstsq(K, g, rcond=None)[0]
     return out if np.all(np.isfinite(out)) else np.linalg.lstsq(K, g, rcond=None)[0]
 
-def _linear(As, bs, b1, b0, pts):
+def _linear(As, bs, b1, b0, pts, *, inf_scale=0.0):
     'Active set: the most violated point joins, a point whose multiplier says so leaves.'
     P = len(b1)
     sig = 1.0 / np.maximum(np.linalg.norm(As, axis=0), 1e-300)
     As = As * sig
-    u = _solve(As.T @ As, As.T @ bs)
+    G = As.T @ As
+    g0 = As.T @ bs
+    u = _solve(G, g0)
     ei = np.zeros(2 * P + 1); ei[-1] = 1.0
     inf = np.zeros(2 * P + 1); inf[1:-1:2] = 1.0
-    fix = [False, False]          # eps_inf >= 1 and N(inf) >= 0: once violated, they stay rows
-    work = []
-    cache = {}                                  # N(x) as a linear form, by point
-
-    def _cached_row(q):
-        if q not in cache:
-            cache[q] = _rows([q], b1, b0)[0]
-        return cache[q]
+    fix = [False, inf_scale > 0.0]     # eps_inf >= 1 and N(inf) >= 0: once violated, they stay rows
+    inf_rhs = 0.0
+    work = []                          # indices into R_all
+    work_set = set()
+    seen_states = set()
+    if len(pts):
+        R_all = _rows(pts, b1, b0)
+        nc_all = np.linalg.norm(R_all, axis=1)
+        ok_all = np.isfinite(R_all).all(axis=1) & np.isfinite(nc_all) & (nc_all > 0.0)
+        R_unit = np.where(ok_all[:, None], R_all / np.where(ok_all, nc_all, 1.0)[:, None], 0.0)
+    else:
+        R_all = nc_all = ok_all = R_unit = None
 
     def kkt(rows, rhs):
-        C = np.array(rows) * sig
+        C = np.array(rows, dtype=float) * sig
+        nr = np.maximum(np.linalg.norm(C, axis=1), 1e-300)
+        C = C / nr[:, None]
+        r = np.asarray(rhs, dtype=float) / nr
         m = len(C)                                   # the KKT system, filled in place
         K = np.zeros((2 * P + 1 + m, 2 * P + 1 + m))
-        K[:2 * P + 1, :2 * P + 1] = As.T @ As
+        K[:2 * P + 1, :2 * P + 1] = G
         K[:2 * P + 1, 2 * P + 1:] = C.T
         K[2 * P + 1:, :2 * P + 1] = C
-        return _solve(K, np.concatenate([As.T @ bs, rhs]))
+        return _solve(K, np.concatenate([g0, r]))
 
     for _ in range(60):
         v = u * sig
-        fix[0] = fix[0] or v[-1] < _EPSINF_FLOOR
-        fix[1] = fix[1] or float(np.dot(v[1:-1:2], sig[1:-1:2])) < 0.0
+        if not np.all(np.isfinite(v)):
+            break
+        if v[-1] < _EPSINF_FLOOR:
+            fix[0] = True
+        a1 = v[1:-1:2]
+        a1_sum = float(np.sum(a1))
+        if (not fix[1] and a1_sum < 0.0) or (fix[1] and inf_rhs == 0.0):
+            fix[1] = True
+            a1_abs = float(np.sum(np.abs(a1)))
+            inf_rhs = max(inf_scale, _GAIN_MARGIN) * max(a1_abs, 1e-12 if inf_scale > 0.0 else 0.0)
         rows, rhs, act = [], [], []
         if fix[0]:
             rows.append(ei); rhs.append(_EPSINF_FLOOR)
         if fix[1]:
-            rows.append(inf); rhs.append(0.0)
+            rows.append(inf); rhs.append(inf_rhs)
         if work:
-            R = np.array([_cached_row(q) for q in work])
-            S = np.zeros(len(work))
-            for k in range(P):
-                S += np.abs((v[2 * k] + v[2 * k + 1] * (np.asarray(work) - b0[k]) / b1[k]) * R[:, 2 * k])
-            nc = np.linalg.norm(R, axis=1)
-            ok = np.isfinite(R).all(axis=1) & np.isfinite(S) & (S > 0.0) & np.isfinite(nc) & (nc > 0.0)
-            act = [x for x, o in zip(work, ok) if o]
-            rows += list(R[ok] / nc[ok][:, None]); rhs += list(_GAIN_MARGIN * S[ok] / nc[ok])
+            idx = np.asarray(work, dtype=int)
+            Rw = R_all[idx]
+            tm_w = v[0:-1:2] * Rw[:, 0:-1:2] + v[1:-1:2] * Rw[:, 1:-1:2]
+            S = np.abs(tm_w).sum(axis=1)
+            ok = ok_all[idx] & np.isfinite(S) & (S > 0.0)
+            act = [i for i, o in zip(work, ok) if o]
+            if act:
+                aidx = np.asarray(act, dtype=int)
+                rows += list(R_unit[aidx])
+                rhs += list(_GAIN_MARGIN * S[ok] / nc_all[aidx])
+        state = (fix[0], fix[1], frozenset(act))
+        seen_states.add(state)
         if rows:
             sol = kkt(rows, rhs)
             u = sol[:2 * P + 1]
             keep = [i for i, lam in enumerate(sol[2 * P + 1 + sum(fix):]) if lam <= 0.0]
             if len(keep) < len(act):            # a positive multiplier: that point leaves
-                work = [act[i] for i in keep]
-                continue
+                nxt_work = [act[i] for i in keep]
+                if (fix[0], fix[1], frozenset(nxt_work)) not in seen_states:
+                    work = nxt_work
+                    work_set = set(work)
+                    continue
         v = u * sig
-        tm = _terms(np.asarray(pts), b1, b0, v[0:-1:2], v[1:-1:2])
-        val = tm.sum(axis=-1)
-        bad = val < -_GAIN_MARGIN * np.abs(tm).sum(axis=-1)
+        if not np.all(np.isfinite(v)):
+            break
+        a1_new = v[1:-1:2]
+        if (not fix[0] and v[-1] < _EPSINF_FLOOR) or (not fix[1] and float(np.sum(a1_new)) < 0.0):
+            continue
+        if R_all is None:
+            break
+        tm = v[0:-1:2] * R_all[:, 0:-1:2] + a1_new * R_all[:, 1:-1:2]
+        val = tm.sum(axis=1)
+        bad = val < -_GAIN_MARGIN * np.abs(tm).sum(axis=1)
         if not bad.any():
             break
-        work.append(float(np.asarray(pts)[bad][np.argmin(val[bad])]))
+        bad_idx = np.flatnonzero(bad)
+        nxt = int(bad_idx[np.argmin(val[bad_idx])])
+        if nxt in work_set or (fix[0], fix[1], frozenset(work) | {nxt}) in seen_states:
+            break
+        work.append(nxt)
+        work_set.add(nxt)
     v = u * sig
-    if v[-1] < _EPSINF_FLOOR or not np.all(np.isfinite(v)):   # the two bounds hold, whatever it took
+    if (v[-1] < _EPSINF_FLOOR or float(np.sum(v[1:-1:2])) < 0.0
+            or not np.all(np.isfinite(v))):   # the two bounds hold, whatever it took
         rows, rhs = [], []
-        if v[-1] < _EPSINF_FLOOR or not np.isfinite(v[-1]):
+        if fix[0] or v[-1] < _EPSINF_FLOOR or not np.isfinite(v[-1]):
             rows.append(ei); rhs.append(_EPSINF_FLOOR)
-        if float(np.dot(v[1:-1:2], sig[1:-1:2])) < 0.0:
-            rows.append(inf); rhs.append(0.0)
+        if fix[1] or float(np.sum(v[1:-1:2])) < 0.0 or not np.all(np.isfinite(v[1:-1:2])):
+            rows.append(inf); rhs.append(inf_rhs if np.isfinite(inf_rhs) else 0.0)
         v = kkt(rows, rhs)[:2 * P + 1] * sig if rows else v
     return v
 
@@ -389,12 +431,18 @@ def _polish(sn, f, poles, residues, eps_inf, w_im, s0, box, constrained):
     r = resid(x)
     cost = float(r @ r)
     lam = 1e-3
+    dirty = True
     for _ in range(_LM_MAX_ITER):
-        J = jac(x).T
-        pts = _gain_points(*parts(x)[:4]) if constrained else []
-        viol = gain(x, pts) if constrained else 0.0
+        if dirty:
+            J = jac(x).T
+            JTJ = J.T @ J
+            diag_JTJ = np.diag(JTJ) + 1e-30
+            JTr = J.T @ r
+            pts = _gain_points(*parts(x)[:4]) if constrained else []
+            viol = gain(x, pts) if constrained else 0.0
+            dirty = False
         try:
-            delta = np.linalg.solve(J.T @ J + lam * np.diag(np.diag(J.T @ J) + 1e-30), -J.T @ r)
+            delta = np.linalg.solve(JTJ + lam * np.diag(diag_JTJ), -JTr)
         except np.linalg.LinAlgError:
             break
         if not np.all(np.isfinite(delta)):
@@ -416,6 +464,7 @@ def _polish(sn, f, poles, residues, eps_inf, w_im, s0, box, constrained):
         better = (gain(x_new, pts) < viol) if viol > 0.0 else (cost_new < cost)
         if np.isfinite(cost_new) and better:
             x, r, cost = x_new, r_new, cost_new
+            dirty = True
             lam = max(lam / 3.0, 1e-12)
             if float(delta @ delta) < 1e-24:
                 break
@@ -428,20 +477,86 @@ def _polish(sn, f, poles, residues, eps_inf, w_im, s0, box, constrained):
     return (float(_ei), poles, list(zip(x[1:1 + P].tolist(), x[1 + P:1 + 2 * P].tolist())),
             math.sqrt(cost / (2.0 * sn.size)))
 
-def _certify(sn, f, poles, res, eps, w_im, s0, found):
-    'Poles fixed; the exact gaps feed their samples into the residue solve until the fit is exactly passive.  Returns (eps_inf, residues, gaps).'
+def _float_passify(As, bs, b1, b0, eps, res, pts, *, inf_scale=0.0, force=False, max_iter=15):
+    'Fixed poles: fast float cutting-plane pass before exact Sturm certification.  Returns (eps_inf, residues, float_clean).'
+    a0 = np.array([r[0] for r in res], dtype=float)
+    a1 = np.array([r[1] for r in res], dtype=float)
+    v = np.empty(2 * len(b1) + 1, dtype=float)
+    v[0:-1:2], v[1:-1:2], v[-1] = a0, a1, float(eps)
+    seen = set(pts)
+    with np.errstate(all='ignore'):
+        gpts = _gain_points(b1, b0, a0, a1)
+        if not force and not gpts and eps >= _EPSINF_FLOOR and float(np.sum(a1)) >= 0.0 and inf_scale == 0.0:
+            return eps, res, True
+        for q in gpts:
+            if q not in seen and len(pts) < 48:
+                seen.add(q); pts.append(q)
+        for _ in range(max_iter):
+            v_new = _linear(As, bs, b1, b0, pts, inf_scale=inf_scale)
+            if not np.all(np.isfinite(v_new)):
+                return eps, res, False
+            a0n, a1n = v_new[0:-1:2], v_new[1:-1:2]
+            eps_n = float(v_new[-1])
+            res_n = list(zip(a0n.tolist(), a1n.tolist()))
+            gpts = _gain_points(b1, b0, a0n, a1n)
+            clean = (not gpts and eps_n >= _EPSINF_FLOOR - 1e-12
+                     and float(np.sum(a1n)) >= 0.0)
+            if clean:
+                return eps_n, res_n, True
+            added = False
+            for q in gpts:
+                if q not in seen and len(pts) < 48:
+                    seen.add(q); pts.append(q); added = True
+            same = np.allclose(v_new, v, rtol=1e-13, atol=1e-13)
+            v, eps, res = v_new, eps_n, res_n
+            if not added or same:
+                break
+    return eps, res, False
+
+def _certify(sn, f, poles, res, eps, w_im, s0, pts):
+    'Poles fixed; exact Sturm verifies passivity and feeds missed gaps back into the float cutting-plane solve.  Returns (eps_inf, residues, gaps).'
     b1 = -2.0 * np.array([p.real for p in poles], dtype=float)
     b0 = np.array([abs(p) ** 2 for p in poles], dtype=float)
-    pts = []
+    As, bs = _weighted(sn, f, b1, b0, w_im)
+    pts = list(pts)
+    seen = set(pts)
+    inf_scale = 0.0
+    secs = _norm_to_sections(poles, res, s0)
+    if not all(np.isfinite(c).all() for c in secs):
+        return eps, res, (None, None, None, None, [])
+    found = _negative_gaps_of(secs)
     with np.errstate(all='ignore'):
-        while found is not None and len(pts) < 24:
-            pts += [float(sample) / s0 ** 2 for _lo, _hi, sample in found[4]]
-            v = _linear(*_weighted(sn, f, b1, b0, w_im), b1, b0, pts)
-            secs = (_norm_to_sections(poles, list(zip(v[0:-1:2], v[1:-1:2])), s0)
-                    if np.all(np.isfinite(v)) else None)
-            if secs is None or not all(np.isfinite(c).all() for c in secs):
-                break                            # ran away: the last good state stands, still not certified
-            eps, res = float(v[-1]), list(zip(v[0:-1:2], v[1:-1:2]))
+        for _ in range(8):
+            if found is None:
+                break
+            prev_eps, prev_res = eps, res
+            prev_inf = inf_scale
+            added = False
+            for _lo, hi, sample in found[4]:
+                if hi is None:
+                    inf_scale = min(max(inf_scale * 10.0, _GAIN_MARGIN * 10.0), 1e-2)
+                try:
+                    q = float(sample) / (s0 * s0)
+                except OverflowError:
+                    continue
+                if hi is None and q >= 1e8:
+                    continue
+                if math.isfinite(q) and q not in seen and len(pts) < 48:
+                    seen.add(q); pts.append(q); added = True
+            if not added and inf_scale == prev_inf:
+                break
+            eps_n, res_n, _clean = _float_passify(
+                As, bs, b1, b0, eps, res, pts, inf_scale=inf_scale, force=True)
+            secs = _norm_to_sections(poles, res_n, s0)
+            if not (np.isfinite(eps_n) and all(np.isfinite(c).all() for c in secs)):
+                break
+            same = (abs(eps_n - prev_eps) <= 1e-13 * max(1.0, abs(prev_eps))
+                    and all(abs(a[0] - b[0]) <= 1e-13 * max(1.0, abs(b[0]))
+                            and abs(a[1] - b[1]) <= 1e-13 * max(1.0, abs(b[1]))
+                            for a, b in zip(res_n, prev_res)))
+            eps, res = eps_n, res_n
+            if same:
+                break
             found = _negative_gaps_of(secs)
     return eps, res, found
 
@@ -496,28 +611,85 @@ def fit_adaptive(wavelengths, n, k, *, tolerance=_TOLERANCE,
 
     for order in range(1, max_order + 1):
         fit = None
-        for ei0, start, rr0 in _seeds(prev):
-            got = _polish(sn, f, start, rr0, ei0, w_im, s0, box, make_passive)
-            eps, poles, res, rms = got[:4]
-            if not (np.isfinite(rms) and np.isfinite(eps)
-                    and all(np.isfinite([p.real, p.imag]).all() for p in poles)
-                    and all(np.isfinite(r) for q in res for r in q)):
-                continue                            # a start that ran away is not a candidate
-            secs = _norm_to_sections(poles, res, s0)
-            if not all(np.isfinite(c).all() for c in secs):
-                continue                            # overflowed on the way to SI units
-            found = _negative_gaps_of(secs)
-            if make_passive and found is not None:     # the exact gate feeds the residue solve
-                eps, res, found = _certify(sn, f, poles, res, eps, w_im, s0, found)
-                rms = _weighted_rms(sn, f, eps, poles, res, w_im)
-            passive = found is None                    # the verdict is exact; the depth is reported once, at the end
-            better = (fit is None or (rms < fit.rms if not make_passive else   # off: accuracy only
-                                      (passive and not fit.gain.passive)
-                                      or (passive == fit.gain.passive and rms < fit.rms)))
-            if better:
-                fit = ComponentFit(eps_inf=eps, poles=_norm_to_sections(poles, res, s0),
-                                   rms=rms, target_met=rms < tolerance,
-                                   gain=Gain(0.0) if passive else Gain(-1.0))
+        if not make_passive:
+            for ei0, start, rr0 in _seeds(prev):
+                got = _polish(sn, f, start, rr0, ei0, w_im, s0, box, False)
+                eps, poles, res, rms = got[:4]
+                if not (np.isfinite(rms) and np.isfinite(eps)
+                        and all(np.isfinite([p.real, p.imag]).all() for p in poles)
+                        and all(np.isfinite(r) for q in res for r in q)):
+                    continue
+                secs = _norm_to_sections(poles, res, s0)
+                if not all(np.isfinite(c).all() for c in secs):
+                    continue
+                if fit is None or rms < fit.rms:
+                    fit = ComponentFit(eps_inf=eps, poles=secs, rms=rms,
+                                       target_met=rms < tolerance, gain=None)
+        else:
+            cands = []
+            for ei0, start, rr0 in _seeds(prev):
+                got = _polish(sn, f, start, rr0, ei0, w_im, s0, box, True)
+                eps, poles, res, rms = got[:4]
+                if not (np.isfinite(rms) and np.isfinite(eps)
+                        and all(np.isfinite([p.real, p.imag]).all() for p in poles)
+                        and all(np.isfinite(r) for q in res for r in q)):
+                    continue
+                b1 = -2.0 * np.array([p.real for p in poles], dtype=float)
+                b0 = np.array([abs(p) ** 2 for p in poles], dtype=float)
+                As, bs = _weighted(sn, f, b1, b0, w_im)
+                pts = []
+                eps_p, res_p, float_clean = _float_passify(As, bs, b1, b0, eps, res, pts)
+                secs_p = _norm_to_sections(poles, res_p, s0)
+                if np.isfinite(eps_p) and all(np.isfinite(c).all() for c in secs_p):
+                    eps, res, secs = eps_p, res_p, secs_p
+                    rms = _weighted_rms(sn, f, eps, poles, res, w_im)
+                else:
+                    secs = _norm_to_sections(poles, res, s0)
+                    if not all(np.isfinite(c).all() for c in secs):
+                        continue
+                    float_clean = False
+                if not np.isfinite(rms):
+                    continue
+                cands.append((rms, float_clean, eps, poles, res, pts))
+            cands.sort(key=lambda c: (not c[1], c[0]))
+            for rms_f, fc, eps, poles, res, pts in cands:
+                if fit is not None and fit.gain.passive and rms_f >= fit.rms:
+                    break
+                if not fc:
+                    b1 = -2.0 * np.array([p.real for p in poles], dtype=float)
+                    b0 = np.array([abs(p) ** 2 for p in poles], dtype=float)
+                    a0 = np.array([r[0] for r in res], dtype=float)
+                    a1 = np.array([r[1] for r in res], dtype=float)
+                    gpts = _gain_points(b1, b0, a0, a1)
+                    rel_neg = 0.0
+                    if gpts:
+                        tm = _terms(np.asarray(gpts), b1, b0, a0, a1)
+                        rel_neg = float(np.min(tm.sum(axis=-1) / np.maximum(np.abs(tm).sum(axis=-1), 1e-300)))
+                    a1_abs = float(np.sum(np.abs(a1)))
+                    inf_bad = a1_abs > 0.0 and float(np.sum(a1)) < -1e-6 * a1_abs
+                    if rel_neg < -1e-6 or inf_bad or eps < _EPSINF_FLOOR - 1e-9:
+                        secs = _norm_to_sections(poles, res, s0)
+                        if fit is None and all(np.isfinite(c).all() for c in secs):
+                            fit = ComponentFit(eps_inf=eps, poles=secs, rms=rms_f,
+                                               target_met=rms_f < tolerance, gain=Gain(-1.0))
+                        continue
+                eps_c, res_c, found = _certify(sn, f, poles, res, eps, w_im, s0, pts)
+                secs = _norm_to_sections(poles, res_c, s0)
+                if not (np.isfinite(eps_c) and all(np.isfinite(c).all() for c in secs)):
+                    continue
+                rms_c = _weighted_rms(sn, f, eps_c, poles, res_c, w_im)
+                if not np.isfinite(rms_c):
+                    continue
+                passive = found is None
+                better = (fit is None
+                          or (passive and not fit.gain.passive)
+                          or (passive == fit.gain.passive and rms_c < fit.rms))
+                if better:
+                    fit = ComponentFit(eps_inf=eps_c, poles=secs, rms=rms_c,
+                                       target_met=rms_c < tolerance,
+                                       gain=Gain(0.0) if passive else Gain(-1.0))
+        if fit is None:
+            continue
         prev = (fit.eps_inf, fit.poles)
         if best is None:
             best = fit
@@ -526,12 +698,12 @@ def fit_adaptive(wavelengths, n, k, *, tolerance=_TOLERANCE,
                 best = fit
         elif fit.rms < best.rms:
             best = fit
-        if fit.rms < tolerance and (fit.gain.passive or not make_passive):
+        if fit.rms < tolerance and (not make_passive or fit.gain.passive):
             # Lumerical's order loop stops as soon as the tolerance is met
             # (e180:182, err < 0x220 = 0.1): growing further only refines a
             # fit that already passed.
             break
-    if best.gain.depth < 0.0:          # not passive: say where and how deep — once, for the fit delivered
+    if best.gain is None or best.gain.depth < 0.0:   # exact whole-axis report — once, for the fit delivered
         best.gain = passivity_report(best.eps_inf, best.poles)
     return best
 
@@ -592,13 +764,16 @@ def _pmul(a, b):
     return _ptrim(out)
 
 def _iprem(a, b):
-    'Pseudo-remainder of a modulo b over the integers (ascending coefficients).'
+    'Sign-preserving pseudo-remainder of a modulo b over the integers (ascending coefficients).'
     a = _ptrim(a)
     db = len(b) - 1
+    lb = b[-1]
+    alb = abs(lb)
+    neg = lb < 0
     while len(a) - 1 >= db and a != [0]:
         d = len(a) - 1 - db
-        lead = a[-1]
-        a = [b[-1] * v for v in a]
+        lead = -a[-1] if neg else a[-1]
+        a = [alb * v for v in a]
         for i, coef in enumerate(b):
             a[d + i] -= lead * coef
         a = _ptrim(a)
@@ -611,9 +786,7 @@ def _isturm(p):
         r = [-v for v in _iprem(seq[-2], seq[-1])]
         if r == [0]:
             break
-        g = 0
-        for v in r:                     # the primitive part: every sign is kept
-            g = math.gcd(g, v)
+        g = math.gcd(*r)                # the primitive part: every sign is kept
         seq.append([v // g for v in r] if g > 1 else r)
     return seq
 
@@ -720,6 +893,8 @@ def _bracket_roots(num, seq, seeds):
     v_inf = _ivar(seq, None)
     out, stack = [], []
     prev, vprev = Fraction(0), _ivar(seq, Fraction(0))
+    if vprev == v_inf:
+        return []
     for r in seeds:                     # the float roots only seed: Sturm verifies each
         lo = nonroot(Fraction(r * (1.0 - 2.0 ** -20)))
         hi = nonroot(Fraction(r * (1.0 + 2.0 ** -20)))
