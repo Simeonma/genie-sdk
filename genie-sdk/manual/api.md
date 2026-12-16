@@ -424,13 +424,18 @@ cross-section's max index), `rotate_axis/rotate_angle/rotate_radius`
 To decompose a freq monitor's fields onto a mode solver's modes:
 
 ```python
-genie.set("fdtd.tr", mode_expansion={"mode_solver": "mode",
-                                     "freq": "center"})
+genie.set("fdtd.tr", size=[None, None, 0], field="all", freq_n=201,
+          mode_expansion={"mode_solver": "mode", "freq": "center"})
 e = genie.get("fdtd.tr", "expansion")   # .amplitudes, .powers,
                                         # .fractions, … (§5.4)
 ```
 
-Device-level S-parameters are yours to compose from these.
+Use a plane (one zero size, with `None` spanning the full domain) and
+record all six fields. A center expansion needs an odd sample count.
+Use `freq="all"` to expand each sample. A standalone mode solve, an inline
+expansion and a mode source use PEC on omitted transverse edges. A reference
+takes its settings from the named mode solver. Set periodic edges explicitly
+when reproducing an older periodic mode-source calculation.
 
 ### 4.6 Global source and global monitor
 
@@ -439,13 +444,17 @@ level:
 
 ```python
 genie.set("global_source", freq_center=300e12, freq_bw=60e12)
-genie.set("global_monitor", freq_center=300e12, freq_bw=120e12, freq_n=201)
+genie.set("global_monitor", spectrum_from_source=False,
+          freq_center=300e12, freq_bw=120e12, freq_n=201)
 ```
 
 `global_source` carries the genuinely shared trio — `freq_center`,
 `freq_bw`, `delay`. `phase` and `amplitude` stay on each source (they are
 what distinguishes one source from another, e.g. the two halves of a
-circular pair).
+circular pair). Phase is in radians. A plane wave with one null size slot
+propagates along that axis. Specify `propagation_axis` for other orientations
+when the aperture leaves the normal ambiguous (default `"z"`). A soft source
+accepts three real components or three complex `[real, imaginary]` pairs.
 
 Whether a given source or monitor follows the global settings is **its own
 field** (`use_global`), not a list on the global settings:
@@ -461,7 +470,10 @@ genie.set("fdtd.src2", use_global=False)   # this source carries its own band
 
 `global_monitor` also takes `spectrum_from_source=True` (followers borrow
 the source band; the band then has one owner) and `apodize={…}` (`None` =
-rectangular).
+rectangular). The global monitor follows the source by default. Set
+`spectrum_from_source=False` to choose a separate global band. At a single
+frequency set `freq_n=1` or `freq_bw=0`. The SDK supplies the other value.
+Multiple samples require positive bandwidth. The default is 201 samples.
 
 ### 4.7 Enabling and disabling objects
 
@@ -569,7 +581,7 @@ coefficients behind them are the fit's business.
 
 ```python
 genie.Drude(omega_p=..., gamma=...)                              # free carriers
-genie.Lorentz(omega_0=..., gamma=..., delta_eps=..., axis=None)  # bound oscillator
+genie.Lorentz(omega_0=..., gamma=..., delta_eps=1.0, axis=None)  # bound oscillator
 
 genie.add_material(name="Au", type="lorentz")
 genie.set("material.Au", eps_inf=1.0,

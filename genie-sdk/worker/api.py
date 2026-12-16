@@ -111,16 +111,19 @@ def library_groups(name, user_dir):
 
 def fit_params(meta):
     'The knobs a fit ran with (the ``params`` half of the payload).'
+    meta = {**core_material.FIT_DEFAULTS, **meta}
     band = meta.get("band")
     return {
         "band": [float(band[0]), float(band[1])] if band else None,
-        "tolerance": float(meta.get("tolerance", 0.1)),
-        "max_poles": int(meta.get("max_poles", 10)),
-        "make_passive": bool(meta.get("make_passive", True)),
+        "tolerance": float(meta["tolerance"]),
+        "max_poles": int(meta["max_poles"]),
+        "make_passive": bool(meta["make_passive"]),
+        "imaginary_weight": float(meta["imaginary_weight"]),
     }
 
 def fit_payload(name, groups, meta):
     '(name, [(axes, NKFit)], meta) → the ``matfit`` event payload — the one shape behind the material card\'s plot **and** the public read ``get(addr, "fit")`` …'
+    params = fit_params(meta)
     fits = []
     for axes, fit in groups:
         raw = fit.curve()
@@ -130,7 +133,7 @@ def fit_payload(name, groups, meta):
             "axes": list(axes),
             "band": [float(fit.band[0]), float(fit.band[1])],
             "n_poles": int(fit.n_poles),
-            "tolerance": float(meta.get("tolerance", 0.1)),
+            "tolerance": params["tolerance"],
             "summary": fit.summary(),
             "quality": {k: (float(v) if isinstance(v, (int, float)) else v)
                         for k, v in fit.quality.items()},
@@ -144,7 +147,7 @@ def fit_payload(name, groups, meta):
         })
     return {
         "name": str(name),
-        "params": fit_params(meta),
+        "params": params,
         "fits": fits,
     }
 
@@ -323,11 +326,7 @@ class Surface:
         self._model.materials.add(_MAT_TYPES[type], name)
         self._tag_owner("material", name)
         if type == "library":
-            self._mat_meta[name] = {"library": library, "band": None,
-                                    "window_kind": "wavelength",
-                                    "tolerance": 0.1, "max_poles": 10,
-                                    "imaginary_weight": 1.0,
-                                    "make_passive": True, "quality": None}
+            self._mat_meta[name] = {"library": library, "quality": None}
         return f"material.{name}"
 
     def add_geometry(self, name, type):  # noqa: A002
@@ -588,13 +587,6 @@ class Surface:
             if k == "mode_expansion":
                 object.__setattr__(draft, "_mode_expansion_ref", None)
             setattr(draft, k, v)
-        # 显式写频谱三键或 apodize = 退出全局 monitor（同 source 的
-        # Use global 语义：写即独立）
-        if set(fields) & ({"freq_center", "freq_bw", "freq_n", "apodize"}):
-            gm = self._model._global_monitor
-            ids = gm.get("monitors") or []
-            if draft.id in ids:
-                gm["monitors"] = [x for x in ids if x != draft.id]
 
     def _set_analysis(self, t, fields):
         fields = dict(fields)
@@ -933,14 +925,16 @@ class Surface:
     def _get_global_monitor(self, t):
         return copy.deepcopy(self._model._global_monitor)
 
-    _LIB_META_KEYS = ("library", "band", "window_kind", "tolerance",
-                      "max_poles", "imaginary_weight", "make_passive",
-                      "quality")
+    @staticmethod
+    def material_snapshot(meta):
+        return {**fit_params(meta), "library": meta["library"],
+                "window_kind": meta.get("window_kind", "wavelength"),
+                "quality": meta.get("quality")}
 
     def _get_material(self, t):
         meta = self._mat_meta.get(t.name)
         if meta is not None:
-            return {k: meta[k] for k in self._LIB_META_KEYS if k in meta}
+            return self.material_snapshot(meta)
         return self._get_fields(t)
 
     def _get_fields(self, t):
@@ -1090,15 +1084,12 @@ class Surface:
                 band = None
         groups: list = []                   # [(axes, NKFit)] one per unique table
         fits: dict = {}                     # axis → the fit of its table
+        params = fit_params(meta)
+        params["band"] = band
         report: dict = {}
         for axes, tab in _unique_tables(tables):
             wl, n, k = tab
-            fit = core_material.fit_nk(
-                wl, n, k, band=band,
-                tolerance=meta.get("tolerance", 0.1),
-                max_poles=int(meta.get("max_poles", 10)),
-                imaginary_weight=float(meta.get("imaginary_weight", 1.0)),
-                make_passive=bool(meta.get("make_passive", True)))
+            fit = core_material.fit_nk(wl, n, k, **params)
             if note is not None:
                 fit = dataclasses.replace(
                     fit, warnings=tuple(fit.warnings) + (note,))
@@ -1396,9 +1387,10 @@ def _payload(kind, **fields):
 def Drude(*, omega_p, gamma):
     return _payload("drude", omega_p=omega_p, gamma=gamma)
 
-def Lorentz(*, omega_0, gamma, delta_eps, axis=None):
-    node = _payload("lorentz", omega_0=omega_0, gamma=gamma,
-                    delta_eps=delta_eps)
+def Lorentz(*, omega_0, gamma, delta_eps=None, axis=None):
+    node = _payload("lorentz", omega_0=omega_0, gamma=gamma)
+    if delta_eps is not None:
+        node["delta_eps"] = delta_eps
     if axis is not None:
         if axis not in ("x", "y", "z"):
             raise ValueError(f"Lorentz axis {axis!r}: expected x | y | z")

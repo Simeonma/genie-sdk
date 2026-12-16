@@ -206,7 +206,7 @@ function BOUNDARY_ITEMS({ faces, bnd, holder, path, kAxes, commit }) {
           kind: "select",
           path: `${path}.boundary.${f0}.from_source`,
           value: b0.from_source === true ? "yes" : "no",
-          options: ["no", "yes"],
+          options: ["no", "yes"], disabled: path !== "domain",
           onSet: (v) => commitBloch({ from_source: v === "yes" }),
         }].concat(kAxes.map(([, i]) => ({
           kind: "num", group: true,
@@ -222,7 +222,7 @@ function BOUNDARY_ITEMS({ faces, bnd, holder, path, kAxes, commit }) {
   }
   if (faces.some((f) => kindOf(f) === "pml")) {
     items.push({ type: "table", caption: "PML", cols: faceCols,
-      rows: [["layers", "layers"], ["κ", "kappa_max"], ["order", "order"]]
+      rows: [["layers", "layers"], ["κ", "kappa_max"], ["order", "order"], ["reflection", "reflection"]]
         .map(([label, key]) => ({
           label,
           cells: faces.map((f) => {
@@ -439,14 +439,20 @@ export function MESH_SCHEMA(cfg, commit, addr, m) {
     ? MESH_METHOD === "absolute"
     : ["x", "y", "z"].some((a) => m[`d${a}`] != null);
   const method = useAbs ? "absolute" : "factor";
+  const writeStep = (a, v) => {
+    const key = useAbs ? "d" + a : "factor_" + a;
+    const other = useAbs ? "factor_" + a : "d" + a;
+    exec("genie.set(" + JSON.stringify(addr) + ", " + key + "=" + py(v)
+      + ", " + other + "=None)", { echo: false }).catch(() => {});
+  };
   const cell = (a) => (useAbs
     ? { kind: "num", path: `mesh.${a}.d`, value: m[`d${a}`], unit: "len",
         hint: "absolute step; must not exceed the base step on that axis",
-        onSet: (v) => commit(`d${a}`, py(v)),
+        onSet: (v) => writeStep(a, v),
         onClear: () => commit(`d${a}`, "None") }
     : { kind: "num", path: `mesh.${a}.factor`, value: m[`factor_${a}`],
         hint: "ratio to the base step; 1 = unchanged",
-        onSet: (v) => commit(`factor_${a}`, py(v)),
+        onSet: (v) => writeStep(a, v),
         onClear: () => commit(`factor_${a}`, "None") });
   const pair = csPair(m.center, m.size);   /* 本 render 的写腿镜像 */
   return { sections: [{
@@ -1209,7 +1215,7 @@ export const FormPanel = {
           (v) => commitMeta({ max_poles: v }), "max poles"),
         numCtrl(Number(meta.tolerance),
           (v) => commitMeta({ tolerance: v }), "tolerance"),
-        { kind: "select", value: meta.make_passive !== false ? "on" : "off",
+        { kind: "select", value: meta.make_passive ? "on" : "off",
           options: ["on", "off"],
           onPick: (v) => commitMeta({ make_passive: v === "on" }) },
       ] }],
@@ -1346,7 +1352,7 @@ export const FormPanel = {
          * γ = ω₀/100）——wire 的 pole 字段必须数值才成立，这是"加一行"
          * 唯一诚实的起点（用户改 ω₀ 即成自己的材料）。 */
         const DEFAULT_POLE = { kind: "lorentz",
-          omega_0: 1.8849555921538759e15, delta_eps: 1.0,
+          omega_0: 1.8849555921538759e15,
           gamma: 1.8849555921538759e13 };
 
         if (isLib) {

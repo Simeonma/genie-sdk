@@ -14,6 +14,7 @@ from typing import Annotated, Literal, Optional, Union
 from pydantic import (
     BaseModel,
     ConfigDict,
+    ValidationInfo,
     Field,
     field_serializer,
     field_validator,
@@ -71,17 +72,7 @@ MAX_GPU_PER_RUN = 8
 
 FACES = ("x_min", "x_max", "y_min", "y_max", "z_min", "z_max")
 BC_KINDS = ("pec", "pmc", "periodic", "pml", "bloch")
-# from_library material fitting defaults: the single source for the
-# wire-format defaults (LibraryMatSpec), the SDK renderer's "omit when
-# equal to default" criterion, the builder.add_from_library signature,
-# and the material.fit_nk signature — hand-copying the literals is
-# forbidden.
-LIBRARY_FIT_DEFAULTS = {
-    "fit_range": (400e-9, 800e-9),
-    "n_drude": 0,
-    "n_lorentz": 2,
-    "maxfev": 5000,
-}
+
 _FIELD_SET = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz", "all")
 _COMPONENTS = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
 _INDEX_FIELD_SET = ("eps", "mu", "both")
@@ -259,26 +250,7 @@ def _window_pair_check(center, size):
             raise ValueError(
                 f"slot {a!r}: size must be a positive length, got {s!r}")
 
-def _norm_polarization(v):
-    if v is None:
-        v = [[1.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
-    elif len(v) != 3:
-        raise ValueError("polarization must have exactly 3 components")
-    elif all(isinstance(x, (int, float)) for x in v):
-        v = [[float(x), 0.0] for x in v]
-    else:
-        out = []
-        for pair in v:
-            if len(pair) != 2:
-                raise ValueError(
-                    "polarization complex form must be [re, im] pairs")
-            out.append([float(pair[0]), float(pair[1])])
-        v = out
-    if all(re == 0.0 and im == 0.0 for re, im in v):
-        raise ValueError(
-            "polarization must be non-zero (an all-zero vector carries "
-            "no field)")
-    return v
+
 
 # ---------------------------------------------------------------------------
 # Domain / Mesh
@@ -287,15 +259,10 @@ def _norm_polarization(v):
 class BoundarySpec(_StrictModel):
     kind: Literal["pec", "pmc", "periodic", "pml", "bloch"]
     # pml
-    layers: int = Field(default=12, ge=2)
-    kappa_max: float = Field(default=1.0, ge=1.0)
-    order: int = Field(default=3, ge=1)
-    #: PML design target (power reflection at the outer edge). ``None`` =
-    #: solver default (fdtd 1e-3, mode 1e-3 since 2.0.1a13); an explicit
-    #: value overrides that face only. Physically this is the ``R(0)`` that
-    #: σmax is derived from — smaller = stronger absorption per cell, which
-    #: trades against the discrete entrance reflection (measured optimum is
-    #: layer-count dependent: ~8e-3 at 16 layers, ~3e-2 at 60).
+    layers: Optional[int] = Field(default=None, ge=2)
+    kappa_max: Optional[float] = Field(default=None, ge=1.0)
+    order: Optional[int] = Field(default=None, ge=1)
+
     reflection: Optional[float] = Field(default=None, gt=0.0, lt=1.0)
     # bloch
     k: Optional[Vec3] = None
@@ -303,6 +270,9 @@ class BoundarySpec(_StrictModel):
 
     @model_validator(mode="after")
     def _check(self):
+        if self.kind == "pml" and None in (
+                self.layers, self.order, self.kappa_max, self.reflection):
+            raise ValueError("PML requires layers, order, kappa_max and reflection")
         if self.kind == "bloch" and self.k is None and not self.from_source:
             raise ValueError(
                 "bloch boundary requires k (3-tuple, SI) or "
@@ -321,7 +291,7 @@ class SpacingSegmentSpec(_StrictModel):
     lo: float
     hi: float                          # lo < hi 在 _check_spacing 判（域可负坐标）
     d: float = Field(gt=0)
-    growth_rate: float = Field(default=1.2, ge=1.0)
+    growth_rate: float = Field(ge=1.0)
 
 def _check_spacing(axis: str, segments, rng) -> None:
     lo, hi = rng
@@ -351,32 +321,26 @@ class DomainSpec(_BoxVocab):
     y_spacing: Optional[list[SpacingSegmentSpec]] = None
     z_spacing: Optional[list[SpacingSegmentSpec]] = None
     total_time: float = Field(gt=0)
-    cfl: float = Field(default=0.9, gt=0, le=1)
-    boundary: dict[str, BoundarySpec] = Field(default_factory=dict)
-    auto_shutoff: Optional[float] = Field(default=None, ge=0, le=1)
+    cfl: float = Field(gt=0, le=1)
+    boundary: dict[str, BoundarySpec]
+    auto_shutoff: float = Field(ge=0, le=1)
 
     @model_validator(mode="after")
-    def _check_faces(self):
+    def _check_faces(self, info: ValidationInfo):
         for face in self.boundary:
             if face not in FACES:
                 raise ValueError(
                     f"unknown face {face!r} (expected one of: {FACES})")
-        spacings = {"x": self.x_spacing, "y": self.y_spacing,
-                    "z": self.z_spacing}
-        any_spacing = any(v is not None for v in spacings.values())
-        if any_spacing:
-            if self.dx is not None:
+        if set(self.boundary) != set(FACES):
+            raise ValueError("domain requires all six boundary faces")
+        for a in "xyz":
+            d = getattr(self, f"d{a}")
+            segs = getattr(self, f"{a}_spacing")
+            if d is None and segs is None and not (info.context or {}).get("plan"):
                 raise ValueError(
-                    "domain: dx and *_spacing are mutually exclusive — dx "
-                    "is the shared-uniform spelling; once any axis uses a "
-                    "spacing table, every axis needs its own d or spacing")
-            for a in ("x", "y", "z"):
-                if spacings[a] is None and getattr(self, f"d{a}") is None:
-                    raise ValueError(
-                        f"domain: axis {a!r} has no base grid — give d{a} "
-                        f"or {a}_spacing (spacing tables do not inherit "
-                        f"across axes)")
-        for a, segs in spacings.items():
+                    f"domain: axis {a!r} has no base grid — give d{a} or {a}_spacing")
+            if d is not None and segs is not None:
+                raise ValueError(f"domain: d{a} and {a}_spacing are mutually exclusive")
             if segs is not None:
                 if not segs:
                     raise ValueError(
@@ -388,15 +352,24 @@ class DomainSpec(_BoxVocab):
 class _NamedMesh(_Identified):
     name: str = Field(min_length=1)
     enabled: Optional[bool] = None
+    factor_x: Optional[int] = Field(default=None, ge=1)
+    factor_y: Optional[int] = Field(default=None, ge=1)
+    factor_z: Optional[int] = Field(default=None, ge=1)
+    dx: Optional[float] = Field(default=None, gt=0)
+    dy: Optional[float] = Field(default=None, gt=0)
+    dz: Optional[float] = Field(default=None, gt=0)
+    growth_rate: float = Field(ge=1.0)
 
 def _check_factor_or_d(mesh):
-    # 同轴互斥判「值」不判「显式给」：model_dump() 会把默认值全部
-    # 物化（factor=1 / dx=None 都进 dump），fields_set 在 JSON 往返
-    # 后失真——往返恒等是硬契约。factor=1 是空操作，与绝对覆盖并存
-    # = 一个真相（绝对生效）；两个**有意义**的定义同给才 422。
+    # A missing window marks the inactive normal of a MODE section.
     for a in ("x", "y", "z"):
         factor = getattr(mesh, f"factor_{a}")
-        if factor != 1 and getattr(mesh, f"d{a}") is not None:
+        spacing = getattr(mesh, f"d{a}")
+        if factor is None and spacing is None:
+            if isinstance(mesh, ModeMeshSpec) and mesh.window(a) is None:
+                continue
+            raise ValueError(f"mesh {mesh.name!r}: give factor_{a} or d{a}")
+        if factor is not None and spacing is not None:
             raise ValueError(
                 f"mesh {mesh.name!r}: axis {a!r} has both factor_{a}="
                 f"{factor} and d{a} — a factor and an absolute spacing "
@@ -404,13 +377,6 @@ def _check_factor_or_d(mesh):
 
 class MeshSpec(_BoxVocab, _NamedMesh):
     'fdtd mesh = **带名加密区对象**（Q30，2.0.1a17 断代）：一个 box 区间（三轴 range）+ 该区间自己的间距定义——**每轴二选一**：'
-    factor_x: int = Field(default=1, ge=1)
-    factor_y: int = Field(default=1, ge=1)
-    factor_z: int = Field(default=1, ge=1)
-    dx: Optional[float] = Field(default=None, gt=0)
-    dy: Optional[float] = Field(default=None, gt=0)
-    dz: Optional[float] = Field(default=None, gt=0)
-    growth_rate: float = Field(default=1.2, ge=1.0)
 
     @model_validator(mode="after")
     def _check(self):
@@ -430,7 +396,7 @@ class PoleSpec(_StrictModel):
                                       #   not a gain channel — hard-rejected by
                                       #   ade_coeffs; gain goes via a0/ωp² < 0 =
                                       #   negative strength)
-    delta_eps: float = 1.0
+    delta_eps: Optional[float] = None
     num: Optional[Vec3] = None        # rational only: (a0, a1, a2) — 1, s, s²
     den: Optional[Range2] = None      # rational only: (b0, b1) — s² + b1·s + b0
     axis: Optional[Literal["x", "y", "z"]] = None   # None = iso (all three axes)
@@ -441,6 +407,8 @@ class PoleSpec(_StrictModel):
 
     @model_validator(mode="after")
     def _check(self):
+        if (self.kind == "lorentz") != (self.delta_eps is not None):
+            raise ValueError("lorentz requires delta_eps, drude takes omega_p and rational takes num/den only")
         if self.kind == "rational":
             if self.num is None or self.den is None:
                 raise ValueError(
@@ -452,10 +420,7 @@ class PoleSpec(_StrictModel):
                         f"rational pole takes num/den only — {name} belongs "
                         f"to the lorentz/drude forms (b0=ω₀², b1=γ are the "
                         f"denominator coefficients)")
-            if self.delta_eps != 1.0:
-                raise ValueError(
-                    "rational pole takes num/den only — delta_eps belongs "
-                    "to the lorentz form (write the numerator num instead)")
+
         else:
             if self.num is not None or self.den is not None:
                 raise ValueError(
@@ -486,11 +451,11 @@ class ConstMatSpec(_Identified, _StrictModel):
     'Constant material (protocol a16 shape).'
     type: Literal["const"] = "const"
     name: str = Field(min_length=1)
-    eps: float = 1.0
+    eps: float
     eps_xx: Optional[float] = None   # axis override; None = eps base
     eps_yy: Optional[float] = None
     eps_zz: Optional[float] = None
-    mu: float = 1.0
+    mu: float
     mu_xx: Optional[float] = None
     mu_yy: Optional[float] = None
     mu_zz: Optional[float] = None
@@ -507,11 +472,11 @@ class LorentzMatSpec(_Identified, _StrictModel):
     "Lorentz/Drude dispersive material. eps_inf/mu_inf follow the same a16 shape semantics as ConstMatSpec's eps/mu (scalar iso base + optional per-axis named keys …"
     type: Literal["lorentz"] = "lorentz"
     name: str = Field(min_length=1)
-    eps_inf: float = 1.0
+    eps_inf: float
     eps_inf_xx: Optional[float] = None   # axis override; None = base
     eps_inf_yy: Optional[float] = None
     eps_inf_zz: Optional[float] = None
-    mu_inf: float = 1.0
+    mu_inf: float
     mu_inf_xx: Optional[float] = None
     mu_inf_yy: Optional[float] = None
     mu_inf_zz: Optional[float] = None
@@ -527,39 +492,9 @@ class LorentzMatSpec(_Identified, _StrictModel):
         mode="after")(_check_finite_real)
     _vc = field_validator("color", mode="after")(_check_hex_color)
 
-class LibraryMatSpec(_StrictModel):
-    'Bare from_library wire-format node — **explicitly rejected** (the kernel accepts pole input only for dispersive materials; nk fitting belongs to the service …'
-    _REJECT_MSG = (
-        "from_library wire-format materials are not accepted by the "
-        "kernel: it takes pole input only for dispersive materials. "
-        "Use one of: "
-        "(1) local fitting via genie.material.fit_nk (the SDK ships the "
-        "same n-k library) and submit the result as a type='lorentz' "
-        "pole payload; "
-        "(2) the SDK add_from_library sugar (same flow, automated); "
-        "(3) submit type='lorentz' pole parameters directly."
-    )
-
-    type: Literal["from_library"] = "from_library"
-    name: str = Field(min_length=1)                 # model registry name
-    library: str = Field(min_length=1)              # nk library file name, e.g. "Au"
-    # This class rejects everything and consumes no fields, but its
-    # defaults still reference the canon (the same LIBRARY_FIT_DEFAULTS
-    # as the renderer's omit criterion).
-    fit_range: Range2 = LIBRARY_FIT_DEFAULTS["fit_range"]
-    n_drude: int = Field(default=LIBRARY_FIT_DEFAULTS["n_drude"], ge=0)
-    n_lorentz: int = Field(default=LIBRARY_FIT_DEFAULTS["n_lorentz"], ge=0)
-    maxfev: int = Field(default=LIBRARY_FIT_DEFAULTS["maxfev"], ge=1)
-    quiet: bool = True
-
-    _v = field_validator("fit_range", mode="after")(_check_range)
-
-    @model_validator(mode="after")
-    def _reject_from_library(self):
-        raise ValueError(LibraryMatSpec._REJECT_MSG)
 
 MaterialSpec = Annotated[
-    Union[ConstMatSpec, LorentzMatSpec, LibraryMatSpec],
+    Union[ConstMatSpec, LorentzMatSpec],
     Field(discriminator="type"),
 ]
 
@@ -591,40 +526,31 @@ class _NamedGeo(_Identified):
     attribute: Optional[str] = None
     enabled: Optional[bool] = None
     owner: Optional[str] = None
+    material: str = Field(min_length=1)
+    priority: int
+    rotation: Vec3
 
 class BoxSpec(_BoxVocab, _NamedGeo):
     type: Literal["box"] = "box"
-    material: str = Field(min_length=1)
-    priority: int = 0
-    rotation: Vec3 = (0.0, 0.0, 0.0)      # 欧拉角（度），见上方约定
 
 class SphereSpec(_StrictModel, _NamedGeo):
     type: Literal["sphere"] = "sphere"
-    material: str = Field(min_length=1)
-    center: Vec3 = (0.0, 0.0, 0.0)
+    center: Vec3
     radius: float = Field(gt=0)
-    priority: int = 0
-    rotation: Vec3 = (0.0, 0.0, 0.0)      # 绕自身中心旋转恒等（合法无效果）
 
 class CylinderSpec(_StrictModel, _NamedGeo):
     type: Literal["cylinder"] = "cylinder"
-    material: str = Field(min_length=1)
-    center: Vec3 = (0.0, 0.0, 0.0)
+    center: Vec3
     radius: float = Field(gt=0)
     height: float = Field(gt=0)
-    priority: int = 0
-    rotation: Vec3 = (0.0, 0.0, 0.0)      # 欧拉角（度），见 BoxSpec 前约定
 
 class NgonZSpec(_StrictModel, _NamedGeo):
     'Regular n-gon (extruded along z).'
     type: Literal["ngon_z"] = "ngon_z"
-    material: str = Field(min_length=1)
-    center: Vec3 = (0.0, 0.0, 0.0)
+    center: Vec3
     n_sides: int = Field(ge=3)
     circumradius: float = Field(gt=0)
     height: float = Field(gt=0)
-    priority: int = 0
-    rotation: Vec3 = (0.0, 0.0, 0.0)      # 欧拉角（度），见 BoxSpec 前约定
 
 def norm_vertices_pairs(vertices):
     'vertices sentinel normalization (shared by polygon_z / polygon_swept): a JSON [null, null] pair → (nan, nan); coordinates must be finite.'
@@ -656,11 +582,8 @@ def _ser_vertices_json(verts):
 class PolygonZSpec(_StrictModel, _NamedGeo):
     'Arbitrary polygon (extruded along z).'
     type: Literal["polygon_z"] = "polygon_z"
-    material: str = Field(min_length=1)
     vertices: list[tuple[Optional[float], Optional[float]]] = Field(min_length=3)
     z_range: Range2
-    priority: int = 0
-    rotation: Vec3 = (0.0, 0.0, 0.0)      # 参考中心 = 顶点包围盒 xy 中心
                                            # + z 区间中点（见 BoxSpec 前约定）
 
     @field_serializer("vertices")
@@ -681,24 +604,18 @@ class PolygonZSpec(_StrictModel, _NamedGeo):
 class EllipseZSpec(_StrictModel, _NamedGeo):
     'Ellipse (extruded along z).'
     type: Literal["ellipse_z"] = "ellipse_z"
-    material: str = Field(min_length=1)
-    center: Vec3 = (0.0, 0.0, 0.0)
+    center: Vec3
     rx: float = Field(gt=0)
     ry: float = Field(gt=0)
     height: float = Field(gt=0)
-    priority: int = 0
-    rotation: Vec3 = (0.0, 0.0, 0.0)      # 欧拉角（度），见 BoxSpec 前约定
 
 class RingZSpec(_StrictModel, _NamedGeo):
     'Ring (extruded along z). inner_radius=0 is legal (a solid disk); inner < outer (same semantics as local _build_structures — an inverted ring silently …'
     type: Literal["ring_z"] = "ring_z"
-    material: str = Field(min_length=1)
-    center: Vec3 = (0.0, 0.0, 0.0)
+    center: Vec3
     inner_radius: float = Field(ge=0)
     outer_radius: float = Field(gt=0)
     height: float = Field(gt=0)
-    priority: int = 0
-    rotation: Vec3 = (0.0, 0.0, 0.0)      # 欧拉角（度），见 BoxSpec 前约定
 
     @model_validator(mode="after")
     def _check_radii(self):
@@ -720,9 +637,10 @@ GeometrySpec = Annotated[
 class _TemporalMixin(_Identified, _StrictModel):
     freq_center: float = Field(gt=0)
     freq_bw: float = Field(gt=0)
-    delay: float = 0.0
-    phase: float = 0.0
-    use_global: Optional[bool] = None
+    delay: float
+    phase: float
+    amplitude: float
+    center: Vec3
     enabled: Optional[bool] = None
     # The four item classes require names, unique within their class;
     # this is a generational break: configs without a name are rejected
@@ -731,35 +649,40 @@ class _TemporalMixin(_Identified, _StrictModel):
 
 class SoftSourceSpec(_TemporalMixin):
     type: Literal["soft_source"] = "soft_source"
-    center: Vec3 = (0.0, 0.0, 0.0)
-    # Default [[1,0],[0,0],[0,0]] (x̂ linear polarization); an explicit
-    # JSON null is also normalized to this
-    polarization: Optional[Union[list[float], list[list[float]]]] = [
-        [1.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
-    amplitude: float = 1.0
-    kind: Literal["electric", "magnetic"] = "electric"
+    polarization: list[list[float]]
+    kind: Literal["electric", "magnetic"]
 
-    _p = field_validator("polarization", mode="after")(_norm_polarization)
+    @field_validator("polarization")
+    @classmethod
+    def _check_pol(cls, v):
+        if len(v) != 3 or any(len(p) != 2 for p in v):
+            raise ValueError("polarization requires three [re, im] pairs")
+        if not any(x for pair in v for x in pair):
+            raise ValueError("polarization must be non-zero")
+        return v
 
 class PlaneWaveSpec(_TemporalMixin):
     type: Literal["plane_wave"] = "plane_wave"
-    direction: Literal["+", "-"] = "+"
-    amplitude: float = 1.0
-    center: Optional[Vec3] = None
-    theta: float = Field(default=0.0, ge=0, le=180)   # degrees
-    phi: float = Field(default=0.0, ge=0, lt=360)     # degrees
-    psi: float = Field(default=0.0, ge=0, lt=360)     # degrees
+    direction: Literal["+", "-"]
+    theta: float = Field(ge=0, le=180)
+    phi: float = Field(ge=0, lt=360)
+    psi: float = Field(ge=0, lt=360)
     # The three slots are the global (x,y,z) transverse window; null =
     # a non-transverse-window slot; propagation axis = the exactly one
-    # null slot (default z). Explicit 0/negative = 422 (a zero-width
+    # null slot when both transverse lengths are given. Explicit 0/negative = 422 (a zero-width
     # transverse window is not a physical object — omit the slot instead;
     # soft-source/monitor "0 = point" semantics do NOT apply here).
     size: Optional[tuple[Optional[float], Optional[float], Optional[float]]] = None
-    propagation_axis: Optional[Literal["x", "y", "z"]] = None
+    propagation_axis: Literal["x", "y", "z"]
 
     _size_positive = field_validator("size", mode="after")(_slots_positive(
         "plane-wave size slots must be positive lengths or null "
         "(the propagation slot takes null);"))
+
+    @model_validator(mode="after")
+    def _check_axis(self):
+        _check_plane(self.size, self.propagation_axis)
+        return self
 
 class GaussianBeamSpec(PlaneWaveSpec):
     'Gaussian beam = full plane-wave parameters + a transverse Gaussian envelope. radius is the source-plane aperture radius (m), corresponding to a 1/e² intensity …'
@@ -768,8 +691,8 @@ class GaussianBeamSpec(PlaneWaveSpec):
 
 class ModeSelectionSpec(_StrictModel):
     'Which mode a ``mode`` source injects (nested in the source).'
-    n_modes: int = Field(default=1, ge=1)
-    index: int = Field(default=0, ge=0)
+    n_modes: int = Field(ge=1)
+    index: int = Field(ge=0)
     neff_target: Optional[float] = Field(default=None, gt=0.0)
 
     @model_validator(mode="after")
@@ -801,24 +724,19 @@ def _check_rotation(axis, angle, normal, tail):
 class ModeSourceSpec(_TemporalMixin):
     "Mode source (TFSF): the engine solves the cross-section's eigenmode on the source plane and injects that six-component field."
     type: Literal["mode"] = "mode"
-    amplitude: float = 1.0
-    center: Optional[Vec3] = None
     size: Optional[tuple[Optional[float], Optional[float],
                          Optional[float]]] = None
-    propagation_axis: Optional[Literal["x", "y", "z"]] = None
-    mode_selection: ModeSelectionSpec = Field(
-        default_factory=ModeSelectionSpec)
-    # The same three sentences as ModeConfigSpec's two-face placement.
-    # Shared vocabulary, shared guards; the one extra case here is that
-    # `propagation_axis` is optional — when it is null the engine infers
-    # it from `size`, so the "rotation axis is not the normal" half of the
-    # guard lives intake-side.
+    propagation_axis: Literal["x", "y", "z"]
+    mode_selection: ModeSelectionSpec
+    boundary: dict[str, BoundarySpec]
     rotate_axis: Optional[str] = None
-    rotate_angle: float = 0.0
-    rotate_radius: float = 0.0
+    rotate_angle: float
+    rotate_radius: float
 
     @model_validator(mode="after")
     def _check(self):
+        _check_plane(self.size, self.propagation_axis)
+        _check_section(self.boundary, self.propagation_axis)
         _check_rotation(self.rotate_axis, self.rotate_angle,
                         self.propagation_axis,
                         f"（给定 propagation_axis={self.propagation_axis!r} "
@@ -841,7 +759,7 @@ def _check_window(v):
 
 class DownSampleSpec(_StrictModel):
     time_window: Optional[Range2] = None
-    stride: int = Field(default=1, ge=1)
+    stride: int = Field(ge=1)
 
     _win = field_validator("time_window", mode="after")(_check_window)
 
@@ -872,15 +790,14 @@ class _MonitorMixin(_Identified, _StrictModel):
                 "dots or spaces would make that address ambiguous")
         return v
 
-    center: Vec3 = (0.0, 0.0, 0.0)
-    # time/freq default to the [0,0,0] point monitor (null slot =
-    # full-domain span — the volume guard stops abuse first)
-    size: tuple[Optional[float], Optional[float], Optional[float]] = (0.0, 0.0, 0.0)
+    center: Vec3
+    # null spans the axis, zero samples a local cell.
+    size: tuple[Optional[float], Optional[float], Optional[float]]
     field: Union[str, list[str]]
 
 class TimeMonSpec(_MonitorMixin):
     type: Literal["time"] = "time"
-    field: Union[str, list[str]] = "all"
+    field: Union[str, list[str]]
     # down_sample belongs to time only: time-domain gating for freq is
     # apodize's job, and index has no time axis. A freq monitor
     # carrying down_sample would pass validation then hit
@@ -892,53 +809,35 @@ class TimeMonSpec(_MonitorMixin):
 
     _f = field_validator("field", mode="after")(_check_mon_field)
 
+def _check_plane(size, axis):
+    if size is not None and (size["xyz".index(axis)] or 0) > 0:
+        raise ValueError("propagation_axis conflicts with source size")
+
+def _check_section(boundary, axis):
+    edges = {f for f in FACES if f[0] != axis}
+    if set(boundary) != edges:
+        raise ValueError(f"boundary requires four cross-section edges {sorted(edges)}")
+    for face, b in boundary.items():
+        if b.kind == "bloch" and b.from_source:
+            raise ValueError(f"boundary {face}: bloch needs an explicit k")
+
 class ModeExpansionSpec(_StrictModel):
     'Mode-expansion profile attached to a freq monitor (a14).'
-    n_modes: int = Field(default=1, ge=1)
+    n_modes: int = Field(ge=1)
     n_ref: Optional[float] = Field(default=None, gt=0.0)
-    boundary: dict[str, BoundarySpec] = Field(default_factory=dict)
+    boundary: dict[str, BoundarySpec]
     rotate_axis: Optional[str] = None
-    rotate_angle: float = 0.0
-    rotate_radius: float = 0.0
-    #: 'center' = one solve at the monitor's middle frequency (default);
-    #: 'all' = one solve per monitor frequency.
-    freq: Literal['center', 'all'] = 'center'
-
-    @model_validator(mode='after')
-    def _check(self):
-        for face, b in self.boundary.items():
-            if face not in FACES:
-                raise ValueError(
-                    f"mode_expansion.boundary: unknown face {face!r} "
-                    f"(expected one of: {FACES})")
-            if b.kind == 'bloch' and b.from_source:
-                raise ValueError(
-                    'mode_expansion.boundary: bloch needs an explicit k '
-                    '(3-tuple, SI) — from_source has no source here; the '
-                    'expansion profile is self-contained')
-        if self.rotate_axis is not None and self.rotate_axis not in (
-                'x', 'y', 'z'):
-            raise ValueError(
-                f"mode_expansion.rotate_axis must be x|y|z or None, got "
-                f"{self.rotate_axis!r}")
-        if not -90.0 < float(self.rotate_angle) < 90.0:
-            raise ValueError(
-                'mode_expansion.rotate_angle must be in (-90, 90) degrees; '
-                f'got {self.rotate_angle!r}')
-        if self.rotate_angle != 0.0 and not self.rotate_axis:
-            raise ValueError(
-                'mode_expansion.rotate_axis is required when rotate_angle '
-                'is non-zero')
-        return self
+    rotate_angle: float
+    rotate_radius: float
+    freq: Literal['center', 'all']
 
 class FreqMonSpec(_MonitorMixin):
     type: Literal["freq"] = "freq"
     freq_center: float = Field(gt=0)          # Hz
-    freq_bw: float = Field(default=0.0, ge=0) # Hz（0 = 单频；旧嵌套缺省同义）
-    freq_n: int = Field(default=100, ge=1)    # DFT 点数
+    freq_bw: float = Field(ge=0)
+    freq_n: int = Field(ge=1)
     apodize: Optional[ApodizeSpec] = None
-    use_global: Optional[bool] = None
-    field: Union[str, list[str]] = "all"
+    field: Union[str, list[str]]
     #: optional mode-expansion profile (a14); requires the full field
     #: set ('all' — a subset list cannot feed the six Yee components)
     mode_expansion: Optional[ModeExpansionSpec] = None
@@ -947,6 +846,16 @@ class FreqMonSpec(_MonitorMixin):
 
     @model_validator(mode="after")
     def _fr_band(self):
+        if (self.freq_bw == 0) != (self.freq_n == 1):
+            raise ValueError("zero bandwidth requires one point, positive bandwidth at least two")
+        if self.mode_expansion is not None:
+            if self.mode_expansion.freq == "center" and self.freq_n % 2 == 0:
+                raise ValueError("center expansion requires an odd freq_n")
+            if self.size.count(0) != 1:
+                raise ValueError("mode expansion requires one plane with a single zero size")
+            axis = "xyz"[self.size.index(0)]
+            _check_section(self.mode_expansion.boundary, axis)
+            _check_rotation(self.mode_expansion.rotate_axis, self.mode_expansion.rotate_angle, axis, "")
         if self.freq_center - self.freq_bw / 2 < 0:
             raise ValueError(
                 f"freq_center - freq_bw/2 must be >= 0 "
@@ -964,13 +873,8 @@ class FreqMonSpec(_MonitorMixin):
 
 class IndexMonSpec(_MonitorMixin):
     type: Literal["index"] = "index"
-    # index defaults to the full domain (null slot = full-domain span)
-    size: tuple[Optional[float], Optional[float], Optional[float]] = (None, None, None)
-    # field defaults to 'both': the index vocabulary is exactly
-    # eps/mu/both, with no 'all' alias — time/freq's 'all' means all
-    # six components, while index's "store everything" has always been
-    # called 'both'; forcing unification would add one more spelling.
-    field: str = "both"
+
+    field: str
 
     @field_validator("field", mode="after")
     @classmethod
@@ -1085,7 +989,7 @@ def _axis_base(domain, a):
     segs = getattr(domain, f"{a}_spacing")
     if segs is not None:
         return ("table", segs)
-    return ("uniform", getattr(domain, f"d{a}") or domain.dx)
+    return ("uniform", getattr(domain, f"d{a}"))
 
 def _no_coarser(who, a, d, base, rng, base_desc, hint=""):
     kind, bv = base
@@ -1176,7 +1080,7 @@ class ModeDomainSpec(_StrictModel):
 
     def _axis_mesh(self, a: str):
         if getattr(self, f"d{a}") is not None:
-            return ("spacing", getattr(self, f"d{a}"))
+            return ("uniform", getattr(self, f"d{a}"))
         if getattr(self, f"{a}_coords") is not None:
             return ("coords", getattr(self, f"{a}_coords"))
         if getattr(self, f"{a}_spacing") is not None:
@@ -1222,16 +1126,9 @@ class ModeDomainSpec(_StrictModel):
         return self
 
 class ModeMeshSpec(_StrictModel, _NamedMesh):
-    'mode mesh = **带名 2D 加密区对象**（Q30 对称迁移，2.0.1a17 断代）： 两根横轴的 box 窗口（2.0.6a1 起与其他放置对象同一 center+size 词汇， 槽级 null = 该轴无窗口）+ 每轴间距定义——**每轴二选一**（factor 缺省 1 / 绝对值 <= …'
+    'mode mesh = **带名 2D 加密区对象**（Q30 对称迁移，2.0.1a17 断代）： 两根横轴的 box 窗口（2.0.6a1 起与其他放置对象同一 center+size 词汇， 槽级 null = 该轴无窗口）+ 每轴间距定义——**每轴二选一**（factor 或绝对值 <= …'
     center: Optional[OptVec3] = None
     size: Optional[OptVec3] = None
-    factor_x: int = Field(default=1, ge=1)
-    factor_y: int = Field(default=1, ge=1)
-    factor_z: int = Field(default=1, ge=1)
-    dx: Optional[float] = Field(default=None, gt=0.0)
-    dy: Optional[float] = Field(default=None, gt=0.0)
-    dz: Optional[float] = Field(default=None, gt=0.0)
-    growth_rate: float = Field(default=1.2, ge=1.0)
 
     def window(self, a: str):
         '横轴窗口 → (lo, hi) | None（槽 null = 无窗口）。'
@@ -1253,13 +1150,13 @@ class ModeConfigSpec(_StrictModel):
     'mode 包络段 v2（Q18，2.0.1a3 断代；Q30 2.0.1a17 mesh 对象化）： ``domain / mesh / boundary`` 三段 + 顶层 ``wavelength / n_modes``。'
     domain: ModeDomainSpec
     mesh: list[ModeMeshSpec] = Field(default_factory=list)
-    boundary: dict[str, BoundarySpec] = Field(default_factory=dict)
+    boundary: dict[str, BoundarySpec]
     wavelength: Union[float, list[float]]
-    n_modes: int = Field(default=1, ge=1)
+    n_modes: int = Field(ge=1)
     n_ref: Optional[float] = Field(default=None, gt=0.0)
     rotate_axis: Optional[str] = None
-    rotate_angle: float = 0.0
-    rotate_radius: float = 0.0
+    rotate_angle: float
+    rotate_radius: float
 
     @field_validator("wavelength", mode="after")
     @classmethod
@@ -1302,29 +1199,11 @@ class ModeConfigSpec(_StrictModel):
             segs = getattr(self.domain, f"{a}_spacing")
             if segs is not None:
                 _check_spacing(a, segs, rng)
-        # 轴1（字母序在前的横轴）必须给 spacing/coords/段表之一；轴2
-        # 缺省 = 轴1 的**间距**（向量与段表都不可继承——两轴长度各自
-        # 独立；段表不跨轴继承与 fdtd 同一条铁律）。
-        m1 = self.domain._axis_mesh(t1)
-        m2 = self.domain._axis_mesh(t2)
-        _req(m1 is not None,
-             f"domain: axis {t1!r} needs d{t1} or {t1}_coords or "
-             f"{t1}_spacing (nothing given); d{t2} alone cannot seed "
-             f"the first axis")
-        _req(m2 is not None or m1[0] == "spacing",
-             f"domain: axis {t2!r} needs its own d{t2} / {t2}_coords / "
-             f"{t2}_spacing (only a spacing can be inherited from "
-             f"{t1}, not coordinates or a table)")
+            _req(self.domain._axis_mesh(a) is not None,
+                 f"domain: axis {a!r} needs d{a} or {a}_coords or {a}_spacing")
         _no_dups([z.name for z in self.mesh],
                  "duplicate mesh names: {dups} (mesh names must be unique "
                  "within the solver — they are addresses)")
-        def _base_of(a):
-            am = self.domain._axis_mesh(a)
-            if am is None and m1[0] == "spacing":
-                am = ("spacing", m1[1])
-            return None if am is None else (
-                ("uniform", am[1]) if am[0] == "spacing" else am)
-
         for zi, z in enumerate(self.mesh):
             who = f"mesh[{zi}] ({z.name!r})"
             for a in ("x", "y", "z"):
@@ -1332,7 +1211,7 @@ class ModeConfigSpec(_StrictModel):
                 d = getattr(z, f"d{a}")
                 if a == ax:
                     _req(rng is None and d is None
-                         and getattr(z, f"factor_{a}") == 1,
+                         and getattr(z, f"factor_{a}") is None,
                          f"{who}: axis {a!r} is the propagation axis — a "
                          f"mode cross-section is not meshed along it "
                          f"(transverse axes: {t1}/{t2})")
@@ -1345,23 +1224,12 @@ class ModeConfigSpec(_StrictModel):
                      f"{who}: the {a!r} window and domain.{a}_coords are "
                      f"two truths for one axis grid — coords carry the "
                      f"whole axis, a mesh cannot apply on top")
-                base = _base_of(a)
-                if d is not None and base is not None:
+                if d is not None:
+                    base = self.domain._axis_mesh(a)
                     _no_coarser(who, a, d, base, rng, "the base")
         _check_rotation(self.rotate_axis, self.rotate_angle, ax,
                         f"（{t1!r} 或 {t2!r}）")
-        # boundary：键 = 横截面四缘；kind 限 pec/pmc/periodic/pml/bloch
-        # （bloch 需显式 k——from_source 是 fdtd 的斜入射概念，mode 无源可读）；
-        edges = {f"{a}_{s}" for a in (t1, t2) for s in ("min", "max")}
-        for face, b in self.boundary.items():
-            _req(face in edges,
-                 f"boundary face {face!r} is not a cross-section edge "
-                 f"(expected one of {sorted(edges)}; propagation-axis "
-                 f"faces belong to fdtd, not mode)")
-            _req(not (b.kind == "bloch" and b.from_source),
-                 f"boundary {face}: bloch needs an explicit k (3-tuple, "
-                 f"SI) — from_source is an fdtd-side knob; mode has no "
-                 f"source to read")
+        _check_section(self.boundary, ax)
         return self
 
 #: 求解器名 → 包络段形状（协议给**认识的**求解器定形状；开放集合语义
@@ -1372,9 +1240,7 @@ _CONFIG_OF = {"fdtd": FdtdConfigSpec, "mode": ModeConfigSpec}
 class SimConfig(_StrictModel):
     '嵌套户型（Q17，2.0.1a1 断代）：结构一段 + 求解器选择面 + 该 求解器的包络段 + 顶层 run。b8 及以前的平铺载荷（domain/materials/ … 挂顶层）一律 422——那是 fdtd 冒充模型的形状。'
     model: ModelSpec
-    # 求解器选择面：缺省 None = fdtd（声明式缺省，不是兼容垫片——
-    # 包络段 config 仍必填）。
-    solver: Optional[str] = Field(default=None, pattern=_SOLVER_NAME)
+    solver: str = Field(pattern=_SOLVER_NAME)
     # 包络段：dict 进、按 solver 分派验证后物化为对应 Spec 实例
     # （认识谁验谁；未列名求解者原样透传——形状归部署侧能力表）。
     config: Optional[Union[FdtdConfigSpec, ModeConfigSpec, dict]] = None
@@ -1383,7 +1249,7 @@ class SimConfig(_StrictModel):
     @model_validator(mode="after")
     def _check(self):
         # ── 单求解器路：config 必在、按 solver 分派验证并物化 ────
-        solver = self.solver or "fdtd"
+        solver = self.solver
         if self.config is None:
             raise ValueError(
                 f"config is required — the {solver!r} solver's envelope "
@@ -1393,7 +1259,7 @@ class SimConfig(_StrictModel):
         if spec is not None and not isinstance(self.config, spec):
             object.__setattr__(self, "config", spec.model_validate(
                 self.config if isinstance(self.config, dict)
-                else self.config.model_dump()))
+                else self.config.model_dump(), context={"plan": self.run.plan}))
         if self.run.build and solver == "mode":
             raise ValueError(
                 "run.build is an fdtd-only preview mode — mode's eigen "

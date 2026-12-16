@@ -16,10 +16,8 @@ ModeDomainDraft = DRAFT_OF[_wire.ModeDomainSpec]
 ModeMeshDraft = DRAFT_OF[_wire.ModeMeshSpec]
 ModeConfigDraft = DRAFT_OF[_wire.ModeConfigSpec]
 
-#: the solver kind whose runs omit the wire ``solver`` field (the wire
-#: default; legacy payloads byte-identical). Exactly one envelope of this
-#: kind may exist per document.
-DEFAULT_SOLVER = "fdtd"
+#: Exactly one FDTD envelope may exist per document.
+FDTD_KIND = "fdtd"
 
 _SOLVER_RE = re.compile(_SOLVER_NAME)
 
@@ -35,7 +33,6 @@ _GEO: dict = {
 _MAT: dict = {
     "const": DRAFT_OF[_wire.ConstMatSpec],
     "lorentz": DRAFT_OF[_wire.LorentzMatSpec],
-    "from_library": DRAFT_OF[_wire.LibraryMatSpec],
 }
 _ATTR: dict = {
     "matrix_frame": DRAFT_OF[_wire.MatrixFrameSpec],
@@ -305,8 +302,8 @@ class Model:
         if kind not in ("fdtd", "mode"):
             raise ValueError(
                 f"solver kind must be fdtd|mode, got {kind!r}")
-        if kind == DEFAULT_SOLVER and any(
-                s.kind == DEFAULT_SOLVER for s in self._solvers.values()):
+        if kind == FDTD_KIND and any(
+                s.kind == FDTD_KIND for s in self._solvers.values()):
             raise ValueError(
                 "one document holds one fdtd envelope — the fdtd solver "
                 "is already declared (edit genie.fdtd; another mode "
@@ -392,27 +389,16 @@ class Model:
                 fallback["mode_solver_id"] = sid
             out["mode_expansion"] = fallback
             return out
-        from genie_protocol import ModeExpansionSpec
-        profile = {
-            "n_modes": int(getattr(env, "n_modes", 1) or 1),
-            "n_ref": getattr(env, "n_ref", None),
-            "boundary": dict(getattr(env, "boundary", {}) or {}),
-            "rotate_axis": getattr(env, "rotate_axis", None),
-            "rotate_angle": float(getattr(env, "rotate_angle", 0.0) or 0.0),
-            "rotate_radius": float(getattr(env, "rotate_radius", 0.0) or 0.0),
-            "freq": ref.pop("freq", "center"),
-        }
+        profile = {k: to_wire(getattr(env, k)) for k in (
+            "n_modes", "n_ref", "boundary", "rotate_axis", "rotate_angle",
+            "rotate_radius") if getattr(env, k, None) is not None}
+        if "freq" in ref:
+            profile["freq"] = ref.pop("freq")
         if ref:
             raise ValueError(
                 f"mode_expansion reference has unknown key(s) "
                 f"{sorted(ref)} (only mode_solver / freq)")
-        resolved = DRAFT_OF[ModeExpansionSpec].model_validate(profile)
-        old = mon.mode_expansion
-        mon.mode_expansion = resolved
-        try:
-            return to_wire(mon)
-        finally:
-            mon.mode_expansion = old
+        return {**to_wire(mon), "mode_expansion": profile}
 
     def to_config(self, solver: str | None = None) -> dict:
         "Promotion: draft → the **effective** wire payload for one run: shared structure under ``model``, that solver's envelope under ``config``, defaults filled …"
@@ -437,8 +423,7 @@ class Model:
         # authoring-only document state never rides the payload
         cfg["model"].pop("global_source", None)
         cfg["model"].pop("global_monitor", None)
-        if kind != DEFAULT_SOLVER:
-            cfg["solver"] = kind
+        cfg["solver"] = kind
         return drop_disabled(cfg)
 
     def to_view(self, resolved: bool = False) -> dict:
@@ -464,7 +449,7 @@ class Model:
         for sv in view.get("solvers") or []:
             out = resolve_parameters({
                 "model": view["model"],
-                "solver": sv.get("kind") or DEFAULT_SOLVER,
+                "solver": sv["kind"],
                 "config": sv.get("config") or {}})
             out_model = out["model"]
             solvers.append({**sv, "config": out.get("config") or sv.get("config")})
@@ -533,18 +518,18 @@ class Model:
                     f"saved before the 2026-11-25 identity cut are not openable; "
                     f"rebuild the model")
             name = slot.get("name")
-            kind = slot.get("kind") or DEFAULT_SOLVER
+            kind = slot.get("kind")
             conf = slot.get("config") or {}
-            if kind != DEFAULT_SOLVER and kind not in _ENVELOPE_OF:
+            if kind != FDTD_KIND and kind not in _ENVELOPE_OF:
                 raise ValueError(
                     f"solver {name!r} (kind {kind!r}) has no SDK envelope "
-                    f"(known: {DEFAULT_SOLVER}, "
+                    f"(known: {FDTD_KIND}, "
                     f"{', '.join(sorted(_ENVELOPE_OF))}) — the wire passes "
                     f"it through, but this SDK cannot edit that envelope "
                     f"shape")
             s = m.add_solver(name, kind)
             object.__setattr__(s, "id", int(slot["id"]))
-            if kind == DEFAULT_SOLVER:
+            if kind == FDTD_KIND:
                 s.domain = DomainDraft.model_validate(conf.get("domain") or {})
                 for raw in conf.get("mesh") or []:
                     s._mesh.append(MeshDraft.model_validate(raw))

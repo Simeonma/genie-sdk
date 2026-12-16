@@ -20,7 +20,7 @@ usage: genie <verb> [options]
 
   studio              start GENIE Studio (bare `genie` = `genie studio`)
                         --port N    fixed port (default: system-assigned)
-                        --browser   serve in a browser tab instead of the native window
+                        --browser   use browser mode (default outside Windows)
   login <token>       store the cloud token
   logout              clear the cloud token
   connect             print the running Studio's base URL + session token (JSON)
@@ -95,7 +95,7 @@ def _version_text() -> str:
     return f"{genie.__version__} · {kind}"
 
 def _studio_args(rest):
-    port, native, i = 0, True, 0
+    port, native, i = 0, sys.platform == "win32", 0
     while i < len(rest):
         a = rest[i]
         if a == "--port" and i + 1 < len(rest) and rest[i + 1].isdigit():

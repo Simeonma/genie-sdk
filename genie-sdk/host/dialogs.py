@@ -43,12 +43,9 @@ _OFN_PATHMUSTEXIST = 0x00000800
 _OFN_FILEMUSTEXIST = 0x00001000
 _OFN_EXPLORER = 0x00080000
 
-_comdlg32 = ctypes.WinDLL("comdlg32")
-_user32 = ctypes.WinDLL("user32")
-
 def _owner_hwnd():
     try:
-        return _user32.GetForegroundWindow()
+        return ctypes.windll.user32.GetForegroundWindow()
     except Exception:                     # noqa: BLE001 — non-Windows edge
         return None
 
@@ -81,7 +78,7 @@ def _run(title: str, filters, initial, flags) -> str | None:
             ofn.lpstrInitialDir = d
     ofn.lpstrDefExt = "gensim"
     ofn.Flags = _OFN_EXPLORER | _OFN_NOCHANGEDIR | _OFN_PATHMUSTEXIST | flags
-    ok = _comdlg32.GetOpenFileNameW(ctypes.byref(ofn))
+    ok = ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(ofn))
     if not ok:
         return None
     return buf.value or None

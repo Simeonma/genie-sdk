@@ -109,7 +109,7 @@ def run_verb(env, model, name, points=None) -> "WorkerSweep":
     return WorkerSweep(env, folder)
 
 def _stage_point(env, model, cfg, jid, doc):
-    kind = cfg.get("solver") or "fdtd"
+    kind = cfg["solver"]
     doc_cfg = {"model": cfg.get("model") or {},
                "solvers": [{"name": kind, "kind": kind, "id": 1,
                             "config": cfg.get("config") or {}}]}
@@ -166,7 +166,7 @@ def _run_points(env, name, folder, points, d):
         doc = folder / docs[i]
         pm = Model.from_config(archive.read_config(doc))
         cfgs.append(pm.to_config(next(iter(pm._solvers))))
-    jids = chain.submit(env, cfgs)
+    jids = chain.submit(env, cfgs, n_gpu=d["n_gpu"])
     jid_to_i = {jid: i for i, jid in zip(points, jids)}
     for i, cfg, jid in zip(points, cfgs, jids):
         _stage_point(env, env.model, cfg, jid, folder / docs[i])

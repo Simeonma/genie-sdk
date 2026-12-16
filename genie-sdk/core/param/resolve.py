@@ -145,12 +145,15 @@ def resolve_parameters_detailed(raw: dict) -> tuple[dict, dict]:
         table = {}
     # solver config: explicit dispatch (no discriminator on the wire
     # union), expressions resolved in place.
-    solver = out.get("solver") or "fdtd"
+    solver = out.get("solver")
     spec = _CONFIG_OF.get(solver)
     if spec is not None and isinstance(out.get("config"), dict):
         out["config"] = _resolve_value(spec, out["config"],
                                        ["config"], table, expr_at)
     _resolve_value(SimConfig, out, [], table, expr_at)
+    if solver == "fdtd" and expr_at and isinstance(out.get("config"), dict):
+        from ..model.defaults import resolve_bands
+        resolve_bands(out["config"], expr_at)
     return out, expr_at
 
 def resolve_parameters(raw: dict) -> dict:

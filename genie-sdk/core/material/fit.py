@@ -14,14 +14,6 @@ C0_SI = 299792458.0
 _EPSINF_FLOOR = 1.0
 #: Levenberg–Marquardt iteration guard (termination only, not a quality knob).
 _LM_MAX_ITER = 60
-#: Weight on the imaginary equations ("imaginary weight", `PoleFit` field 0x1f8).
-#: Lumerical's material default is 1.0 for all shipped materials (`.mdf`, 55/55).
-_W_IMAG = 1.0
-#: Lumerical material defaults (`.mdf`, 55 entries): tolerance 0.1, pole cap 6; our cap is 10 (the 12-point metals need 9-10 pairs).
-#: The search itself starts at **0** (constant model) and only grows when the
-#: tolerance is not met, so the cap is a ceiling, not a target.
-_TOLERANCE = 0.1
-_MAX_COEFFS = 10
 #: Random starts per order (fixed seed ⇒ reproducible).
 _SEED_COUNT = 4
 
@@ -102,7 +94,7 @@ def pole_to_node(a0, a1, a2, b0, b1):
 def _pair_den(s, p):
     return s * s - 2.0 * p.real * s + abs(p) ** 2
 
-def _residues(s, f, pairs, w_im=_W_IMAG):
+def _residues(s, f, pairs, w_im):
     'Linear least squares for eps_inf and the residues at fixed pole positions — the random starts.'
     P = len(pairs)
     dens = [_pair_den(s, p) for p in pairs]
@@ -126,7 +118,7 @@ def _residues(s, f, pairs, w_im=_W_IMAG):
     coefs = [(float(x[2 * k]), float(x[2 * k + 1])) for k in range(P)]
     return float(x[2 * P]), coefs
 
-def _weighted_rms(s, f, eps_inf, pairs, coefs, w_im=_W_IMAG):
+def _weighted_rms(s, f, eps_inf, pairs, coefs, w_im):
     model = np.full(s.size, float(eps_inf), dtype=complex)
     for p, (a0, a1) in zip(pairs, coefs):
         model += (a0 + a1 * s) / _pair_den(s, p)
@@ -560,9 +552,7 @@ def _certify(sn, f, poles, res, eps, w_im, s0, pts):
             found = _negative_gaps_of(secs)
     return eps, res, found
 
-def fit_adaptive(wavelengths, n, k, *, tolerance=_TOLERANCE,
-                 max_poles=_MAX_COEFFS, w_im=_W_IMAG,
-                 make_passive=False):
+def fit_adaptive(wavelengths, n, k, *, tolerance, max_poles, w_im, make_passive):
     "Lumerical's ``PoleFit::fit_auto`` — same knobs, same yardstick.\n\n    One search from 0 poles up: at every order the pole positions are optimised from several starts and the order stops growing as soon as the tolerance is met.  ``make_passive`` adds one thing to the same search — the passivity rows on the residue solve — and the delivered component is then exactly passive on the whole real axis or the report says so (``passivity_report``)."
     if not (tolerance > 0):
         raise ValueError(f"tolerance must be > 0, got {tolerance!r}")

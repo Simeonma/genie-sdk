@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from genie_protocol import _wire
+from ..model.defaults import effective_model
 from ..structurelib import _check_bare_name
 from .fit import (C0_SI,
                   coverage_fraction, evaluate_dispersion, fit_adaptive,
@@ -337,7 +338,8 @@ def assemble_nk(fits, name=None):
         node["eps_inf"] = ei["xx"]      # iso: scalar base form
     else:
         node.update({f"eps_inf_{c}": ei[c] for c in _DIAG})
-    _wire.LorentzMatSpec.model_validate(node)   # explicit verb: failed validation raises immediately
+    # Keep the fitted draft sparse, but validate the same material sent at run time.
+    _wire.LorentzMatSpec.model_validate(effective_model({"materials": [node]})["materials"][0])
     return node
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -374,8 +376,12 @@ class NKFit:
         return {"wl": wl, "n": n_in, "k": k_in,
                 "n_fit": d.n, "k_fit": d.k}
 
-def fit_nk(wl, n, k, band=None, max_poles=10, imaginary_weight=1.0, tolerance=0.1,
-           make_passive=True):
+# The cap is a ceiling. The search starts at zero and grows only if needed.
+FIT_DEFAULTS = dict(max_poles=10, imaginary_weight=1.0, tolerance=0.1, make_passive=True)
+
+def fit_nk(wl, n, k, band=None, max_poles=FIT_DEFAULTS["max_poles"],
+           imaginary_weight=FIT_DEFAULTS["imaginary_weight"],
+           tolerance=FIT_DEFAULTS["tolerance"], make_passive=FIT_DEFAULTS["make_passive"]):
     'Fit **one scalar n-k component** to a rational dispersion model.'
     wl = np.asarray(wl, dtype=float)
     n = np.asarray(n, dtype=float)

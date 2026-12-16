@@ -6,6 +6,7 @@ import zipfile
 import mimetypes
 import os
 import secrets
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -13,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlparse
 
-from . import auth, cred, dialogs, gw
+from . import auth, cred, gw
 from .chat import chat, say as chat_say, \
     stop as chat_stop, \
     new_session as chat_new_session, \
@@ -46,6 +47,14 @@ def pid_alive(pid) -> bool:
         return False
     if pid <= 0:
         return False
+    if os.name == "posix":
+        try:
+            os.kill(pid, 0)  # Existence check only. No signal is sent.
+        except PermissionError:
+            return True
+        except (ProcessLookupError, OverflowError):
+            return False
+        return True
     import ctypes
     k32 = ctypes.windll.kernel32
     # SYNCHRONIZE 是 WaitForSingleObject 的门票（只给 QUERY_LIMITED 会 WAIT_FAILED）；
@@ -487,6 +496,9 @@ def _script_target(h, app, body):
     return h._json(200, {"version": ver, "path": str(app.script.path)})
 
 def _pick(h, app, body):
+    if sys.platform != "win32":
+        return h._json(501, {"error": "Native file dialogs require Windows."})
+    from . import dialogs
     mode = (body or {}).get("mode") or "open"
     # 起步目录：显式 initial > 当前的家（档目录；host 是它唯一住所）
     initial = (body or {}).get("initial") or app._doc_dir()

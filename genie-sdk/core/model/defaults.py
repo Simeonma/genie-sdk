@@ -18,30 +18,32 @@ DEFAULT_AUTO_SHUTOFF = 1.0e-6
 DEFAULT_WAVELENGTH = 1.55e-6
 DEFAULT_NMODES = 1
 
-DEFAULT_SOURCE_FREQ = C0 / 1.55e-6          # 1.55 µm
+DEFAULT_SOURCE_FREQ = C0 / DEFAULT_WAVELENGTH          # 1.55 µm
 DEFAULT_SOURCE_BW = 20.0e12
 DEFAULT_MON_CENTER = 300.0e12
 DEFAULT_MON_BW = 120.0e12
-DEFAULT_MON_N = 200
+DEFAULT_MON_N = 201
+DEFAULT_GROWTH_RATE = 1.2
 
 FACES = ("x_min", "x_max", "y_min", "y_max", "z_min", "z_max")
-MODE_TRANSVERSE = {"x": ("y", "z"), "y": ("x", "z"), "z": ("x", "y")}
 
 BOUNDARY_PML = {"layers": 12, "kappa_max": 1.0, "order": 3}
 BOUNDARY_BLOCH = {"k": [0.0, 0.0, 0.0], "from_source": False}
 
 SOFT_POLARIZATION = [[1.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
 
+LOCAL_MONITOR_DEFAULTS = {"freq_center": DEFAULT_MON_CENTER, "freq_bw": DEFAULT_MON_BW}
+
 GLOBAL_MONITOR_DEFAULTS = {
-    "freq_center": C0 / 1.55e-6,
-    "freq_bw": 20.0e12,
-    "freq_n": 200,
+    "freq_center": DEFAULT_SOURCE_FREQ,
+    "freq_bw": DEFAULT_SOURCE_BW,
+    "freq_n": DEFAULT_MON_N,
     "spectrum_from_source": True,
 }
 
 GLOBAL_SOURCE_DEFAULTS = {
-    "freq_center": C0 / 1.55e-6,
-    "freq_bw": 20.0e12,
+    "freq_center": DEFAULT_SOURCE_FREQ,
+    "freq_bw": DEFAULT_SOURCE_BW,
     "delay": 0.0,
 }
 
@@ -58,20 +60,35 @@ def _set_slot(d: dict, key: str, axis: str, value: Any) -> None:
     if arr[i] is None:
         arr[i] = value
 
-def _boundary_face(raw: Any) -> dict:
+def _boundary_face(raw: Any, *, section=False) -> dict:
     raw = dict(raw or {})
     kind = raw.get("kind") or "pec"
     out: dict[str, Any] = {"kind": kind}
     if kind == "pml":
         for k, v in BOUNDARY_PML.items():
             out[k] = raw[k] if raw.get(k) is not None else v
-        if raw.get("reflection") is not None:
-            out["reflection"] = raw["reflection"]
+        out["reflection"] = raw.get("reflection")
+        _set(out, "reflection", 1.e-6 if section else 1.e-3)
     elif kind == "bloch":
         out["k"] = copy.deepcopy(
             raw["k"] if raw.get("k") is not None else BOUNDARY_BLOCH["k"])
         out["from_source"] = bool(raw.get("from_source", False))
     return out
+
+def _uniform_spacing(d: dict, axes) -> None:
+    for a in axes:
+        for segment in d.get(f"{a}_spacing") or []:
+            _set(segment, "growth_rate", DEFAULT_GROWTH_RATE)
+    keys = [f"d{a}" for a in axes if d.get(f"{a}_spacing") is None
+            and d.get(f"{a}_coords") is None]
+    explicit = [d[k] for k in keys if d.get(k) is not None]
+    # Ambiguous choices remain absent in the view. Wire validation names
+    # the missing axis on submission, so a draft can still be edited.
+    if explicit and any(v != explicit[0] for v in explicit[1:]):
+        return
+    for key in keys:
+        _set(d, key, explicit[0] if explicit else DEFAULT_SPACING)
+
 
 def _domain(d: dict) -> None:
     # placement vocabulary v2 (2.0.6a1): center + size; a spacing table
@@ -83,9 +100,7 @@ def _domain(d: dict) -> None:
     _set(d, "total_time", DEFAULT_TOTAL_TIME)
     _set(d, "cfl", DEFAULT_CFL)
     _set(d, "auto_shutoff", DEFAULT_AUTO_SHUTOFF)
-    for a in "xyz":
-        if not d.get(f"{a}_spacing"):
-            _set(d, f"d{a}", DEFAULT_SPACING)
+    _uniform_spacing(d, "xyz")
     raw = d.get("boundary") or {}
     d["boundary"] = {f: _boundary_face(raw.get(f)) for f in FACES}
 
@@ -98,30 +113,70 @@ def _source(s: dict) -> None:
     _set(s, "delay", 0.0)
     _set(s, "phase", 0.0)
     t = s.get("type")
+    _set(s, "amplitude", 1.0)
+    _set(s, "center", list(DEFAULT_CENTER))
     if t == "soft_source":
-        _set(s, "amplitude", 1.0)
-        _set(s, "center", [0.0, 0.0, 0.0])
         _set(s, "polarization", SOFT_POLARIZATION)
+        pol = s["polarization"]
+        if isinstance(pol, (list, tuple)) and all(isinstance(x, (int, float, str)) for x in pol):
+            s["polarization"] = [[x, 0.0] for x in pol]
         _set(s, "kind", "electric")
-    elif t in ("plane_wave", "gaussian_beam"):
-        _set(s, "amplitude", 1.0)
+        return
+    size = s.get("size") or ()
+    normal = [a for a, v in zip("xyz", size) if v is None or (
+        t == "mode" and isinstance(v, (int, float)) and v <= 0)]
+    _set(s, "propagation_axis", normal[0] if len(normal) == 1 else "z")
+    if t in ("plane_wave", "gaussian_beam"):
         _set(s, "direction", "+")
-        _set(s, "propagation_axis", "z")
         _set(s, "theta", 0.0)
         _set(s, "phi", 0.0)
         _set(s, "psi", 0.0)
         if t == "gaussian_beam":
             _set(s, "radius", 2.0e-6)
     elif t == "mode":
-        _set(s, "amplitude", 1.0)
-        _set(s, "rotate_angle", 0.0)
-        _set(s, "rotate_radius", 0.0)
-        sel = s.get("mode_selection")
-        if not isinstance(sel, dict):
-            s["mode_selection"] = {"n_modes": 1, "index": 0}
-        else:
-            _set(sel, "n_modes", 1)
+        _mode_section(s, s["propagation_axis"])
+        _set(s, "mode_selection", {})
+        sel = s["mode_selection"]
+        if isinstance(sel, dict):
             _set(sel, "index", 0)
+            index = sel["index"]
+            _set(sel, "n_modes", f"({index}) + 1" if isinstance(index, str) else index + 1)
+
+def _mode_section(profile: dict, axis: str) -> None:
+    raw = profile.get("boundary") or {}
+    profile["boundary"] = {
+        f: _boundary_face(raw.get(f), section=True) for f in FACES if f[0] != axis}
+    _set(profile, "rotate_angle", 0.0)
+    _set(profile, "rotate_radius", 0.0)
+
+def _band(m: dict, defaults: dict) -> None:
+    _set(m, "freq_center", defaults["freq_center"])
+    # A sweep can cross the single-frequency boundary. Leave the dependent
+    # choice open until the point's controlling expression is numeric.
+    if not isinstance(m.get("freq_n"), str):
+        _set(m, "freq_bw", 0.0 if m.get("freq_n") == 1 else defaults["freq_bw"])
+    if not isinstance(m.get("freq_bw"), str):
+        _set(m, "freq_n", 1 if m.get("freq_bw") == 0 else DEFAULT_MON_N)
+
+def resolve_bands(conf: dict, expr_at: dict) -> None:
+    """Evaluate the same band rule per sweep point, after substituting parameters."""
+    for i, m in enumerate(conf.get("monitor") or []):
+        if not isinstance(m, dict) or m.get("type") != "freq":
+            continue
+        prefix = ("config", "monitor", i)
+        if not any(prefix + (k,) in expr_at for k in ("freq_n", "freq_bw")):
+            continue
+        if "freq_center" not in m:
+            continue
+        if m.get("use_global"):
+            if m.get("freq_bw") is None:
+                continue
+            m.pop("use_global")
+            # An inherited bandwidth is a fallback, never an explicit local choice.
+            _band(m, {"freq_center": m["freq_center"], "freq_bw": m.pop("freq_bw")})
+        else:
+            _band(m, LOCAL_MONITOR_DEFAULTS)
+
 
 def _monitor(m: dict) -> None:
     _set(m, "center", [0.0, 0.0, 0.0])
@@ -133,6 +188,17 @@ def _monitor(m: dict) -> None:
         _set(m, "size", [0.0, 0.0, 0.0])
         _set(m, "field", "all")
     elif t == "freq":
+        expansion = m.get("mode_expansion")
+        if isinstance(expansion, dict) and not (
+                "mode_solver" in expansion or "mode_solver_id" in expansion):
+            # A script may reuse its FDTD domain dict for this profile.
+            m["mode_expansion"] = copy.deepcopy(expansion)
+            profile = m["mode_expansion"]
+            size = m.get("size") or ()
+            if 0 in size:
+                _mode_section(profile, "xyz"[size.index(0)])
+            _set(profile, "n_modes", DEFAULT_NMODES)
+            _set(profile, "freq", "center")
         # 跟随全局 = monitor 自己的 use_global 槽：None = 自动——作者没写
         # 频段三键/apodize 就跟随（判定在补默认之前）
         if m.get("use_global") is None:
@@ -141,21 +207,23 @@ def _monitor(m: dict) -> None:
                                  "apodize"))
         _set(m, "size", [0.0, 0.0, 0.0])
         _set(m, "field", "all")
-        _set(m, "freq_center", DEFAULT_MON_CENTER)
-        _set(m, "freq_bw", DEFAULT_MON_BW)
-        _set(m, "freq_n", DEFAULT_MON_N)
+        _band(m, LOCAL_MONITOR_DEFAULTS)
     elif t == "index":
-        # size=(None,None,None) is the full-domain default; keep it absent
+        _set(m, "size", [None, None, None])
         _set(m, "field", "both")
 
+def _refinement(m: dict, axes) -> None:
+    for a in axes:
+        if m.get(f"d{a}") is None:
+            _set(m, f"factor_{a}", 1)
+    _set(m, "growth_rate", DEFAULT_GROWTH_RATE)
+
 def _fdtd(conf: dict) -> None:
-    conf["domain"] = conf.get("domain") or {}
+    conf["domain"] = dict(conf.get("domain") or {})
     _domain(conf["domain"])
     conf["mesh"] = [dict(m) for m in (conf.get("mesh") or [])]
     for m in conf["mesh"]:
-        for a in "xyz":
-            _set(m, f"factor_{a}", 1)
-        _set(m, "growth_rate", 1.2)
+        _refinement(m, "xyz")
     conf["source"] = [dict(s) for s in (conf.get("source") or [])]
     for s in conf["source"]:
         _source(s)
@@ -169,17 +237,13 @@ def _mode(conf: dict) -> None:
     axis = d.get("axis") or "z"
     d["axis"] = axis
     _set(d, "position", 0.0)
-    t1, t2 = MODE_TRANSVERSE[axis]
+    t1, t2 = "xyz".replace(axis, "")
+    _uniform_spacing(d, (t1, t2))
     for a in (t1, t2):
-        # coords / a spacing table define the window themselves; only fill
-        # the uniform default when neither is present
-        if not d.get(f"{a}_coords") and not d.get(f"{a}_spacing"):
+        if d.get(f"{a}_coords") is None and d.get(f"{a}_spacing") is None:
             _set_slot(d, "center", a, 0.0)
             _set_slot(d, "size", a, DEFAULT_SIZE)
-            _set(d, f"d{a}", DEFAULT_SPACING)
-    raw = conf.get("boundary") or {}
-    edges = [f"{a}_{side}" for a in (t1, t2) for side in ("min", "max")]
-    conf["boundary"] = {e: _boundary_face(raw.get(e)) for e in edges}
+    _mode_section(conf, axis)
     _set(conf, "wavelength", DEFAULT_WAVELENGTH)
     _set(conf, "n_modes", DEFAULT_NMODES)
     # Switching the propagation axis can strand a rotation about the new
@@ -189,8 +253,6 @@ def _mode(conf: dict) -> None:
         conf["rotate_axis"] = None
         conf["rotate_angle"] = 0.0
         conf["rotate_radius"] = 0.0
-    _set(conf, "rotate_angle", 0.0)
-    _set(conf, "rotate_radius", 0.0)
     conf["mesh"] = [dict(m) for m in (conf.get("mesh") or [])]
     for m in conf["mesh"]:
         for a in (t1, t2):
@@ -200,8 +262,7 @@ def _mode(conf: dict) -> None:
             dsz = (d.get("size") or [None, None, None])["xyz".index(a)]
             _set_slot(m, "center", a, 0.0 if dc is None else dc)
             _set_slot(m, "size", a, DEFAULT_SIZE if dsz is None else dsz)
-            _set(m, f"factor_{a}", 1)
-        _set(m, "growth_rate", 1.2)
+        _refinement(m, (t1, t2))
 
 def _apply_global(conf: dict, global_source: dict | None,
                   *, strip: bool) -> None:
@@ -224,31 +285,30 @@ def _apply_global_monitor(conf: dict, global_monitor: dict | None,
         global_monitor = {}
     if not isinstance(global_source, dict):
         global_source = {}
-    v = global_monitor.get("spectrum_from_source")
-    follow = True if v is None else bool(v)
+    gm = dict(global_monitor)
+    follow = gm.get("spectrum_from_source") is not False
+    if follow:
+        gm["freq_center"] = global_source.get("freq_center", DEFAULT_SOURCE_FREQ)
+        gm.pop("freq_bw", None)
+    fallback = global_source.get("freq_bw", DEFAULT_SOURCE_BW) if follow else GLOBAL_MONITOR_DEFAULTS["freq_bw"]
+    _band(gm, {"freq_center": GLOBAL_MONITOR_DEFAULTS["freq_center"], "freq_bw": fallback})
     for m in conf.get("monitor") or []:
         if m.get("type") != "freq":
             continue
-        use = bool(m.get("use_global"))   # _monitor() 已定（自动或显式）
+        use = bool(m.get("use_global"))
         if use:
-            if follow:
-                m["freq_center"] = global_source.get(
-                    "freq_center", GLOBAL_SOURCE_DEFAULTS["freq_center"])
-                m["freq_bw"] = global_source.get(
-                    "freq_bw", GLOBAL_SOURCE_DEFAULTS["freq_bw"])
-            else:
-                m["freq_center"] = global_monitor.get(
-                    "freq_center", GLOBAL_MONITOR_DEFAULTS["freq_center"])
-                m["freq_bw"] = global_monitor.get(
-                    "freq_bw", GLOBAL_MONITOR_DEFAULTS["freq_bw"])
-            m["freq_n"] = global_monitor.get(
-                "freq_n", GLOBAL_MONITOR_DEFAULTS["freq_n"])
-            if "apodize" in global_monitor:
-                m["apodize"] = copy.deepcopy(global_monitor["apodize"])
+            for key in ("freq_center", "freq_bw", "freq_n", "apodize"):
+                if gm.get(key) is None:
+                    m.pop(key, None)
+                else:
+                    m[key] = copy.deepcopy(gm[key])
+            if "freq_bw" not in m:
+                # Keep the source bandwidth until an expression supplies the count.
+                m["freq_bw"] = fallback
+                continue
         if strip:
             m.pop("use_global", None)
-        else:
-            m["use_global"] = use
+
 
 def effective_config(conf: dict, kind: str,
                      *, global_source: dict | None = None,
@@ -311,6 +371,10 @@ def effective_model(model: dict, *, with_global_source: bool = False,
             elif m.get("type") == "lorentz":
                 _set(m, "eps_inf", 1.0)
                 _set(m, "mu_inf", 1.0)
+                for key in ("poles", "mu_poles"):
+                    for pole in m.get(key) or []:
+                        if pole.get("kind") == "lorentz":
+                            _set(pole, "delta_eps", 1.0)
     if with_global_source:
         gs = out.get("global_source")
         if not isinstance(gs, dict):
@@ -323,6 +387,8 @@ def effective_model(model: dict, *, with_global_source: bool = False,
         if not isinstance(gm, dict):
             gm = {}
             out["global_monitor"] = gm
-        for k, v in GLOBAL_MONITOR_DEFAULTS.items():
-            _set(gm, k, v)
+        _set(gm, "spectrum_from_source", GLOBAL_MONITOR_DEFAULTS["spectrum_from_source"])
+        if gm["spectrum_from_source"]:
+            _set(gm, "freq_n", DEFAULT_MON_N)
+        _band(gm, GLOBAL_MONITOR_DEFAULTS)
     return out

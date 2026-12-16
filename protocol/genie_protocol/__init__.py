@@ -1,7 +1,7 @@
 'genie_protocol — the single source of truth for the SimConfig wire format.'
 from __future__ import annotations
 
-__version__ = "2.1.0a22"
+__version__ = "2.1.0a23"
 
 def _forbid_double_owner() -> None:
     import importlib.metadata as md
@@ -29,7 +29,7 @@ __all__ = [
     "Range2", "Vec3",
     "BoundarySpec", "DomainSpec", "SpacingSegmentSpec", "MeshSpec",
     # Materials
-    "PoleSpec", "ConstMatSpec", "LorentzMatSpec", "LibraryMatSpec",
+    "PoleSpec", "ConstMatSpec", "LorentzMatSpec",
     "MaterialSpec",
     # Attributes (named, reusable per-object properties)
     "MatrixFrameSpec", "AttributeSpec",
@@ -46,7 +46,7 @@ __all__ = [
     "ModeDomainSpec", "ModeMeshSpec", "ModeConfigSpec",
     "SimConfig",
     # wire-format constants (resource-guard thresholds such as MAX_CELLS are deployment policy and live outside this package)
-    "FACES", "BC_KINDS", "LIBRARY_FIT_DEFAULTS", "MAX_GPU_PER_RUN",
+    "FACES", "BC_KINDS", "MAX_GPU_PER_RUN",
     "norm_vertices_pairs",
 ]
 
@@ -55,7 +55,7 @@ __all__ = [
 # __all__.
 _INTERNAL = frozenset({
     "_StrictModel", "_BoxVocab", "_TemporalMixin", "_MonitorMixin",
-    "_env_int", "_check_range", "_norm_polarization",
+    "_env_int", "_check_range",
 })
 
 def __getattr__(name: str):

@@ -72,8 +72,7 @@ class ExecContext:
         for m in (snap.get("model") or {}).get("materials") or []:
             mm = mat_meta.get((m or {}).get("name"))
             if mm:
-                m["meta"] = {k: mm[k] for k in Surface._LIB_META_KEYS
-                             if k in mm}
+                m["meta"] = Surface.material_snapshot(mm)
         return _json_safe(snap)
 
     def _analysis_row(self, name, rec) -> dict:

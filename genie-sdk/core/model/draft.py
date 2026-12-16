@@ -105,10 +105,14 @@ def _draftify(ann: Any) -> Any:
 for _cls in _ordered():
     _name = (_cls.__name__[:-4] if _cls.__name__.endswith("Spec")
              else _cls.__name__) + "Draft"
-    DRAFT_OF[_cls] = create_model(
-        _name, __base__=_DraftBase,
-        **{n: (_draftify(f.annotation), None)
-           for n, f in _cls.model_fields.items()})
+    fields = {n: (_draftify(f.annotation), None)
+              for n, f in _cls.model_fields.items()}
+    # These choices exist only while editing. Submission expands them in defaults.
+    if issubclass(_cls, (_wire._TemporalMixin, _wire.FreqMonSpec)):
+        fields["use_global"] = (Optional[bool], None)
+    if _cls is _wire.SoftSourceSpec:
+        fields["polarization"] = (_draftify(Union[list[float], list[list[float]]]), None)
+    DRAFT_OF[_cls] = create_model(_name, __base__=_DraftBase, **fields)
 
 def to_wire(value: Any) -> Any:
     'Promotion: draft value → wire-format dict (**Nones stripped**, recursive); raw dicts pass through the same recursion (a bare dict assigned per-key into …'

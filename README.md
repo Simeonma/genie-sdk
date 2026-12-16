@@ -60,11 +60,14 @@ genie login <your-token>
 genie studio
 ```
 
-Studio opens as a native window (add `--browser` to drive your own browser instead).
-If you launched it with `--browser`, open the printed address (something like
-`http://127.0.0.1:<port>`) — the script editor at the top left drives the
-model directly with Python; exit with `Ctrl+C`. To pick a fixed port use
+On Windows, Studio opens a native window. Use `--browser` for browser mode.
+On macOS and Linux, Studio uses browser mode by default.
+In browser mode, open the printed address (`http://127.0.0.1:<port>`)
+and press `Ctrl+C` in the terminal to stop Studio. To pick a fixed port use
 `genie studio --port 8777` (by default the system assigns one).
+
+Native file and folder pickers require Windows. On macOS and Linux,
+use `genie.open("model.gensim")` and `genie.save("model.gensim")` in the script editor.
 
 Minimal script (paste into the editor and run). Solvers are declared on
 demand — there is no default (`genie.fdtd` exists only after

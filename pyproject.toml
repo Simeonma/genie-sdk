@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "genie-sdk"
-version = "2.1.0a22"
+version = "2.1.0a23"
 description = "GENIE SDK v2 — build photonic FDTD simulations in Python, submit them to cloud GPUs, and keep results plus custom post_analyze in one portable .gensim document; local Studio included"
 # PEP 639 SPDX form requires setuptools>=77; LICENSE ships with the repo and the wheel.
 license = "Apache-2.0"
@@ -13,8 +13,8 @@ requires-python = ">=3.10"
 dependencies = [
     # Wire format: this wheel carries a copy as top-level genie_protocol/
     # (see [tool.setuptools] below), so users install one package. There is
-    # also a standalone genie-protocol wheel for the kernel / gateway, which
-    # do not install the SDK — but it is deliberately NOT a dependency here:
+    # also a standalone genie-protocol wheel for the kernel. The gateway uses
+    # this SDK wheel. The standalone wheel is deliberately NOT a dependency here:
     # declaring it would put two owners of genie_protocol/ in the same
     # environment, and install order would silently decide which copy wins
     # (2026-11-11 V100 incident; genie_protocol.__init__ now refuses that).
@@ -26,10 +26,8 @@ dependencies = [
     # dependency on purpose, no extra: an extra's failure mode is silent (the
     # SDK installs, the agent then reports "not found") — Q6.6.
     "mcp>=2",
-    # Studio native window (2026-11-22, owner's decision A): pywebview wraps the same
-    # static GUI in a WebView2 window; `genie studio --browser` keeps the old
-    # server-in-a-browser mode (dev self-test).
-    "pywebview>=6,<7",
+    # Studio's native window uses Win32 and WebView2.
+    "pywebview>=6,<7; sys_platform == 'win32'",
 ]
 
 [project.scripts]
@@ -46,7 +44,7 @@ genie-studio = "genie.host.cli:studio_main"
 # genie-sdk/ → genie, protocol/genie_protocol → genie_protocol. The wire
 # protocol source lives in exactly one place (protocol/); this wheel carries a
 # byte-identical copy (2026-11-23, owner's decision), while the standalone genie-protocol
-# wheel is built from the same source for the kernel / gateway.
+# wheel is built from the same source for the kernel.
 [tool.setuptools]
 packages = ["genie", "genie.core", "genie.core.model", "genie.core.archive",
             "genie.core.material", "genie.core.results",
