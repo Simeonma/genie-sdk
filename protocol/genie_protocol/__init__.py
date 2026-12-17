@@ -1,7 +1,7 @@
 'genie_protocol — the single source of truth for the SimConfig wire format.'
 from __future__ import annotations
 
-__version__ = "2.1.0a25"
+__version__ = "2.1.1a1"
 
 def _forbid_double_owner() -> None:
     import importlib.metadata as md
