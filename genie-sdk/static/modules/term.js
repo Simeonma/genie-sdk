@@ -239,6 +239,10 @@ export function runBuild() { return _job("build", "genie.build_fdtd()"); }
 // MODE 页 Run：mode 求解（缺省实例名 mode；多实例走脚本）。
 export function runMode() { return _job("run", "genie.run_mode()"); }
 
+export function runRcwa(name) {
+  return _job("run", "genie.run_rcwa(name=" + JSON.stringify(name) + ")");
+}
+
 export function _startPolling() {
   if (termPollTimer) clearInterval(termPollTimer);
   termPollTimer = setInterval(async () => {
@@ -291,11 +295,9 @@ SessionSync.onSnapshot(applyCfgSnapshot);   /* 投影订阅同步器（收敛③
 // 求解器页签显隐（Q44：一个求解器一页，声明了才显示）。
 export function syncSolverTabs(c) {
   const kinds = new Set((c && c.solvers || []).map(s => s && s.kind));
-  const fdtdTab = document.getElementById("tab-fdtd");
-  const modeTab = document.getElementById("tab-mode");
-  if (fdtdTab) fdtdTab.hidden = !kinds.has("fdtd");
-  if (modeTab) modeTab.hidden = !kinds.has("mode");
-  for (const t of [fdtdTab, modeTab]) {
+  for (const kind of ["fdtd", "mode", "rcwa"]) {
+    const t = document.getElementById("tab-" + kind);
+    if (t) t.hidden = !kinds.has(kind);
     if (t && t.hidden && t.getAttribute("aria-selected") === "true")
       document.getElementById("tab-design")?.click();
   }

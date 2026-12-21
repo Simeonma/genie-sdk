@@ -126,10 +126,10 @@ def stage(env, model, ids, *, doc=None, cfg=None, kind: str = "run") -> str:
                   if kind != "run" else None)
     return cfg
 
-def store_result(env, doc_path, jid) -> dict:
+def store_result(env, doc_path, jid, *, report=None) -> dict:
     '**The one place** where storing a job\'s results also runs that document\'s analyses — "results stored ⇒ analyses run" lives here, so every driver that stores …'
     archive.inject_result(doc_path, jid, env.client().stream_result(jid),
-                          settled_state(doc_path, jid, "done"))
+                          settled_state(doc_path, jid, "done", report=report))
     from . import analysis as analysis_mod   # lazy: analysis imports this module
     return analysis_mod.run_all(env, doc_path, jid)
 
@@ -215,7 +215,11 @@ def as_completed(env, ids, kinds=None):
             st = by_id[jid]["state"]
             if st in TERMINAL_OK or st in TERMINAL_BAD:
                 seen[jid] = by_id[jid]
+                digest = by_id[jid].get("digest") or {}
+                compute = digest.get("compute") if isinstance(digest, dict) else None
+                harmonics = (compute or {}).get("harmonics")
                 yield {"job_id": jid, "state": st,
+                       **({"harmonics": harmonics} if harmonics else {}),
                        **({"error": by_id[jid]["error"]}
                           if by_id[jid].get("error") else {})}
         if len(seen) < len(ids):

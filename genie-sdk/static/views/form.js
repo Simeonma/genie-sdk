@@ -167,7 +167,7 @@ function MESH_SECTIONS({ axes, d, key, path, addrLit, stepNoun, onAuto, commit }
 
 // Boundary 节（Boundary type → Bloch → PML；fdtd 六面与 mode 四缘同一副）：
 // kAxes = Bloch k 列 [轴名, 在 k 向量里的下标]；边界表每次读最新再整份写回（连改两面不互相覆盖）。
-function BOUNDARY_ITEMS({ faces, bnd, holder, path, kAxes, commit }) {
+function BOUNDARY_ITEMS({ faces, bnd, holder, path, kAxes, commit, allowPml = true }) {
   const kindOf = (f) => (bnd[f] || {}).kind || "";
   const write = (mutate) => {
     const cur = holder.boundary || {};
@@ -183,7 +183,7 @@ function BOUNDARY_ITEMS({ faces, bnd, holder, path, kAxes, commit }) {
     type: "table", caption: "Boundary type", cols: faceCols,
     rows: [{ cells: faces.map((f) => ({
       kind: "select", path: `${path}.boundary.${f}.kind`, value: kindOf(f),
-      options: ["", "pec", "pmc", "periodic", "pml", "bloch"],
+      options: ["", "pec", "pmc", "periodic", ...(allowPml ? ["pml"] : []), "bloch"],
       unsetLabel: "—",          /* 6 面挤在 300px：空值用破折号，不写长词 */
       aria: `${f} boundary type`,
       onSet: (v) => write((nb) => { nb[f] = { kind: v }; }),   /* 只写 kind，旧 kind 的专属参数自然消失 */
@@ -300,6 +300,79 @@ export function DOMAIN_SCHEMA(cfg, commit, gs, setGs, gmon, setGm) {
   return { sections };
 }
 
+// 单胞只编辑面内分量。整组写回沿用快照里的其他值，切换截断形状时丢掉另一组键。
+export function RCWA_SCHEMA(solver, commit) {
+  const config = solver.config;
+  const cellRow = (key, label) => {
+    const vector = config.domain[key].slice();
+    return { label, cells: ["x", "y"].map((axis, i) => ({
+      kind: "num", path: "rcwa." + key + "." + i, unit: "len",
+      value: vector[i], aria: label + " " + axis,
+      onSet: (v) => { vector[i] = v; commit(key, py(vector)); },
+    })) };
+  };
+  const trunc = { ...config.truncation };
+  const circular = trunc.n != null;
+  const keys = circular ? ["n"] : ["n1", "n2"];
+  // 反切圆形时保留首个参数表达式，纯数值则沿用较大阶数（圆形最小为 1）。
+  const circularOrder = () => [trunc.n1, trunc.n2].find((v) => typeof v === "string")
+    ?? Math.max(1, trunc.n1, trunc.n2);
+  const waves = config.incidence.map((w) => ({ ...w }));
+  const waveCell = (i, key, kind) => ({
+    kind, path: "rcwa.incidence." + i + "." + key, value: waves[i][key],
+    aria: "Incidence " + (i + 1) + " " + key,
+    onSet: (v) => { waves[i][key] = v; commit("incidence", py(waves)); },
+  });
+
+  return { sections: [
+    { type: "section", key: "rcwa:general", title: "General settings", items: [
+      { type: "table", caption: "Periodic cell",
+        cols: [{ label: "X", unit: "µm" }, { label: "Y", unit: "µm" }],
+        rows: [cellRow("center", "Center"), cellRow("l1", "L1"), cellRow("l2", "L2")] },
+      { type: "table",
+        cols: [{ label: "Wavelength", unit: "µm" }, { label: "Z slice tolerance", unit: "nm" }],
+        rows: [{ cells: [
+          { kind: "str", path: "rcwa.wavelength", value: wavelengthText(config.wavelength),
+            hint: "One wavelength or an ascending comma-separated list",
+            validate: wavelengthError,
+            onSet: (s) => commit("wavelength", wavelengthLiteral(s)) },
+          { kind: "num", path: "rcwa.z_slice_tolerance", unit: "wl",
+            value: config.z_slice_tolerance, hint: "Z slices are generated from the geometry.",
+            onSet: (v) => commit("z_slice_tolerance", py(v)) },
+        ] }] },
+    ] },
+    { type: "section", key: "rcwa:truncation", title: "Fourier truncation", items: [
+      { type: "table",
+        cols: [{ label: "Shape", w: 120 }, ...keys.map((key) => ({ label: key.toUpperCase() }))],
+        rows: [{ cells: [
+          { kind: "select", path: "rcwa.truncation.shape", options: ["Circular", "Rectangular"],
+            value: circular ? "Circular" : "Rectangular",
+            onPick: (shape) => commit("truncation", py(shape === "Circular"
+              ? { n: circularOrder() } : { n1: trunc.n, n2: trunc.n })) },
+          ...keys.map((key) => ({
+            kind: "num", path: "rcwa.truncation." + key, value: trunc[key],
+            onSet: (v) => { trunc[key] = v; commit("truncation", py(trunc)); },
+          })),
+        ] }] },
+      ...(solver.harmonics_count == null ? [] :
+        [{ type: "note", text: "Retained harmonics: " + solver.harmonics_count }]),
+    ] },
+    { type: "section", key: "rcwa:incidence", title: "Incidence", items: [
+      { type: "table",
+        cols: [{ label: "Theta", unit: "°" }, { label: "Phi", unit: "°" },
+               { label: "Polarization", w: 112 }],
+        rows: waves.map((_, i) => ({ cells: [
+          waveCell(i, "theta", "num"), waveCell(i, "phi", "num"),
+          { ...waveCell(i, "pol", "select"), options: ["s", "p", "x", "y", "unpolarized"] },
+        ] })),
+        deleteRow: waves.length > 1 ? { title: "Delete this incidence",
+          onClick: (i) => commit("incidence", py(waves.filter((_, j) => i !== j))) } : null,
+        actions: [{ text: "Add incidence", title: "Duplicate the last incidence",
+          onClick: () => commit("incidence", py([...waves, waves[waves.length - 1]])) }] },
+    ] },
+  ] };
+}
+
 // 与 fdtd 同一副面板：节 → 题目 → 控件/表；范围 = center/size 原生对
 export function MODE_SCHEMA(cfg, commit, solverName) {
   const sv = ((cfg && cfg.solvers) || []).find((s) => s && s.kind === "mode") || {};
@@ -395,9 +468,71 @@ export function MODE_SCHEMA(cfg, commit, solverName) {
   return { sections };
 }
 
+function PORT_SCHEMA(p, addr) {
+  const commit = setVia(JSON.stringify(addr));
+  const pair = csPair(p.center, p.size);
+  const axis = pair.z.indexOf(0);
+  const axes = ["x", "y", "z"];
+  const face = axes[axis];
+  const excitation = p.excitation;
+  const updateDrive = (patch) => commit("excitation", py({ ...excitation, ...patch }));
+  const drive = [{
+    type: "row", label: "Input", controls: [{
+      kind: "select", path: "port.excitation", options: ["Receive", "Drive"],
+      value: excitation ? "Drive" : "Receive",
+      onSet: (v) => commit("excitation", v === "Drive" ? "{}" : "None") }],
+  }, { type: "note", text: "Drive one port mode per run. All ports record both directions." }];
+  if (excitation) {
+    drive.push({ type: "table", caption: "Input mode and frequency sampling",
+      cols: [{ label: "Mode index (from 0)" }, { label: "Points (odd)" }],
+      rows: [{ cells: ["index", "freq_n"].map((k) => ({
+        kind: "num", path: "port.excitation." + k, value: excitation[k],
+        onSet: (v) => updateDrive({ [k]: v }) })) }] },
+    ...spectrumTiming({
+      band: [excitation.freq_center, excitation.freq_bw], path: "port.excitation",
+      temporal: { delay: excitation.delay, phase: excitation.phase, power: excitation.power },
+      onBand: updateDrive, onTemporal: (k, v) => updateDrive({ [k]: v }),
+    }));
+  }
+  const section = [
+    { type: "row", label: "Normal axis", controls: [{
+      kind: "select", path: "port.axis", value: face || "", options: axes,
+      onSet: (a) => {
+        if (axis >= 0) pair.z[axis] = null;
+        pair.z[axes.indexOf(a)] = 0;
+        commit("size", py(pair.z));
+      } }] },
+    { type: "row", label: "Into device", controls: [{
+      kind: "select", path: "port.direction", value: p.direction, options: ["+", "-"],
+      onSet: (v) => commit("direction", py(v)) }] },
+    CS_PAIR_TABLE({ caption: "Measurement plane", path: "port",
+      center: pair.c, size: pair.z, centerOnly: [axis],
+      setSlot: (i, field, v) => {
+        pair[field === "center" ? "c" : "z"][i] = v;
+        csWrite(addr, pair.c, pair.z);
+      } }),
+    { type: "note", text: "Blank transverse spans use the full width. Leave a uniform guide outside the plane for injection." },
+    { type: "table", caption: "Mode solver",
+      cols: [{ label: "Modes" }, { label: "Search index" }],
+      rows: [{ cells: ["n_modes", "n_ref"].map((k) => ({
+        kind: "num", path: "port." + k, value: p[k], onSet: (v) => commit(k, py(v)),
+        onClear: k === "n_ref" ? () => commit(k, "None") : undefined })) }] },
+  ];
+  const sections = [
+    { type: "section", key: "port:plane", title: "Port settings", open: true, items: section },
+    { type: "section", key: "port:input", title: "Excitation", open: true, items: drive },
+  ];
+  if (face) sections.push({ type: "section", key: "port:boundary", title: "Mode boundary",
+    open: true, items: BOUNDARY_ITEMS({ faces: MODE_FACES[face],
+      bnd: p.boundary || {}, holder: p, path: "port", allowPml: false,
+      kAxes: axes.map((a, i) => [a, i]).filter(([a]) => a !== face), commit }) });
+  return { sections };
+}
+
 // 波长：显示文本（µm）、解析、字面量。单值 = float，多值 = 升序 list。
 function wavelengthText(v) {
-  if (Array.isArray(v)) return v.map((x) => (x * 1e6).toPrecision(6)).join(", ");
+  if (Array.isArray(v)) return v.map(wavelengthText).join(", ");
+  if (typeof v === "string") return v;  // 参数表达式按原文投影，避免被当作 SI 数值换算。
   if (typeof v === "number") return (v * 1e6).toPrecision(6);
   return "";
 }
@@ -546,6 +681,8 @@ function spectrumTiming({ band, temporal, path, onBand, onTemporal,
     delay: { label: "delay", unit: "fs", kind: "time",
              hint: "extra offset after the auto-placed pulse peak; 0 = none" },
     phase: { label: "phase", unit: "rad", kind: null },
+    power: { label: "Power", unit: "W", kind: null,
+             hint: "Peak cycle-averaged incident power through this aperture (per periodic cell)" },
     amplitude: { label: "amplitude", unit: "", kind: null },
   };
   const cell = (field, value, unitKind, hint) => {
@@ -573,7 +710,7 @@ function spectrumTiming({ band, temporal, path, onBand, onTemporal,
     rows: [{ cells: specCells }],
   };
   const out = withSpectrum ? [SPECTRUM_TABLE] : [];
-  // 剩余时域键（phase/amplitude）单列一张 Temporal 表；没有就不出表
+  // 剩余时域键（phase 和激励强度）单列一张 Temporal 表；没有就不出表
   if (restKeys.length) {
     out.push({
       type: "table", caption: "Temporal",
@@ -605,7 +742,9 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
     ? s.polarization : [];
   const bound = s.use_global === true;
   const band = [s.freq_center, s.freq_bw];   /* 原始槽值（数或表达式串），显示归 spectrumTiming */
-  /* Waveform & spectrum 节：Use global 在节首；勾上时只留开关 + 提示。 */
+  /* Waveform & spectrum 节：Use global 在节首；勾上时仍可独立设置相位和激励。 */
+  const isSoft = s.type === "soft_source";
+  const drive = isSoft ? { amplitude: s.amplitude } : { power: s.power };
   const wave = [{
     type: "row", label: "Use global", controls: [{
       kind: "select", path: "source.use_global",
@@ -617,19 +756,17 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
       text: "Spectrum and timing follow the Global source setting." });
     wave.push(...spectrumTiming({
       withSpectrum: false, path: "source",
-      temporal: { phase: s.phase, amplitude: s.amplitude },
+      temporal: { phase: s.phase, ...drive },
       onTemporal: (field, v) => commit(field, py(v)),
     }));
   } else {
     wave.push(...spectrumTiming({
       band, path: "source",
-      temporal: { delay: s.delay, phase: s.phase,
-                  amplitude: s.amplitude },
+      temporal: { delay: s.delay, phase: s.phase, ...drive },
       onBand: setOneVia(addr),
       onTemporal: (field, v) => commit(field, py(v)),
     }));
   }
-  const isSoft = s.type === "soft_source";
   let general;
   if (isSoft) {
     general = [
@@ -856,8 +993,8 @@ export const FormPanel = {
     c.textContent = "";
     const panel = {
       domain: "domain", mesh: "mesh", materials: "materials",
-      geometry: "geometry", source: "source", monitor: "monitor",
-      mode: "mode",
+      geometry: "geometry", source: "source", monitor: "monitor", port: "port",
+      mode: "mode", rcwa: "rcwa",
     }[this.current];
     if (!panel) return;
 
@@ -873,9 +1010,11 @@ export const FormPanel = {
     switch (this.current) {
       case "domain": this._domain(body); break;
       case "mode": this._mode(body); break;
+      case "rcwa": this._rcwa(body); break;
       case "mesh": this._mesh(body); break;
       case "materials": this._materials(body); break;
       case "geometry": this._geometry(body); break;
+      case "port": this._port(body); break;
       case "source": this._source(body); break;
       case "monitor": this._monitor(body); break;
     }
@@ -1132,6 +1271,16 @@ export const FormPanel = {
       .find((s) => s && s.kind === "mode") || {};
     const name = sv.name || "mode";
     this.renderPage(MODE_SCHEMA(this.cfg || {}, setVia(JSON.stringify(name)), name), body);
+  },
+
+  _rcwa(body) {
+    const sv = (this.cfg.solvers || []).find((s) => s.id === this.only);
+    if (!sv || sv.kind !== "rcwa") return;
+    const wrap = el("div", "pane-body");
+    this.renderPage(RCWA_SCHEMA(sv, setVia(JSON.stringify(sv.name))), wrap);
+    const head = this._objHead("solver_rcwa", sv.name);
+    head.push(this._plotBtn("rcwa", sv.name, sv.name));
+    body.appendChild(this._card(head, wrap));
   },
 
   _mesh(body) {
@@ -1448,6 +1597,15 @@ export const FormPanel = {
       this.renderPage(GEOMETRY_SCHEMA(this.cfg || {}, setVia(JSON.stringify(addr)), g, matNames),
         inner);
       body.appendChild(this._objCard(g.type, GEO_TYPE_LABEL[g.type] || g.type, inner, g));
+    }
+  },
+
+  _port(body) {
+    for (const [p] of this._items(fdtdConfig(this.cfg).port || [])) {
+      const addr = this._fdtdName() + "." + p.name;
+      const wrap = el("div", "pane-body");
+      this.renderPage(PORT_SCHEMA(p, addr), wrap);
+      body.appendChild(this._objCard("mon_mode", "Port", wrap, p));
     }
   },
 

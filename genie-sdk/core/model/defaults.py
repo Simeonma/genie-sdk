@@ -113,15 +113,16 @@ def _source(s: dict) -> None:
     _set(s, "delay", 0.0)
     _set(s, "phase", 0.0)
     t = s.get("type")
-    _set(s, "amplitude", 1.0)
     _set(s, "center", list(DEFAULT_CENTER))
     if t == "soft_source":
+        _set(s, "amplitude", 1.0)
         _set(s, "polarization", SOFT_POLARIZATION)
         pol = s["polarization"]
         if isinstance(pol, (list, tuple)) and all(isinstance(x, (int, float, str)) for x in pol):
             s["polarization"] = [[x, 0.0] for x in pol]
         _set(s, "kind", "electric")
         return
+    _set(s, "power", 1.0)
     size = s.get("size") or ()
     normal = [a for a, v in zip("xyz", size) if v is None or (
         t == "mode" and isinstance(v, (int, float)) and v <= 0)]
@@ -142,12 +143,31 @@ def _source(s: dict) -> None:
             index = sel["index"]
             _set(sel, "n_modes", f"({index}) + 1" if isinstance(index, str) else index + 1)
 
-def _mode_section(profile: dict, axis: str) -> None:
+def _section_boundary(profile: dict, axis: str) -> None:
     raw = profile.get("boundary") or {}
     profile["boundary"] = {
         f: _boundary_face(raw.get(f), section=True) for f in FACES if f[0] != axis}
+
+def _mode_section(profile: dict, axis: str) -> None:
+    _section_boundary(profile, axis)
     _set(profile, "rotate_angle", 0.0)
     _set(profile, "rotate_radius", 0.0)
+
+def _port(port: dict, source: dict, monitor: dict) -> None:
+    _set(port, "center", list(DEFAULT_CENTER))
+    _set(port, "n_modes", DEFAULT_NMODES)
+    size = port.get("size") or ()
+    if 0 in size:
+        _section_boundary(port, "xyz"[size.index(0)])
+    drive = port.get("excitation")
+    if drive is not None:
+        _set(drive, "index", 0)
+        _set(drive, "power", 1.0)
+        _set(drive, "phase", 0.0)
+        for key, default in GLOBAL_SOURCE_DEFAULTS.items():
+            _set(drive, key, source.get(key, default))
+        # One measured frequency still needs a nonzero pulse bandwidth.
+        _set(drive, "freq_n", monitor.get("freq_n", DEFAULT_MON_N))
 
 def _band(m: dict, defaults: dict) -> None:
     _set(m, "freq_center", defaults["freq_center"])
@@ -231,6 +251,21 @@ def _fdtd(conf: dict) -> None:
     for m in conf["monitor"]:
         _monitor(m)
 
+def _rcwa(conf: dict) -> None:
+    d = conf.setdefault("domain", {})
+    _set(d, "center", list(DEFAULT_CENTER))
+    _set(d, "l1", [1e-6, 0.])
+    _set(d, "l2", [0., 1e-6])
+    _set(conf, "truncation", {"n": 10})
+    _set(conf, "z_slice_tolerance", 5e-9)
+    _set(conf, "wavelength", DEFAULT_WAVELENGTH)
+    _set(conf, "incidence", [{}])
+    for row in conf["incidence"]:
+        _set(row, "theta", 0.)
+        _set(row, "phi", 0.)
+        _set(row, "pol", "unpolarized")
+
+
 def _mode(conf: dict) -> None:
     d = conf.get("domain") or {}
     conf["domain"] = d
@@ -268,7 +303,7 @@ def _apply_global(conf: dict, global_source: dict | None,
                   *, strip: bool) -> None:
     if not isinstance(global_source, dict):
         global_source = {}
-    own = ("freq_center", "freq_bw", "delay")   # phase/amplitude 归源自己
+    own = ("freq_center", "freq_bw", "delay")   # phase 和激励强度归源自己
     for s in conf.get("source") or []:
         use = bool(s.get("use_global"))   # _source() 已定（自动或显式）
         if use:
@@ -318,8 +353,12 @@ def effective_config(conf: dict, kind: str,
     out = copy.deepcopy(conf or {})
     if kind == "mode":
         _mode(out)
+    elif kind == "rcwa":
+        _rcwa(out)
     else:
         _fdtd(out)
+        for p in out.get("port") or []:
+            _port(p, global_source or {}, global_monitor or {})
         _apply_global(out, global_source, strip=strip_authoring)
         _apply_global_monitor(out, global_monitor, global_source,
                               strip=strip_authoring)
@@ -327,7 +366,7 @@ def effective_config(conf: dict, kind: str,
 
 #: The item lists that carry ``enabled`` (solver excluded: disabling the
 #: solver would leave nothing to run).
-_ITEM_LISTS = ("materials", "geometry", "source", "monitor", "mesh")
+_ITEM_LISTS = ("materials", "geometry", "source", "monitor", "mesh", "port")
 
 def drop_disabled(payload: dict) -> dict:
     'The **payload boundary** for authoring slots (2026-11-30 站长拍;'

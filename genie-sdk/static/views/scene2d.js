@@ -1,5 +1,6 @@
 import { fdtdConfig } from "../modules/util.js";
-import { cssRgba, matAutoColor, parseHexColor, pmlExtent } from "./scene3d.js";
+import { selectObj } from "../modules/inspector.js";
+import { cssRgba, matAutoColor, parseHexColor, pmlExtent, portPlane } from "./scene3d.js";
 import { SCENE_PALETTE } from "./scene_palette.js";
 "use strict";
 
@@ -16,6 +17,8 @@ export class Scene2D {
       wireModes: ["solid", "edges"],
     };
     this._cfg = null;
+    this._portPaths = [];
+    this._selectedPort = null;
     this._yaw = Math.PI / 6;      // 绕 Y 旋转角（拖拽改）
     this._scale = 1; this._cx = 0; this._cy = 0;
     this._dirty = true;
@@ -33,7 +36,7 @@ export class Scene2D {
 
     let drag = null;
     this.canvas.addEventListener("mousedown", (e) => {
-      drag = { x: e.clientX, yaw: this._yaw };
+      drag = { x: e.clientX, y: e.clientY, yaw: this._yaw };
       this.canvas.style.cursor = "grabbing";
     });
     window.addEventListener("mousemove", (e) => {
@@ -41,7 +44,13 @@ export class Scene2D {
       this._yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
       this._dirty = true;
     });
-    window.addEventListener("mouseup", () => {
+    window.addEventListener("mouseup", (e) => {
+      if (drag && e.button === 0 && Math.hypot(e.clientX-drag.x, e.clientY-drag.y) < 4) {
+        const rect = this.canvas.getBoundingClientRect();
+        const i = this._portAt((e.clientX-rect.left) * this.canvas.width / rect.width,
+                               (e.clientY-rect.top) * this.canvas.height / rect.height);
+        if (i != null) selectObj("port", i);
+      }
       drag = null;
       this.canvas.style.cursor = "grab";
     });
@@ -259,6 +268,9 @@ export class Scene2D {
       }
     }
 
+    this._portPaths = [];
+    (conf.port || []).forEach((port, index) => this._drawPort(port, index, d));
+
     // 角落轴向指示（随 yaw 旋转）
     const ox = 46, oy = H - 40, L = 26;
     ctx.lineWidth = 1.6;
@@ -285,8 +297,55 @@ export class Scene2D {
     this.showWireframe = m !== "solid";
     this._dirty = true;
   }
-  highlightSelection() { /* 2D 视图不做选中描边 */ }
-  clearHighlight() { /* 同上 */ }
+  _drawPort(port, index, domain) {
+    const plane = portPlane(port, domain);
+    if (!plane) return;
+    const {axis, pos, t, k, col} = plane;
+    const u = (axis + 1) % 3, v = (axis + 2) % 3;
+    const ctx = this.ctx, face = new Path2D();
+    for (const [a, b] of [[-1,-1], [1,-1], [1,1], [-1,1]]) {
+      const p = pos.slice();
+      p[u] += a * t[u] / 2; p[v] += b * t[v] / 2;
+      face.lineTo(...this._proj(p));
+    }
+    face.closePath();
+    const selected = index === this._selectedPort;
+    ctx.save();
+    ctx.fillStyle = cssRgba(col, selected ? 0.32 : 0.14);
+    ctx.strokeStyle = this._cssHex(selected ? SCENE_PALETTE.HIGHLIGHT.SELECT : col);
+    ctx.lineWidth = selected ? 3 : 1.5;
+    ctx.fill(face); ctx.stroke(face);
+    const [x, y] = this._proj(pos), [dx, dy] = this._projRaw(k);
+    const angle = Math.atan2(dy, dx), arrow = new Path2D();
+    const tip = [x + 28*Math.cos(angle), y + 28*Math.sin(angle)];
+    arrow.moveTo(x, y); arrow.lineTo(...tip);
+    for (const a of [angle-.5, angle+.5]) {
+      arrow.moveTo(...tip); arrow.lineTo(tip[0] - 8*Math.cos(a), tip[1] - 8*Math.sin(a));
+    }
+    ctx.stroke(arrow);
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.font = "bold 11px ui-monospace, monospace";
+    ctx.fillText(port.name, x + 5, y - 5);
+    ctx.restore();
+    this._portPaths.push({index, face, arrow});
+  }
+
+  _portAt(x, y) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.lineWidth = 8;
+    const hit = this._portPaths.findLast(({face, arrow}) =>
+      ctx.isPointInPath(face, x, y) || ctx.isPointInStroke(face, x, y) ||
+      ctx.isPointInStroke(arrow, x, y));
+    ctx.restore();
+    return hit?.index ?? null;
+  }
+
+  highlightSelection(kind, index) {
+    this._selectedPort = kind === "port" ? index : null;
+    this._dirty = true;
+  }
+  clearHighlight() { this.highlightSelection(null, null); }
   resetCamera() { this._yaw = Math.PI / 6; if (this._d) this._fitView(); this._dirty = true; }
   takeScreenshot() {
     const link = document.createElement("a");

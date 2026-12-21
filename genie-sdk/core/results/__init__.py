@@ -13,15 +13,17 @@ import numpy as np
 from .. import archive
 from .dataset import (H5_FORMAT_PREFIX, Dataset, _DataBase,
                       axes_of, dataset_h5_bytes, make_dataset, to_dataset)
+from .rcwa import RcwaDomain, RcwaIncidence, RcwaOrder, RcwaResult, RcwaSide, read_rcwa
 from .view import dataset_view
 
 __all__ = ["H5_FORMAT_PREFIX", "SimData", "TimeResult", "FreqResult",
-           "IndexResult", "ModeResult", "ModeExpansionResult", "Dataset",
+           "IndexResult", "ModeResult", "ModeExpansionResult", "PortResult", "Dataset",
+           "RcwaDomain", "RcwaIncidence", "RcwaOrder", "RcwaResult", "RcwaSide", "read_rcwa",
            "make_dataset", "dataset_h5_bytes", "to_dataset", "axes_of",
            "dataset_view", "read_dataset_bytes",
            "read_dataset",
            "ensure_supported_format", "read_monitor", "read_modes",
-           "read_expansion", "modes_manifest", "open_result", "open_member"]
+           "read_expansion", "read_port", "modes_manifest", "open_result", "open_member"]
 
 #: Positional axis dataset names (these keys are axes; field keys are never read as axes).
 _AXES = ("x", "y", "z")
@@ -100,7 +102,11 @@ def _init_monitor(res, name, fields, ax, shape_hint, dims, units) -> None:
 # ── the three Result classes (return shapes of f.get_*; pure data containers, zero computation)────────────────
 
 class TimeResult(_DataBase):
-    'Time-domain monitor result (SI): ``.time`` in seconds;'
+    """The ``.time`` axis gives electric step times in seconds.
+
+    Use ``axes_of(result, comp)['time']`` for each component's sample times.
+    Magnetic fields precede the reference by half a solver step.
+    """
     def __init__(self, name: str, time: np.ndarray, fields: dict,
                  shape_hint=None, dims=None, coords=None, units=None,
                  **ax: Any):
@@ -114,11 +120,44 @@ class TimeResult(_DataBase):
         '该分量自己的精确采样坐标 {轴: 值}（无 = {}）。'
         return dict(self._coords.get(comp) or {})
 
+def _read_plane(group, nf):
+    """Load an optional plane spectrum while the H5 file is open."""
+    if "plane" not in group:
+        return {}
+    p = group["plane"]
+    error = f"invalid plane spectrum for {group.name!r}"
+    if not isinstance(p, h5py.Group):
+        raise ValueError(error)
+    attrs = dict(p.attrs)
+    kind = attrs.get("source_kind")
+    if (kind not in ("face", "multiple", "radiation", "port", "none")
+            or attrs.get("flux_unit") != "J/Hz"
+            or attrs.get("plane_axis") not in (0, 1, 2)
+            or "plane_position" not in attrs):
+        raise ValueError(f"{error}: missing or inconsistent metadata")
+    ratios = {"source_flux", "transmission", "valid"}
+    expected = ratios if kind == "face" else set()
+    if "flux" not in p or (ratios.intersection(p) != expected):
+        raise ValueError(f"{error}: inconsistent datasets for source kind {kind!r}")
+    data = {}
+    for key in expected | {"flux"}:
+        ds = p[key]
+        if (not isinstance(ds, h5py.Dataset) or ds.shape != (nf,)
+                or ds.dtype.kind != ("b" if key == "valid" else "f")):
+            raise ValueError(f"{error}: check the frequency axis and dtype of {key!r}")
+        data[key] = ds[()]
+    if kind == "face":
+        data["transmission"] = np.ma.array(data["transmission"], mask=~data["valid"])
+    data["plane_attrs"] = attrs
+    return data
+
+
 class FreqResult(_DataBase):
-    'Frequency-domain monitor result (SI): ``.freqs`` in hertz;'
+    """Native Yee DFT samples and, where recorded, a signed plane spectrum."""
     def __init__(self, name: str, freqs: np.ndarray, fields: dict,
                  shape_hint=None, dims=None, coords=None, units=None,
-                 **ax: Any):
+                 plane=None, **ax: Any):
+        self._plane = plane
         self.freqs = freqs
         self.n_freqs = int(np.size(freqs))
         self.n_positions = _n_positions(fields)
@@ -128,6 +167,39 @@ class FreqResult(_DataBase):
     def coords(self, comp: str) -> dict:
         '该分量自己的精确采样坐标 {轴: 值}（无 = {}）。'
         return dict(self._coords.get(comp) or {})
+
+    def _plane_member(self, key):
+        if not self._plane:
+            raise ValueError(
+                f"monitor {self.name!r} has no plane spectrum in this result. "
+                "Record a frequency plane with all tangential E and H components "
+                "and both neighboring E layers available, then rerun.")
+        if key not in self._plane:
+            raise ValueError(
+                f"{key} needs a single plane-wave, Gaussian or mode source. "
+                "Use flux for the signed net spectrum.")
+        return self._plane[key]
+
+    @property
+    def plane_attrs(self):
+        return self._plane_member("plane_attrs")
+
+    @property
+    def flux(self):
+        return self._plane_member("flux")
+
+    @property
+    def source_flux(self):
+        return self._plane_member("source_flux")
+
+    @property
+    def transmission(self):
+        return self._plane_member("transmission")
+
+    @property
+    def valid(self):
+        return self._plane_member("valid")
+
 
 class IndexResult(_DataBase):
     'Index monitor result: ``.eps`` / ``.mu`` per-cell point cloud + the per-cell x/y/z coordinates (dims = ``["cell"]``，h5 /3)。'
@@ -274,8 +346,11 @@ def read_monitor(h5, domain: str, name: str | None = None):
         if axis not in shared:
             raise RuntimeError(
                 f"{word} monitor {name!r} has no {axis!r} axis dataset")
-        return cls(name, shared[axis], fields, shape_hint=hint,
-                   dims=dims_map, coords=comp_axes, units=units, **nominal)
+        kwargs = dict(shape_hint=hint, dims=dims_map, coords=comp_axes,
+                      units=units, **nominal)
+        if domain == "f":
+            kwargs["plane"] = _read_plane(grp, shared[axis].size)
+        return cls(name, shared[axis], fields, **kwargs)
     return IndexResult(name, fields, shape_hint=hint,
                        dims=dims_map, units=units, **shared)
 
@@ -306,7 +381,8 @@ def read_dataset(h5, name: str | None = None) -> Dataset:
     dims_map = {k: list(v) for k, v in (man.get("dims") or {}).items()}
     comp_axes = _comp_axes(grp)
     units = _attr_dict(grp.attrs.get("units"), {})
-    return Dataset(fields, dims_map, comp_axes, units, name=str(group))
+    labels = _attr_dict(grp.attrs.get("labels"), {})
+    return Dataset(fields, dims_map, comp_axes, units, name=str(group), labels=labels)
 
 def read_dataset_bytes(blob: bytes, name: str | None = None) -> Dataset:
     "One analysis member's **raw bytes** → ``Dataset`` (the same /3 parser; the sweep reads point documents with this)."
@@ -411,6 +487,44 @@ class ModeSweepResult:
                 f"modes_per_lambda={ns} sorted_by={self.sorted_by!r}>")
 
 # ── SimData (lazy wrapper over h5)───────────────────────────────────────────
+
+@dataclass(frozen=True)
+class PortResult:
+    """One output block of a scattering column, indexed by frequency and mode."""
+    freqs: np.ndarray
+    neff: np.ndarray
+    a: np.ndarray
+    b: np.ndarray
+    s: np.ma.MaskedArray
+    valid: np.ndarray
+    flux: np.ndarray
+    residual: np.ndarray
+    input_port: str
+    input_mode: int
+    attrs: dict
+
+
+def read_port(h5, name: str) -> PortResult:
+    """Read kernel amplitudes and the S column, masking undefined ratios."""
+    root = h5.get("ports")
+    if not name or "/" in name or root is None or name not in root:
+        raise KeyError(f"no modal port {name!r} in this result")
+    g = root[name]
+    keys = ("freqs", "neff", "a", "b", "s", "valid", "flux", "residual")
+    if not all(k in g for k in keys):
+        raise ValueError(f"port {name!r}: incomplete result datasets")
+    d = {k: np.asarray(g[k][()]) for k in keys}
+    nf = d["freqs"].size
+    shape = d["a"].shape
+    if (not nf or len(shape) != 2 or shape[0] != nf or not shape[1]
+            or any(d[k].shape != shape for k in ("neff", "b", "s"))
+            or any(d[k].shape != (nf,) for k in ("freqs", "valid", "flux", "residual"))
+            or d["valid"].dtype.kind != "b"):
+        raise ValueError(f"port {name!r}: inconsistent frequency or mode axes")
+    d["s"] = np.ma.array(d["s"], mask=np.broadcast_to(~d["valid"][:, None], shape))
+    return PortResult(**d, input_port=str(g.attrs["input_port"]),
+                      input_mode=int(g.attrs["input_mode"]), attrs=dict(g.attrs))
+
 
 @dataclass
 class ModeExpansionResult:
@@ -546,6 +660,18 @@ class SimData:
     def get_modes(self) -> ModeSweepResult:
         'mode 结果 → ModeSweepResult（与 get_time/get_freq/get_index 同一条 eager 解析路径）。单 λ 结果 = 只含一个元素；没有第二个人口、也没有 "单 λ 结果类型"。'
         return read_modes(self._f)
+
+    def get_rcwa(self) -> RcwaResult:
+        """Read the RCWA spectra and diffraction data before this file closes."""
+        return read_rcwa(self._f)
+
+    @property
+    def ports(self) -> list[str]:
+        return [k for k, g in self._f.get("ports", {}).items()
+                if isinstance(g, h5py.Group) and "input_port" in g.attrs]
+
+    def get_port(self, name: str) -> PortResult:
+        return read_port(self._f, name)
 
     def get_expansion(self, name: str | None = None) -> ModeExpansionResult:
         'Kernel-written mode-expansion result (``/mode_expansion/<name>``).'

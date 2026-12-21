@@ -228,9 +228,9 @@ Dock.init();
   setLabel();
 })();
 (() => {
-  const TABS = ["file", "view", "design", "fdtd", "mode"];
   const KEY = "genie.tab.v1";
   const tabs = [...document.querySelectorAll(".app-tab")];
+  const TABS = tabs.map((t) => t.dataset.page);
   const pages = new Map(TABS.map((k) => [k, document.getElementById("page-" + k)]));
   let current = null;
   const activate = (name, focus) => {
@@ -249,11 +249,12 @@ Dock.init();
   };
   for (const t of tabs) t.addEventListener("click", () => activate(t.dataset.page));
   document.getElementById("tab-bar")?.addEventListener("keydown", (e) => {
-    const i = TABS.indexOf(current);
-    if (e.key === "ArrowRight") { e.preventDefault(); activate(TABS[(i + 1) % TABS.length], true); }
-    else if (e.key === "ArrowLeft") { e.preventDefault(); activate(TABS[(i - 1 + TABS.length) % TABS.length], true); }
-    else if (e.key === "Home") { e.preventDefault(); activate(TABS[0], true); }
-    else if (e.key === "End") { e.preventDefault(); activate(TABS[TABS.length - 1], true); }
+    const shown = tabs.filter((t) => !t.hidden).map((t) => t.dataset.page);
+    const i = shown.indexOf(current);
+    if (e.key === "ArrowRight") { e.preventDefault(); activate(shown[(i + 1) % shown.length], true); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); activate(shown[(i - 1 + shown.length) % shown.length], true); }
+    else if (e.key === "Home") { e.preventDefault(); activate(shown[0], true); }
+    else if (e.key === "End") { e.preventDefault(); activate(shown[shown.length - 1], true); }
   });
   let saved = null;
   try { saved = localStorage.getItem(KEY); } catch {}

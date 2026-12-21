@@ -92,7 +92,7 @@ export function requestEdit() {
 
 const RUN_TOOLBAR_BOXES = ["tb-file-box", "tb-mat-box", "tb-geo-box",
   "tb-solver-box", "tb-study-box", "tb-mesh-box", "tb-src-box",
-  "tb-mon-box", "tb-run-box", "tb-fdtd-run-box", "tb-mode-run-box"];
+  "tb-mon-box", "tb-run-box", "tb-fdtd-run-box", "tb-mode-run-box", "tb-rcwa-run-box"];
 const RUN_LOCK_IDS = ["file-new-btn", "file-open-btn", "file-save-btn",
   "file-saveas-btn", "file-setdir-btn", "script-open-btn",
   "script-save-btn", "script-saveas-btn", "term-reset"];

@@ -6,7 +6,7 @@ import inspect
 import json
 from typing import Any, Optional, Union, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict, create_model
+from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator
 
 from genie_protocol import _wire
 
@@ -113,6 +113,36 @@ for _cls in _ordered():
     if _cls is _wire.SoftSourceSpec:
         fields["polarization"] = (_draftify(Union[list[float], list[list[float]]]), None)
     DRAFT_OF[_cls] = create_model(_name, __base__=_DraftBase, **fields)
+
+class RcwaDraft(_DraftBase):
+    """Keep the user's truncation and z tolerance together until point evaluation."""
+    domain: DRAFT_OF[_wire.RcwaDomainSpec] = Field(default_factory=DRAFT_OF[_wire.RcwaDomainSpec])
+    wavelength: _draftify(_wire.RcwaConfigSpec.model_fields["wavelength"].annotation) = None
+    incidence: Optional[list[DRAFT_OF[_wire.RcwaIncidenceSpec]]] = None
+    truncation: Optional[dict[str, Union[int, str]]] = None
+    z_slice_tolerance: Optional[Union[float, str]] = None
+
+    @field_validator("truncation", mode="before")
+    @classmethod
+    def _orders(cls, v):
+        if v is None:
+            return v
+        if not isinstance(v, dict) or v.keys() not in ({"n"}, {"n1", "n2"}):
+            raise ValueError("truncation requires n or both n1 and n2")
+        for key, value in v.items():
+            if isinstance(value, str):
+                continue
+            if isinstance(value, bool) or not isinstance(value, int) or value < (1 if key == "n" else 0):
+                raise ValueError("truncation requires integer n >= 1 or n1, n2 >= 0")
+        return v
+
+    @field_validator("z_slice_tolerance", mode="before")
+    @classmethod
+    def _tolerance(cls, v):
+        if isinstance(v, bool):
+            raise ValueError("z_slice_tolerance must be a positive length")
+        return v
+
 
 def to_wire(value: Any) -> Any:
     'Promotion: draft value → wire-format dict (**Nones stripped**, recursive); raw dicts pass through the same recursion (a bare dict assigned per-key into …'

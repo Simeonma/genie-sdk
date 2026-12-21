@@ -124,7 +124,7 @@ def _eval_slot(expr: str, path, env, expr_at) -> float:
     expr_at[tuple(path)] = expr
     return v
 
-def resolve_parameters_detailed(raw: dict) -> tuple[dict, dict]:
+def resolve_parameters_detailed(raw: dict, *, for_view=False) -> tuple[dict, dict]:
     'The internal form of resolve_parameters: additionally returns {path-segment tuple: original expression text} (used by the second stage of the two-stage …'
     from genie_protocol._wire import _CONFIG_OF
 
@@ -151,14 +151,29 @@ def resolve_parameters_detailed(raw: dict) -> tuple[dict, dict]:
         out["config"] = _resolve_value(spec, out["config"],
                                        ["config"], table, expr_at)
     _resolve_value(SimConfig, out, [], table, expr_at)
+    conf = out.get("config")
+    if solver == "rcwa" and isinstance(conf, dict) and "truncation" in conf:
+        # Sweep substitutions can change both the body and the partition.
+        # Resolve the authoring fields here, before discarding them on submission.
+        orders = _resolve_value(dict[str, int], conf["truncation"],
+                                ["config", "truncation"], table, expr_at)
+        tol = _resolve_value(float, conf["z_slice_tolerance"],
+                             ["config", "z_slice_tolerance"], table, expr_at)
+        if for_view:
+            conf.update(truncation=orders, z_slice_tolerance=tol)
+        else:
+            from ..model.rcwa import z_cuts
+            del conf["truncation"], conf["z_slice_tolerance"]
+            conf.update(orders)
+            conf["z_cuts"] = z_cuts(model.get("geometry"), tol)
     if solver == "fdtd" and expr_at and isinstance(out.get("config"), dict):
         from ..model.defaults import resolve_bands
         resolve_bands(out["config"], expr_at)
     return out, expr_at
 
-def resolve_parameters(raw: dict) -> dict:
+def resolve_parameters(raw: dict, *, for_view=False) -> dict:
     'COMSOL-style parameter substitution: topological evaluation of the parameters section → expression-slot evaluation over all numeric fields.'
-    return resolve_parameters_detailed(raw)[0]
+    return resolve_parameters_detailed(raw, for_view=for_view)[0]
 
 def check_raw_param_keys(data: dict) -> None:
     'Upfront check of parameter key names (intercept before evaluation — an expression with a bad name is not worth evaluating).'

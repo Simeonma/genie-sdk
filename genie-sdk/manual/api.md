@@ -60,7 +60,7 @@ variations: other object kinds, other reads, more automation.
 ## 2. The five rules
 
 **1. One document, two truths.** The *model* (your configuration:
-solvers, geometry, materials, sources, monitors) is live in memory and
+solvers, geometry, materials, sources, monitors, ports) is live in memory and
 yours to edit. The *results* (field arrays, mode lists, analysis
 outputs) were computed by the kernel, live in the `.gensim` file, and
 are read-only — attached to the very objects that produced them.
@@ -153,9 +153,66 @@ once those monitors exist in your model (the minimal script only has
 Result members per object kind are tabulated in §5.3; the return
 objects in §5.4. Reading before anything ran — or after a new
 submission invalidated the old batch — says so in one plain sentence.
-Derived numbers (transmission, Q) are deliberately not computed for
-you: `numpy` on the raw arrays, or an analysis recipe (§4.3) that
-travels with the document.
+For custom quantities such as a cavity's quality factor, use NumPy or an
+analysis recipe (§4.3) that travels with the document.
+
+#### 3.4.1 Signed transmission through a plane
+
+Start in a fresh document. A pulse travels along −z through an empty
+periodic cell. Its signed transmission should be close to −1 near the
+carrier. The sign always follows the positive coordinate axis of the
+monitor, regardless of which way the source points. The 12 µm path takes
+about 40 fs. The 120 fs run captures the pulse before any reflection from
+the far end can return.
+
+```python
+genie.add_solver(name="fdtd", type="fdtd")
+bc = {side: dict(kind="periodic") for side in ("x_min", "x_max", "y_min", "y_max")}
+for side in ("z_min", "z_max"):
+    bc[side] = dict(kind="pml", layers=12, kappa_max=1., order=3, reflection=1e-8)
+genie.set("fdtd", size=(240e-9, 240e-9, 40e-6), dx=20e-9, cfl=0.9,
+          total_time=120e-15, auto_shutoff=0., boundary=bc)
+genie.set("global_source", freq_center=200e12, freq_bw=100e12, delay=0.)
+genie.fdtd.add_source(name="src", type="plane_wave")
+genie.set("fdtd.src", center=(0., 0., 6e-6), propagation_axis="z",
+          direction="-", power=1.)
+genie.fdtd.add_monitor(name="tr", type="freq")
+genie.set("fdtd.tr", center=(0., 0., -6e-6), size=(None, None, 0.),
+          field="all", freq_center=200e12, freq_bw=30e12, freq_n=5)
+genie.run_fdtd()
+r = genie.get("fdtd.tr", "result")
+T = genie.get("fdtd.tr", "transmission")
+freqs, signed_T = r.freqs[r.valid], T[r.valid]
+```
+
+The one zero in `size` sets the plane normal. Record both tangential E
+and both tangential H components. `field="all"` includes all four. The
+solver integrates their net flow on one grid edge (§4.5). No mode
+expansion or reference run is required.
+
+- `r.flux` is the signed pulse energy spectrum through the plane in J/Hz.
+  Waves crossing in opposite directions contribute with opposite signs.
+- With a single plane wave, Gaussian beam or mode source, `r.source_flux`
+  is the incident spectrum in J/Hz, positive along the launch direction.
+  `r.transmission` divides the net flux by this incident spectrum. A
+  reflection on the same plane also affects this ratio. For separate
+  incident and outgoing waves use modal ports (§4.5.1).
+- `r.valid` marks the usable frequencies. The transmission array masks
+  rows with an unresolved incident spectrum or incomplete recording.
+  The incident power must exceed about 1.19 × 10⁻⁷ of its peak across
+  the requested frequencies and the source carrier, even for a single bin.
+  The source spectrum covers the emitted pulse even when a monitor
+  selects only a later arrival. The ratio then describes that time window.
+- `r.plane_attrs` includes `plane_axis` (0, 1 or 2), `plane_position` in
+  meters, `source_kind`, `source_name`, `dt_s` and the recorded step
+  interval `[window_start, window_stop)`. Check `windowed`, `early_stop`,
+  `source_complete` and `window_complete` when diagnosing a result.
+  A complete recording can still miss a late pulse. Check the time trace.
+
+Multiple sources, soft sources and port excitations give a net flux on
+ordinary planes. They have no default `source_flux`, `transmission` or
+`valid` there. Results without the recorded plane spectrum still provide
+their native fields. Rerun with a suitable monitor for the derived data.
 
 ### 3.5 Run again with a change
 
@@ -167,7 +224,7 @@ jid = genie.run_fdtd()
 
 After a run the document holds a **result bound to the model**: while that
 binding lasts, model writes (`set` / `add_*` / `remove` on geometry,
-materials, sources, monitors, solver fields, `build_fdtd(auto_grid=True)`)
+materials, sources, monitors, ports, solver fields, `build_fdtd(auto_grid=True)`)
 are refused with "results are bound to the model — call
 `genie.switch_to_edit() first`" — reading (`get`) and analysis verbs stay
 open. `switch_to_edit()` releases the binding (the results stay on disk)
@@ -437,6 +494,140 @@ expansion and a mode source use PEC on omitted transverse edges. A reference
 takes its settings from the named mode solver. Set periodic edges explicitly
 when reproducing an older periodic mode-source calculation.
 
+A frequency plane selects whole cells by their centers along both transverse
+axes. Its effective edges can move when the mesh changes. On a 20 nm grid
+with an edge at zero, a centered 185 nm window selects ten cells and spans
+200 nm. The expansion reports the selected edges and takes the positive
+coordinate direction as the normal. Its net flux counts backward waves
+with a negative sign.
+
+Each component uses its own Yee positions. For example, on a z-normal
+window of 9 × 7 cells inside the domain, Ex and Hy each have 10 x-edge
+samples and 7 y-centers. Ey and Hx each have 9 x-centers and 8 y-edge
+samples. Read each field with its own axes from `result.coords("Ex")` or
+the corresponding component name. A full periodic span uses the first
+edge once. A smaller window reaching the upper periodic boundary uses the
+image of the global first edge, including the Bloch phase.
+
+Time and frequency results keep the original Yee samples and component
+coordinates. The plain monitor's `.flux` (§3.4.1) has units J/Hz. A mode
+expansion with `.source_norm` reports `.flux` divided by that normalization
+in the solver's raw DFT convention. Use the plain monitor for SI spectra.
+
+For net flux and mode expansion, the solver uses the grid edge selected
+along the plane normal (`e.attrs["plane_position"]` in meters). It keeps
+the tangential H there and linearly interpolates each tangential E from
+the two neighboring centers. For example, if the centers are 10 nm below
+and 20 nm above the plane, the weights are 2/3 below and 1/3 above.
+The raw plane result contains only the nearest E layer. To reproduce
+the integral from recorded fields, also record a volume spanning both
+centers and use each component's coordinates.
+
+The solver uses the same rule across a periodic seam, applying the Bloch
+phase only to samples taken from a periodic image. It applies no cosine
+correction.
+
+At a nonperiodic boundary with an E sample missing on one side, you can
+still record raw fields. Flux and mode expansion require both sides and
+raise an error there. Move the plane inward to an edge with both neighbors.
+
+#### 4.5.1 Modal ports
+
+**Development version, unreleased.** One FDTD run excites one mode at
+one port. Reading the outgoing modes at every port gives one column of
+the scattering matrix. Start with a fresh document for this example of
+an empty rectangular guide with conducting side walls and absorbing ends.
+
+```python
+genie.add_solver(name="fdtd", type="fdtd")
+pml = dict(kind="pml", layers=12, kappa_max=1., order=3, reflection=1e-8)
+genie.set("fdtd", size=(1.2e-6, 560e-9, 32e-6), dx=40e-9, cfl=0.9,
+          total_time=134e-15, auto_shutoff=0., boundary={"z_min": pml, "z_max": pml})
+drive = dict(index=0, power=1., phase=0.65, delay=0.,
+             freq_center=200e12, freq_bw=40e12, freq_n=3)
+genie.fdtd.add_port(name="p1")
+genie.set("fdtd.p1", center=(0., 0., -800e-9), size=(None, None, 0.),
+          direction="+", n_modes=1, excitation=drive)
+genie.fdtd.add_port(name="p2")
+genie.set("fdtd.p2", center=(0., 0., 800e-9), size=(None, None, 0.),
+          direction="-", n_modes=1)
+genie.run_fdtd()
+
+p2 = genie.get("fdtd.p2", "result")
+ok = p2.valid
+freqs = p2.freqs[ok]
+s11 = genie.get("fdtd.p1", "s")[ok, 0]
+s21 = p2.s[ok, 0]
+R, T = abs(s11)**2, abs(s21)**2
+```
+
+**Placement.** The zero in `size` sets the normal axis. Each transverse
+span can cover the physical domain (`None`) or a positive window in meters.
+Place the entire window in a straight, uniform, lossless lead. If the
+lead is anisotropic, its material tensors must have no coupling between
+axial and transverse components. Choose nondegenerate propagating modes
+that remain orthogonal on the window across the measurement band.
+The four transverse `boundary` edges apply to the mode calculation.
+Omitted edges are perfect electric conductors (PEC). PML is allowed
+on the FDTD domain only. Rotated ports are unsupported.
+
+`direction` points **into** the device along the normal. Here p1 looks
+toward +z and p2 toward −z. The normal coordinate of `center` selects
+the measurement plane on a grid edge. Leave room on both sides for the
+neighboring Yee samples.
+
+The mesh can be nonuniform. At the driven port, the solver searches
+outward from the measurement plane, opposite to `direction`. It leaves
+at least two whole cells between that plane and the launch cell. On a
+uniform mesh the nearest launch center is 2.5 cell widths away.
+
+The source applies one correction at the cell center for tangential E
+and one at the upstream edge for tangential H. The two cells sharing
+that edge must have equal widths along the normal. The solver selects
+the first suitable location in the straight lead before the PML. The
+source must also clear all port measurement planes. If no location
+fits, extend the lead or add a locally uniform section to the mesh.
+
+Read the actual measurement coordinate in meters from
+`p2.attrs["plane_position"]`. In this example p1 is driven, so
+`genie.get("fdtd.p1", "result").attrs["source_position"]` gives the
+launch coordinate.
+
+**Excitation.** Exactly one enabled port has an `excitation` dictionary.
+Use `{}` for defaults or `None` for a receiving port. Disable ordinary
+sources in a port run. Ordinary monitors may coexist with ports. The
+monitor name `ports` is reserved in these runs.
+
+- `n_modes` gives the number of modes per port (default 1). The optional
+  `n_ref` sets the mode search index. The driven `index` starts at 0 and
+  must be less than that port's `n_modes`.
+- `power` sets the nominal incident power in watts (default 1), `phase`
+  is in radians (default 0), and `delay` is in seconds. Missing
+  `freq_center`, `freq_bw` and `delay` come from `global_source`.
+- All ports sample the same frequencies in Hz. Set `freq_n=1` for the
+  center only, or choose a larger odd count covering
+  `freq_center ± freq_bw/2`. Keep the pulse bandwidth and lower frequency
+  positive. The default count comes from `global_monitor.freq_n`.
+
+**Reading a column.** Arrays `a` (inward wave), `b` (outward wave) and
+`s` (complex scattering coefficient) have shape `(frequency, mode)`.
+Each `s` divides the outgoing amplitude by the **measured** inward
+amplitude of the driven mode at its measurement plane. Rows with an
+unresolved denominator have `valid=False` and are masked in `s`.
+Here R and T are the reflected and transmitted power fractions in mode 0.
+The sign of `flux` follows the positive coordinate axis at either port.
+`residual` is that signed flux minus the flux carried by the selected modes.
+
+For the reverse column, keep the same directions and move the excitation.
+
+```python
+genie.switch_to_edit()
+genie.set("fdtd.p1", excitation=None)
+genie.set("fdtd.p2", excitation=drive)
+genie.run_fdtd()
+s12 = genie.get("fdtd.p1", "s")[:, 0]
+```
+
 ### 4.6 Global source and global monitor
 
 Shared excitation / shared measurement spectrum, held once at document
@@ -449,9 +640,17 @@ genie.set("global_monitor", spectrum_from_source=False,
 ```
 
 `global_source` carries the genuinely shared trio — `freq_center`,
-`freq_bw`, `delay`. `phase` and `amplitude` stay on each source (they are
-what distinguishes one source from another, e.g. the two halves of a
-circular pair). Phase is in radians. A plane wave with one null size slot
+`freq_bw`, `delay`. Each source has its own `phase` (rad). Plane waves, Gaussian
+beams and mode sources use `power` (W, positive, default 1). This is the
+nominal peak cycle-averaged incident power through the injection aperture,
+per cell for periodic simulations. The pulse envelope has unit peak.
+For example, `power=0.001` sets 1 mW. Doubling power multiplies the fields
+by √2. At fixed power, changing the illuminated area or incidence angle can
+change the field strength. Use a phase shift of π for a sign flip.
+Only soft sources use `amplitude`. Old amplitude values on plane, beam and
+mode sources have no general conversion to watts. Specify the intended power.
+
+A plane wave with one null size slot
 propagates along that axis. Specify `propagation_axis` for other orientations
 when the aperture leaves the normal ambiguous (default `"z"`). A soft source
 accepts three real components or three complex `[real, imaginary]` pairs.
@@ -477,7 +676,7 @@ Multiple samples require positive bandwidth. The default is 201 samples.
 
 ### 4.7 Enabling and disabling objects
 
-Every geometry, material, source, monitor and mesh takes an `enabled`
+Every geometry, material, source, monitor, port and mesh takes an `enabled`
 field — the on/off switch, not a delete:
 
 ```python
@@ -513,14 +712,79 @@ wavelength, growth 1.2); tune them by hand-filling the tables. The
 report is kept on the document's run history (kind `build`). Needs the
 gateway (offline users: hand-fill `dx` or the tables). fdtd only.
 
+### 4.9 RCWA for periodic structures
+
+Start in a new document. Define the unit cell with two in-plane vectors
+in metres. The structure repeats in both directions, with vacuum above
+and below it. Light enters from the top.
+
+```python
+genie.add_solver(name="rcwa", type="rcwa")
+genie.add_material(name="si", type="const")
+genie.set("material.si", eps=12.0)
+genie.add_geometry(name="rod", type="cylinder")
+genie.set("geometry.rod", material="si", center=(0, 0, 0),
+          radius=200e-9, height=500e-9, priority=1)
+genie.set("rcwa", center=(0, 0, 0), l1=(1e-6, 0), l2=(0, 1e-6),
+          truncation={"n": 10}, z_slice_tolerance=5e-9,
+          wavelength=[1.5e-6, 1.55e-6, 1.6e-6],
+          incidence=[{"theta": 0, "phi": 0, "pol": "s"},
+                     {"theta": 30, "phi": 0, "pol": "p"}])
+jid = genie.run_rcwa()
+r = genie.get("rcwa", "result")
+print(r.R[:, 0], r.T[:, 0], r.A[:, 0])
+first = r.order(1, 0)
+print(first.propagating, first.T)
+print(first.transmission.jones[..., 1, 0])  # s input to p output
+```
+
+- `center` sets the cell centre, with z fixed at zero. The vectors can
+  be oblique. The default is a 1 µm square centred at the origin.
+  Higher `priority` wins in an overlap.
+- `truncation={"n": 10}` (default) selects a disk of reciprocal vectors
+  with radius 2π times the positive integer `n` divided by the square
+  root of the cell area. A square cell at `n=10` keeps 317 orders.
+  For separate limits on the two reciprocal axes, use
+  `genie.set("rcwa", truncation={"n1": 10, "n2": 10})` before running.
+  This keeps 441 orders. Either limit may be zero. Each assignment
+  replaces the complete selection. Check `len(r.orders)` after the run.
+- The SDK builds the stack from the enabled geometry at each sweep
+  point. Flat extrusions keep their exact end faces. A sphere is split
+  at its equator and refined until each midpoint section meets the
+  radial error tolerance. Tilted sections use projected face heights
+  and a conservative half-layer thickness bound. `z_slice_tolerance`
+  is in metres (default 5 nm). Inspect `r.z_cuts` to see the actual
+  partition. Check convergence by changing the tolerance and the
+  truncation separately.
+- `wavelength` accepts a positive length or an increasing list in metres
+  (default 1.55 µm). Each `incidence` row uses angles in degrees.
+  `theta` goes from normal incidence up to, but excluding, 90°.
+  `phi` starts at +x. `pol` accepts `s`, `p`, `x`, `y` or `unpolarized`.
+  The default is one unpolarized row at normal incidence.
+- `R`, `T` and `A` use wavelength × incidence, including singleton axes.
+  `R_orders` and `T_orders` add the order axis. `order(m, n)` selects by
+  integer indices. Evanescent orders have zero normal power and undefined
+  angles. Each side exposes `jones` and `efficiency` with output then
+  input axes in s,p order. `amplitude`, `phase` (radians) and `power`
+  describe the chosen input. Unpolarized light has no single complex
+  amplitude or phase. Field phases use exp(−iωt), the cell centre in xy,
+  the top face for reflection and the bottom face for transmission.
+
+Select the solver in Studio and use **Plot**. An analysis can return
+`r` or `r.order(0, 0)` directly to store the spectra with labelled axes.
+For a sweep, `sw.get("rcwa")` stacks matching spectra. If the retained
+orders differ, select a common order in an analysis before stacking.
+For a named instance use the same name in `run_rcwa("probe")` and
+`get("probe", "result")`.
+
 ## 5. Reference
 
 ### 5.1 Addresses
 
 ```
 <family>.<name>       top-level objects
-fdtd / mode           a solver itself
-<solver>.<name>       the solver's children (sources, monitors, meshes
+fdtd / mode / rcwa    a solver itself
+<solver>.<name>       the solver's children (sources, monitors, ports, meshes
                       — one shared namespace per solver)
 global_source / global_monitor    document-level singletons
 ```
@@ -546,17 +810,20 @@ global_source / global_monitor    document-level singletons
 | `add_analysis(name=None)` | — (None → auto-numbered) |
 | `add_structure(name=None)` | — (None → auto-numbered; script + inputs via `set`) |
 | `add_sweep(name)` | — |
-| `add_solver(name=None, type=None)` | fdtd \| mode |
+| `add_solver(name=None, type=None)` | fdtd \| mode \| rcwa |
 | `<solver>.add_source(name, type)` | plane_wave \| soft_source \| gaussian_beam \| mode |
 | `<solver>.add_monitor(name, type)` | time \| freq \| index |
+| `<solver>.add_port(name)` | FDTD modal port (§4.5.1) |
 | `<solver>.add_mesh(name)` | — |
 
 ### 5.3 Result members (the second table of `get`)
 
 | object | members |
 |---|---|
-| monitor | `result` (whole object); `expansion` (if mode expansion was set); field components (`Ex`…`Hz`, `eps`, `mu`); axes (`freqs`, `time`, `x`, `y`, `z`); scalar facts (`n_freqs`, `n_samples`, `shape`) |
+| monitor | `result` (whole object); `expansion` (if mode expansion was set); field components (`Ex`…`Hz`, `eps`, `mu`); axes (`freqs`, `time`, `x`, `y`, `z`); scalar facts (`n_freqs`, `n_samples`, `shape`). Frequency planes can also provide `flux`, `plane_attrs`, `source_flux`, `transmission` and `valid` (§3.4.1) |
+| RCWA solver | `result` → RcwaResult (§4.9) |
 | mode solver | `modes` → the ModeSweepResult container |
+| modal port | `result` → PortResult, or any of its fields listed below |
 | analysis | `output` → the Dataset stored in `analysis/<name>.h5` (the same `/3` container as monitor results) |
 
 Config fields answer first; a miss on both tables lists both menus.
@@ -565,13 +832,46 @@ Config fields answer first; a miss on both tables lists both menus.
 
 | object (returned by) | fields |
 |---|---|
-| freq result (`get(mon, "result")`) | `.freqs`, `.fields {component: **true dims** `(n_f, *spatial)`}`, `.dims {component: [axis, ...]}`, `.coords(comp) {axis: exact Yee values}`, `.units`, `.x/.y/.z` (nominal, first component), `.shape` ("point"/"line"/"surface"/"volume"), `.n_freqs`, `.n_positions` |
-| time result | `.time` (s), `.fields` (true dims `(n_t, *spatial)`), `.dims`, `.coords(comp)`, `.units`, `.n_samples`, `.x/.y/.z`, `.shape` |
+| freq result (`get(mon, "result")`) | `.freqs`, `.fields {component: **true dims** `(n_f, *spatial)`}`, `.dims {component: [axis, ...]}`, `.coords(comp) {axis: exact Yee values}`, `.units`, `.x/.y/.z` (nominal, first component), `.shape` ("point"/"line"/"surface"/"volume"), `.n_freqs`, `.n_positions`. For a measured plane, `.flux` and `.plane_attrs`. With one face source, `.source_flux`, masked `.transmission` and `.valid` |
+| time result | `.time` (electric reference in s), `.fields` (true dims `(n_t, *spatial)`), `.dims`, `.coords(comp)`, `.units`, `.n_samples`, `.x/.y/.z`, `.shape` |
 | index result | `.eps`, `.mu` (per-cell), `.x/.y/.z` per-cell coordinates, `.comps()` |
+| `RcwaResult` (`get("rcwa", "result")`) | `.wavelengths`, `.incidences`, `.domain`, `.z_cuts`, `.layer_thickness`, `.orders`, `.R`, `.T`, `.A`, `.R_orders`, `.T_orders`, `.order(m, n)`, `.reflection`, `.transmission` (§4.9) |
 | `ModeSweepResult` (`get(mode, "modes")`) | `.wavelengths`, `.n_lambdas`, `.sorted_by`, `len`/`[i]`/iterate → per-λ entries |
 | per-λ mode entry | `.neff (n,)`, `.fields {component: (n, N1, N2)}` (delivery frame, unit-power), `.coords`, `.wavelength`, `.modes[i]` (one mode: `.neff` scalar, `.fields`), `.delivery` / `.cross_section` (frames with edges + transform) |
 | `ModeExpansionResult` (`get(mon, "expansion")`) | `.freqs`, `.wavelengths`, `.neff`, `.amplitudes`, `.powers`, `.fractions`, `.residual`, `.flux`, `.source_norm`, `.attrs` |
+| `PortResult` (`get(port, "result")`) | `.freqs`, `.neff`, `.a`, `.b`, `.s`, `.valid`, `.flux`, `.residual`, `.input_port`, `.input_mode`, `.attrs` |
 | analysis output (`get(analysis, "output")`) | the `Dataset`: `.fields {quantity: array}`, `.dims {quantity: [axis, ...]}`, `.coords(quantity) {axis: values}`, `.units` — the same surface as a monitor result |
+
+#### Sample times and frequency-domain phase
+
+At the start of solver step `n`, the electric field is at `n * dt` and the
+magnetic field is at `(n - 0.5) * dt`. The shared `.time` array gives the
+electric reference even for a magnetic-only monitor. Use the component's
+own times when plotting or transforming a field. The half step always
+uses the solver's `dt`, even when the monitor records every eighth step.
+
+For a point monitor named `pt` that records `Hy` at every step, this
+reproduces the unwindowed frequency sample at 300 THz over the same run.
+
+```python
+import numpy as np
+from genie.core.results import axes_of
+
+r = genie.get("fdtd.pt", "result")
+t = axes_of(r, "Hy")["time"]
+hy = r.fields["Hy"]
+sample = np.sum(hy.conj() * np.exp(2j * np.pi * 300e12 * t))
+```
+
+The frequency monitor uses the complex conjugate of the returned trace
+and the positive exponential shown above. With apodization, multiply
+each term by the window weight for the same absolute step `n`. The result
+is a discrete sum with no `dt` factor. Downsampling a trace drops terms
+from that sum.
+
+Earlier files can lack the magnetic time axis. In that case `axes_of`
+falls back to the shared reference. For absolute phase comparisons,
+rerun those jobs with the updated solver.
 
 ### 5.5 Hand-built dispersive materials
 
@@ -600,7 +900,7 @@ reaches the package if you truly need the core.)
 | verb | what it does |
 |---|---|
 | `add_parameter / add_material / add_geometry / add_attribute / add_analysis / add_structure / add_sweep / add_solver` | create (identity + type only) |
-| `<solver>.add_source / add_monitor / add_mesh` | create solver children |
+| `<solver>.add_source / add_monitor / add_port / add_mesh` | create solver children |
 | `set(addr, **fields)` | the only write |
 | `get(addr[, field])` | the only read — config fields and result members |
 | `dataset(fields, *, axes=None, dims=None, units=None)` | build an analysis output (the `/3` container); axes order = array order |
@@ -608,6 +908,7 @@ reaches the package if you truly need the core.)
 | `import_material(name, rows, mode="iso", wl_unit="um")` | create a **user library** entry from n-k rows (the Studio New-material door); wavelengths in `nm` or `um` |
 | `fit_material(name)` | fit a library material now (also lazy on run) → per-axis report |
 | `get(material, "fit")` | the material card's plot data (raw + fitted curves + report); never fits |
+| `run_rcwa(name="rcwa")` | run a periodic cell on CPU and save its result (§4.9) |
 | `run_fdtd(n_gpu, auto_grid)` / `build_fdtd(n_gpu, auto_grid)` / `run_mode(name, n_gpu)` | run (build = measurement, kept on the run history; `auto_grid=True` plans the spacing tables first) |
 | `run_sweep(name, points=None)` | run a defined sweep → handle; `points=[i, …]` re-runs only those points from their own documents |
 | `switch_to_edit()` | release the result binding (the GUI's Edit); model writes are refused while a result is bound |

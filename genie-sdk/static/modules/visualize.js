@@ -506,6 +506,7 @@ function _axisTable(p, v) {
     const n = v.sizes[a] || 1;
     const cur = p.slices[a] != null ? p.slices[a] : (v.slices[a] || 0);
     const val = _mtxText(_sliceText(v, a, cur, n));
+    val.title = val.textContent;
     if (n <= 1) {
       cells.push(_mtxText("—"), val);
       return { label: a, cells };
@@ -517,8 +518,10 @@ function _axisTable(p, v) {
     r.step = "1";
     r.value = String(cur);
     r.setAttribute("aria-label", "Slice " + a);
+    r.setAttribute("aria-valuetext", val.textContent);
     r.addEventListener("input", () => {
-      val.textContent = _sliceText(v, a, +r.value, n);
+      val.title = val.textContent = _sliceText(v, a, +r.value, n);
+      r.setAttribute("aria-valuetext", val.textContent);
     });
     r.addEventListener("change", () => {
       p.slices[a] = +r.value;
@@ -635,6 +638,8 @@ function _rangeText(v) {
 }
 
 function _sliceText(v, axis, idx, n) {
+  const label = v.labels?.[axis]?.[idx];
+  if (label != null) return label + " (" + (idx + 1) + "/" + n + ")";
   const c = v.slice_coords && v.slice_coords[axis];
   if (idx === (v.slices[axis] || 0) && c != null) {
     const [k, unit] = _unitScale(v.units[axis] || "", Math.abs(c));
@@ -879,7 +884,21 @@ function _coordFrac(xs, value) {
 
 function _coordTicks(v, axis, f0, f1, n) {
   const xs = v.coords[axis] || [];
-  if (xs.length < 2) return [];
+  if (!xs.length) return [];
+  const labels = v.labels?.[axis];
+  if (xs.length === 1)
+    return [{raw: xs[0], f: (f0 + f1) / 2, label: labels?.[0]}];
+  if (labels) {
+    // Never interpolate between diffraction orders or polarization labels.
+    const ticks = [];
+    const step = Math.max(1, Math.ceil((f1 - f0) * xs.length / n));
+    const stride = v.stride?.[axis] || 1;
+    for (let i = 0; i < xs.length; i += step) {
+      const f = v.axes.length === 2 ? (i + 0.5) / xs.length : i / (xs.length - 1);
+      if (f >= f0 && f <= f1) ticks.push({f, label: labels[i * stride]});
+    }
+    return ticks;
+  }
   const a = _coordAt(xs, f0), b = _coordAt(xs, f1);
   const out = [];
   for (const raw of _niceTicks(Math.min(a, b), Math.max(a, b), n)) {
@@ -928,12 +947,17 @@ function _drawLine(ctx, v, p, M, pw, ph) {
   ctx.strokeStyle = T.line;
   ctx.lineWidth = 1.6;
   ctx.lineJoin = "round";
+  ctx.beginPath();
   let open = false;
   for (let i = 0; i < n; i++) {
     const y = vals[i];
     if (!isFinite(y)) { open = false; continue; }
     const px = X(i), py = Y(y);
-    if (!open) { ctx.beginPath(); ctx.moveTo(px, py); open = true; }
+    // One wavelength or an isolated propagating order still has a visible value.
+    if (!open && !isFinite(vals[i + 1])) {
+      ctx.moveTo(px + 1.6, py);
+      ctx.arc(px, py, 1.6, 0, 2 * Math.PI);
+    } else if (!open) { ctx.moveTo(px, py); open = true; }
     else ctx.lineTo(px, py);
   }
   ctx.stroke();
@@ -1016,7 +1040,7 @@ function _ticksCoords(ctx, v, axis, M, pw, ph, dir, win, ticks, T) {
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     for (const t of ticks) {
-      const txt = _fmtNum(t.raw * k);
+      const txt = t.label ?? _fmtNum(t.raw * k);
       if (txt === last) continue;
       last = txt;
       ctx.fillText(txt, M.l + (t.f - win.x0) / xw * pw, M.t + ph + 6);
@@ -1026,7 +1050,7 @@ function _ticksCoords(ctx, v, axis, M, pw, ph, dir, win, ticks, T) {
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     for (const t of ticks) {
-      const txt = _fmtNum(t.raw * k);
+      const txt = t.label ?? _fmtNum(t.raw * k);
       if (txt === last) continue;
       last = txt;
       ctx.fillText(txt, M.l - 6, M.t + ph - (t.f - win.y0) / yw * ph);

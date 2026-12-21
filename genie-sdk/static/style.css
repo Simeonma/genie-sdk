@@ -1290,18 +1290,22 @@ body.auth-locked #v2-conn { background: transparent; }
  * 造成 1600px 下 7 框全挤满首行、AGENT 独自孤儿换行、且 Run 框内死白)。
  * 改自然行流: 7 框紧凑左聚, 无孤行无死隙; right-anchor 让位给整排对齐。 */
 #tb-fdtd-run-btns .run-btn,
-#tb-mode-run-btns .run-btn {
+#tb-mode-run-btns .run-btn,
+#tb-rcwa-run-btns .run-btn {
   height: 34px; min-width: 0; padding: 0 8px; gap: 6px;
   font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.3px;
   background: none; color: var(--text-secondary);
   border: 1px solid transparent; border-radius: var(--radius-sm);
 }
 #tb-fdtd-run-btns .run-btn:hover,
-#tb-mode-run-btns .run-btn:hover { background: var(--bg-hover); }
+#tb-mode-run-btns .run-btn:hover,
+#tb-rcwa-run-btns .run-btn:hover { background: var(--bg-hover); }
 #tb-fdtd-run-btns .run-btn:active,
-#tb-mode-run-btns .run-btn:active { background: var(--bg-active); }
+#tb-mode-run-btns .run-btn:active,
+#tb-rcwa-run-btns .run-btn:active { background: var(--bg-active); }
 #tb-fdtd-run-btns .run-btn .pv-img,
-#tb-mode-run-btns .run-btn .pv-img { width: var(--icon-tb); height: var(--icon-tb); }
+#tb-mode-run-btns .run-btn .pv-img,
+#tb-rcwa-run-btns .run-btn .pv-img { width: var(--icon-tb); height: var(--icon-tb); }
 @keyframes spin { to { transform: rotate(360deg); } }
 #obj-tree { flex: 1; overflow-y: auto; padding: 6px 0 10px; }   /* 通栏：色带顶到面板边界 */
 .tree-item.active {
@@ -1926,7 +1930,8 @@ body.run-lock #tb-src-box button,
 body.run-lock #tb-mon-box button,
 body.run-lock #tb-run-box button,
 body.run-lock #tb-fdtd-run-box button,
-body.run-lock #tb-mode-run-box button {
+body.run-lock #tb-mode-run-box button,
+body.run-lock #tb-rcwa-run-box button {
   pointer-events: none; opacity: 0.45;
 }
 body.run-lock .tree-del { display: none; }

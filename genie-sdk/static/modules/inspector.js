@@ -74,7 +74,9 @@ export function renderInspector() {
   }
   if (k === "analysis") { renderAnalysisPane(i); return; }     // 后处理配方：模型级具名对象
   if (k === "structure") { renderStructurePane(i); return; }   // 参数化结构组
-  const _list = (k) => (k === "source" || k === "monitor" || k === "mesh")
+  // 多实例按稳定的求解器 ID 选中。删除或重排其他实例不会改写选中的地址。
+  if (k === "rcwa") { FormPanel.showInstance(k, i); return; }
+  const _list = (k) => (k === "source" || k === "monitor" || k === "port" || k === "mesh")
     ? (fdtdConfig(cfg)[k] || []) : (cfg[k] || []);
   if (i != null && !(_list(k))[i]) i = null;
   setInspectorSel({ kind: k, i });
@@ -437,7 +439,7 @@ export function selectObj(kind, i) {
   renderInspector();
   // 3D 联动高亮：选中什么，3D 里就圈出什么。
   if (typeof scene !== "undefined" && scene && scene.highlightSelection) {
-    const OBJ_KINDS = ["geometry", "source", "monitor", "materials"];
+    const OBJ_KINDS = ["geometry", "source", "monitor", "port", "materials"];
     if (i != null && OBJ_KINDS.indexOf(kind) >= 0) scene.highlightSelection(kind, i);
     else scene.clearHighlight();
   }

@@ -58,6 +58,13 @@ class ExecContext:
     def gui_snapshot(self) -> dict:
         "The cfg event's model snapshot: the **document shape** with effective values — ``{model, solvers: [{id,name,kind,config}]}`` — plus ``analysis`` (Q11 recipes …"
         snap = self.model.to_view()
+        rcwa = {s["id"]: s for s in snap["solvers"] if s["kind"] == "rcwa"}
+        if rcwa:
+            report = bind(self.model, self)._rcwa_report()
+            owner = report.get("solver_id")
+            count = (report.get("harmonics") or {}).get("count")
+            if owner in rcwa and count is not None:
+                rcwa[owner]["harmonics_count"] = count
         snap["analysis"] = [self._analysis_row(n, rec)
                             for n, rec in self.analysis.items()]
         snap["structures"] = [self._structure_row(n, rec)

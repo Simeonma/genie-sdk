@@ -15,7 +15,7 @@ MAX_MAP = 320
 _COMPONENTS = ("abs", "real", "imag", "angle")
 #: Preferred x axis for monitor / analysis views (a scanned sweep prefers
 #: its own leading axes instead — see ``leading``).
-_TIME_AXES = ("time", "freq", "freqs")
+_LINE_AXES = ("time", "freq", "freqs", "wavelength")
 
 def _dims_for(ds, name: str, arr: np.ndarray) -> list[str]:
     dims = list((getattr(ds, "dims", {}) or {}).get(name) or [])
@@ -138,7 +138,7 @@ def dataset_view(ds, *, field: str | None = None, axes=None, slices=None,
         if leading:
             req = list(dims[:2])
         else:
-            pref = next((a for a in dims if a in _TIME_AXES), None)
+            pref = next((a for a in dims if a in _LINE_AXES), None)
             if pref is not None:
                 req = [pref]
             else:
@@ -178,6 +178,8 @@ def dataset_view(ds, *, field: str | None = None, axes=None, slices=None,
         coords[a] = _values(np.asarray(axis_coords[a])[::step])
     units = {a: v for a, v in (getattr(ds, "units", {}) or {}).items()
              if a in dims}
+    labels = {a: v for a, v in (getattr(ds, "labels", {}) or {}).items()
+              if a in dims}
     slice_coords = {}
     for a, idx in chosen.items():
         c = _coord(ds, field, a, arr.shape[dims.index(a)])
@@ -187,7 +189,7 @@ def dataset_view(ds, *, field: str | None = None, axes=None, slices=None,
             "shape": [int(v) for v in arr.shape],
             "sizes": {a: int(arr.shape[dims.index(a)]) for a in dims},
             "axes": list(req), "slices": chosen, "slice_coords": slice_coords,
-            "coords": coords, "units": units, "component": component,
+            "coords": coords, "units": units, "labels": labels, "component": component,
             "complex": bool(np.iscomplexobj(arr)),
             "stride": {a: s for a, s in ((req[0], sx),
                                          (req[1] if len(req) == 2 else None, sy))

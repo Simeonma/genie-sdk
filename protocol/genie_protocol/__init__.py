@@ -1,7 +1,7 @@
 'genie_protocol — the single source of truth for the SimConfig wire format.'
 from __future__ import annotations
 
-__version__ = "2.1.1a1"
+__version__ = "2.1.1a2"
 
 def _forbid_double_owner() -> None:
     import importlib.metadata as md
@@ -42,8 +42,10 @@ __all__ = [
     # Monitor
     "DownSampleSpec", "ApodizeSpec", "TimeMonSpec", "FreqMonSpec", "ModeExpansionSpec",
     "IndexMonSpec", "MonitorSpec",
+    "PortExcitationSpec", "PortSpec",
     "RunSpec", "ModelSpec", "FdtdConfigSpec",
     "ModeDomainSpec", "ModeMeshSpec", "ModeConfigSpec",
+    "RcwaDomainSpec", "RcwaIncidenceSpec", "RcwaConfigSpec",
     "SimConfig",
     # wire-format constants (resource-guard thresholds such as MAX_CELLS are deployment policy and live outside this package)
     "FACES", "BC_KINDS", "MAX_GPU_PER_RUN",

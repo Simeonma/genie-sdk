@@ -53,12 +53,20 @@ def _shape_label(dims: dict) -> str:
 class Dataset(_DataBase):
     'A named set of fields over named axes (analysis output / generic /3).'
     def __init__(self, fields: dict, dims: dict, coords: dict,
-                 units=None, name: str = "") -> None:
+                 units=None, name: str = "", *, labels=None) -> None:
         self.name = name
         self.fields = dict(fields)
         self.dims = {k: list(v) for k, v in dims.items()}
         self._coords = {k: dict(v) for k, v in coords.items()}
         self.units = dict(units or {})
+        self.labels = {}
+        for axis, names in (labels or {}).items():
+            lengths = {self.fields[k].shape[d.index(axis)]
+                       for k, d in self.dims.items() if axis in d}
+            if (not isinstance(names, (list, tuple)) or lengths != {len(names)}
+                    or not all(isinstance(x, str) for x in names)):
+                raise ValueError(f"labels[{axis!r}] must have one string per axis value")
+            self.labels[axis] = list(names)
         self.shape = _shape_label(self.dims)
         self.n_fields = len(self.fields)
 
@@ -152,7 +160,10 @@ def make_dataset(fields: dict, *, axes=None, dims=None, units=None) -> Dataset:
     return Dataset(out_fields, out_dims, out_coords, kept_units)
 
 def axes_of(obj, key: str) -> dict:
-    "One field's coordinates, with the **shared** time/freq axes completed from ``.time`` / ``.freqs`` (monitor containers keep those outside ``.coords``; the …"
+    """Use the field's own coordinates first, including magnetic sample times.
+
+    Fill missing time and frequency axes from the shared reference datasets.
+    """
     out = dict(obj.coords(key)) if hasattr(obj, "coords") else {}
     dims = (getattr(obj, "dims", {}) or {}).get(key) or []
     for ax in dims:
@@ -174,7 +185,7 @@ def to_dataset(obj, *, name: str = "") -> Dataset:
         if not obj:
             raise ValueError(
                 "analysis output must be a non-empty dict of values, a "
-                "genie.dataset(...), or a monitor result")
+                "genie.dataset(...), or a monitor or RCWA result")
         fields: dict = {}
         for k, v in obj.items():
             _check_name(k, "fields")
@@ -186,7 +197,7 @@ def to_dataset(obj, *, name: str = "") -> Dataset:
     if not isinstance(fields, dict) or not isinstance(dims, dict):
         raise ValueError(
             "analysis output must be a dict of values, a "
-            f"genie.dataset(...), or a monitor result; got "
+            f"genie.dataset(...), or a monitor or RCWA result; got "
             f"{type(obj).__name__}")
     coords: dict = {}
     for f in fields:
@@ -194,7 +205,8 @@ def to_dataset(obj, *, name: str = "") -> Dataset:
         # coordinate (e.g. index's per-cell cloud) keeps its name only.
         coords[f] = axes_of(obj, f)
     return Dataset(fields, dims, coords, getattr(obj, "units", None),
-                   name=name or getattr(obj, "name", "") or "")
+                   name=name or getattr(obj, "name", "") or "",
+                   labels=getattr(obj, "labels", None))
 
 # ── the write face (genie-results-h5/3) ─────────────────────────────────
 
@@ -208,9 +220,13 @@ def dataset_h5_bytes(group: str, ds: Dataset) -> bytes:
             [{"name": group, "type": "analysis",
               "dims": {k: list(v) for k, v in ds.dims.items()}}],
             ensure_ascii=False)
-        g = h5.create_group(group)
+        # Keep the default plotted field after reload (R before A) and allow
+        # large lists of order labels in the optional attribute.
+        g = h5.create_group(group, track_order=bool(ds.labels))
         g.attrs["domain"] = ANALYSIS_DOMAIN
         g.attrs["units"] = json.dumps(ds.units, ensure_ascii=False)
+        if ds.labels:
+            g.attrs["labels"] = json.dumps(ds.labels, ensure_ascii=False)
         axes_grp = g.create_group("axes")
         for field_name, arr in ds.fields.items():
             dset = g.create_dataset(field_name, data=np.asarray(arr))

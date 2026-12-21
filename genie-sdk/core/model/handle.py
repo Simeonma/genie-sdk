@@ -7,7 +7,7 @@ import re
 from genie_protocol import _wire
 from genie_protocol._wire import _SOLVER_NAME
 
-from .draft import DRAFT_OF, to_wire
+from .draft import DRAFT_OF, RcwaDraft, to_wire
 from .defaults import drop_disabled, effective_config, effective_model
 
 DomainDraft = DRAFT_OF[_wire.DomainSpec]
@@ -48,6 +48,7 @@ _MON: dict = {
     "freq": DRAFT_OF[_wire.FreqMonSpec],
     "index": DRAFT_OF[_wire.IndexMonSpec],
 }
+_PORT = {"port": DRAFT_OF[_wire.PortSpec]}
 _MESH: dict = {
     "mesh": DRAFT_OF[_wire.MeshSpec],
 }
@@ -183,7 +184,7 @@ class _CollectionView:
 class Solver:
     "One declared solver's envelope: ``domain`` (singleton, direct assignment — carries the base grid ``dx/dy/dz`` since Q30) + ``meshes`` / ``sources`` / …"
     __slots__ = ("id", "name", "kind", "domain", "meshes", "sources",
-                 "monitors", "_mesh", "_source", "_monitor")
+                 "monitors", "ports", "_mesh", "_source", "_monitor", "_port")
 
     def __init__(self, owner: "Model", name: str) -> None:
         object.__setattr__(self, "name", name)
@@ -193,6 +194,7 @@ class Solver:
         self._mesh: list = []
         self._source: list = []
         self._monitor: list = []
+        self._port: list = []
         object.__setattr__(self, "meshes",
                            _CollectionView(owner, "meshes", self._mesh,
                                            _MESH))
@@ -202,11 +204,13 @@ class Solver:
         object.__setattr__(self, "monitors",
                            _CollectionView(owner, "monitors",
                                            self._monitor, _MON))
+        object.__setattr__(self, "ports",
+                           _CollectionView(owner, "ports", self._port, _PORT))
 
     def __setattr__(self, name, value):
         # name / domain are plain assignment (domain swaps on document
         # open); the collection views must not be overwritten
-        if name in ("meshes", "sources", "monitors"):
+        if name in ("meshes", "sources", "monitors", "ports"):
             raise AttributeError(
                 f"{self.name}.{name} is a collection view and "
                 f"cannot be overwritten")
@@ -215,9 +219,39 @@ class Solver:
     def __repr__(self):
         return f"<solver {self.name!r}>"
 
-class ModeEnvelope:
+class _ConfigEnvelope:
+    __slots__ = ("id", "name", "kind", "_cfg")
+
+    def __setattr__(self, name, value):
+        if name in self._FIELDS:
+            setattr(self._cfg, name, value)
+        elif name in ("name", "_cfg") or name in type(self).__slots__:
+            object.__setattr__(self, name, value)
+        else:
+            raise AttributeError(f"{self.kind} envelope has no attribute {name!r}")
+
+    def __getattr__(self, name):
+        if name in self._FIELDS:
+            return getattr(self._cfg, name)
+        raise AttributeError(f"{self.kind} envelope has no attribute {name!r}")
+
+    def __repr__(self):
+        return f"<solver {self.name!r} ({self.kind})>"
+
+
+class RcwaEnvelope(_ConfigEnvelope):
+    __slots__ = ()
+    _FIELDS = tuple(RcwaDraft.model_fields)
+
+    def __init__(self, owner: "Model", name: str) -> None:
+        self.name = name
+        object.__setattr__(self, "kind", "rcwa")
+        self._cfg = RcwaDraft()
+
+
+class ModeEnvelope(_ConfigEnvelope):
     'mode 求解器的包络（Q18）：``domain`` / ``boundary`` 段 + 顶层 ``wavelength`` / ``n_modes`` + ``meshes`` 集合（Q30 对称迁移：带名 2D 加密区对象；domain 携带基础网格）——**无 sources / monitors** …'
-    __slots__ = ("id", "name", "kind", "_cfg", "meshes")
+    __slots__ = ("meshes",)
 
     _FIELDS = ("domain", "boundary", "wavelength", "n_modes",
                "n_ref", "rotate_axis", "rotate_angle", "rotate_radius")
@@ -237,29 +271,8 @@ class ModeEnvelope:
                            _CollectionView(owner, "meshes", cfg.mesh,
                                            _MODE_MESH))
 
-    def __setattr__(self, name, value):
-        if name in ("name", "_cfg", "meshes"):
-            object.__setattr__(self, name, value)
-        elif name in self._FIELDS:
-            setattr(self._cfg, name, value)   # draft 在赋值点拦类型/形状错
-        else:
-            raise AttributeError(
-                f"mode envelope has no attribute {name!r} (envelope "
-                f"fields: {', '.join(self._FIELDS)}; meshes: the "
-                f"collection)")
-
-    def __getattr__(self, name):
-        if name in self._FIELDS:
-            return getattr(self._cfg, name)
-        raise AttributeError(
-            f"mode envelope has no attribute {name!r} (envelope "
-            f"fields: {', '.join(self._FIELDS)}; meshes: the "
-            f"collection)")
-
-    def __repr__(self):
-        return f"<solver {self.name!r} (mode)>"
-
-_ENVELOPE_OF = {"mode": ModeEnvelope}
+_ENVELOPE_OF = {"mode": ModeEnvelope, "rcwa": RcwaEnvelope}
+SOLVER_KINDS = (FDTD_KIND, *_ENVELOPE_OF)
 
 class Model:
     'The core-side body: shared structure + declared solver envelopes (semantics live in core, values live in worker).'
@@ -282,7 +295,7 @@ class Model:
     def add_solver(self, name, kind=None) -> Solver:
         kind = kind or name
         """Declare a solver. **声明只建空包络**（Q48 改裁 2026-11-28）：
-        文档只存显式选择；fdtd/mode 的默认值由 ``to_config`` / ``to_view``
+        文档只存显式选择；求解器的默认值由 ``to_config`` / ``to_view``
         在边界补全（`core/model/defaults.py`），不在创建时物化、GUI 零 seed。
         The name follows the wire ``_SOLVER_NAME`` pattern (same ruler as
         the protocol -- no second regex here). Duplicate declaration is an
@@ -299,16 +312,16 @@ class Model:
                 f"solver {name!r} is already declared — envelopes hold "
                 f"solver state, re-declaring would discard it "
                 f"(use the existing genie.{name})")
-        if kind not in ("fdtd", "mode"):
+        if kind not in SOLVER_KINDS:
             raise ValueError(
-                f"solver kind must be fdtd|mode, got {kind!r}")
+                f"solver kind must be {'|'.join(SOLVER_KINDS)}, got {kind!r}")
         if kind == FDTD_KIND and any(
                 s.kind == FDTD_KIND for s in self._solvers.values()):
             raise ValueError(
                 "one document holds one fdtd envelope — the fdtd solver "
                 "is already declared (edit genie.fdtd; another mode "
                 "solver via genie.add_solver(type='mode'))")
-        cls = ModeEnvelope if kind == "mode" else Solver
+        cls = _ENVELOPE_OF.get(kind, Solver)
         s = cls(self, name)
         object.__setattr__(s, "id", self._alloc.issue())
         self._solvers[name] = s
@@ -401,7 +414,14 @@ class Model:
         return {**to_wire(mon), "mode_expansion": profile}
 
     def to_config(self, solver: str | None = None) -> dict:
-        "Promotion: draft → the **effective** wire payload for one run: shared structure under ``model``, that solver's envelope under ``config``, defaults filled …"
+        cfg = self.run_template(solver)
+        if cfg.get("solver") == "rcwa":
+            from ..param.resolve import resolve_parameters
+            return resolve_parameters(cfg)
+        return cfg
+
+    def run_template(self, solver: str | None = None) -> dict:
+        """Fill defaults and strip disabled items before resolving a point."""
         if solver is not None:
             s = self.envelope(solver)
         elif not self._solvers:
@@ -450,7 +470,7 @@ class Model:
             out = resolve_parameters({
                 "model": view["model"],
                 "solver": sv["kind"],
-                "config": sv.get("config") or {}})
+                "config": sv.get("config") or {}}, for_view=True)
             out_model = out["model"]
             solvers.append({**sv, "config": out.get("config") or sv.get("config")})
         if out_model is None:
@@ -483,13 +503,14 @@ class Model:
         return mdl
 
     def _envelope_conf_raw(self, s) -> dict:
-        if isinstance(s, ModeEnvelope):
+        if isinstance(s, _ConfigEnvelope):
             return to_wire(s._cfg)
         return {
             "domain": to_wire(s.domain),
             "mesh": [to_wire(i) for i in s._mesh],
             "source": [to_wire(i) for i in s._source],
             "monitor": [self._wire_monitor_raw(i) for i in s._monitor],
+            "port": [to_wire(i) for i in s._port],
         }
 
     @property
@@ -509,6 +530,7 @@ class Model:
         slots = cfg.get("solvers") or []
         m = cls()
         all_meshes: list = []
+        all_ports: list = []
         all_src: list = []
         all_mon: list = []
         for slot in slots:
@@ -545,9 +567,14 @@ class Model:
                             f"{raw.get('type')!r}")
                     s._monitor.append(
                         _MON[raw["type"]].model_validate(raw))
+                for raw in conf.get("port") or []:
+                    s._port.append(_PORT["port"].model_validate(raw))
+                all_ports += s._port
                 all_meshes += s._mesh
                 all_src += s._source
                 all_mon += s._monitor
+            elif kind == "rcwa":
+                s._cfg = RcwaDraft.model_validate(conf)
             else:
                 s._cfg = ModeConfigDraft.model_validate(conf)
                 mesh_items = s._cfg.mesh or []
@@ -576,7 +603,7 @@ class Model:
             + [getattr(sv, "id", None) for sv in m._solvers.values()
                if getattr(sv, "id", None) is not None]
             + [it.id for it in (m._geometry + m._materials + m._attributes
-                                + all_src + all_mon + all_meshes)
+                                + all_src + all_mon + all_meshes + all_ports)
                if it.id is not None])
         m._alloc.raise_to(highest)
         return m

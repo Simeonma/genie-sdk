@@ -99,7 +99,7 @@ export function renderTree() {
     // 全局 source 设置（2026-11-28 站长拍）：不再单独树节点——
     for (const sv of solvers) {
       if (sv.kind !== "fdtd") {
-        const sp = leaf("mode", null, sv.name, 1, "solver_" + (sv.kind || "mode"));
+        const sp = leaf(sv.kind, sv.kind === "rcwa" ? sv.id : null, sv.name, 1, "solver_" + sv.kind);
         sp.addr = sv.name;                 /* 删求解器 = 包络整体消失 */
         sp.delConfirm = `删除 ${sv.name} 求解器？`;
         continue;
@@ -108,9 +108,9 @@ export function renderTree() {
       const svSp = folder(sv.name, key, 1, "solver_fdtd", "domain");
       const conf = sv.config || {};
       svSp.hasKids = (conf.mesh || []).length + (conf.source || []).length
-        + (conf.monitor || []).length > 0;
+        + (conf.monitor || []).length + (conf.port || []).length > 0;
       svSp.addr = sv.name;
-      svSp.delConfirm = `删除 ${sv.name} 求解器（其 domain/source/monitor/mesh 一并删除）？`;
+      svSp.delConfirm = `删除 ${sv.name} 求解器（其 domain/source/monitor/port/mesh 一并删除）？`;
       if (!open(key)) continue;
       (conf.mesh || []).forEach((m, i) => {
         const sp = leaf("mesh", i, m.name || `refine ${i + 1}`, 2, "mesh");
@@ -120,6 +120,10 @@ export function renderTree() {
         const fallback = KIND_TYPE_LABEL[item.type] || item.type;
         const sp = leaf("source", i, item.name || fallback, 2);
         if (item.name) sp.addr = sv.name + "." + item.name;
+      });
+      (conf.port || []).forEach((p, i) => {
+        const sp = leaf("port", i, p.name, 2, "mon_mode");
+        if (p.name) sp.addr = sv.name + "." + p.name;
       });
       (conf.monitor || []).forEach((item, i) => {
         const fallback = KIND_TYPE_LABEL[item.type] || item.type;
@@ -167,7 +171,7 @@ export function renderTree() {
     if (sp.folder && sp.folder.select === "domain") {
       return { addr: solverNamed("fdtd"), name: solverNamed("fdtd") };
     }
-    if (sp.kind === "mode") return { addr: sp.label, name: sp.label };
+    if (sp.kind === "mode" || sp.kind === "rcwa") return { addr: sp.label, name: sp.label };
     if (sp.kind === "materials")
       return { addr: "material." + at(cfg.materials, sp.i), name: at(cfg.materials, sp.i) };
     if (sp.kind === "geometry")
@@ -178,7 +182,7 @@ export function renderTree() {
       const nm = Object.keys((cfg && cfg.sweeps) || {})[sp.i];
       return nm ? { addr: "sweep." + nm, name: nm } : null;
     }
-    if (sp.kind === "source" || sp.kind === "monitor" || sp.kind === "mesh") {
+    if (sp.kind === "source" || sp.kind === "monitor" || sp.kind === "port" || sp.kind === "mesh") {
       const fd = solverNamed("fdtd");
       const name = at(fdtdConfig(cfg)[sp.kind], sp.i);
       return fd && name ? { addr: fd + "." + name, name } : null;
@@ -487,7 +491,7 @@ export function renderTree() {
     } else if (sp.kind != null) {
       row.addEventListener("click", () => selectObj(sp.kind, sp.i));
     }
-    const TOGGLE_KINDS = ["geometry", "materials", "source", "monitor", "mesh"];
+    const TOGGLE_KINDS = ["geometry", "materials", "source", "monitor", "port", "mesh"];
     const isStructureRow = sp.folder && sp.folder.select === "structure"
       && sp.folder.i != null && sp.addr;
     if ((!sp.folder && sp.addr && TOGGLE_KINDS.includes(sp.kind))
@@ -496,7 +500,7 @@ export function renderTree() {
         ? ((((cfg && cfg.structures) || [])[sp.folder.i] || {}).enabled === false)
         : !!(function () {
             const list = (sp.kind === "source" || sp.kind === "monitor"
-                          || sp.kind === "mesh")
+                          || sp.kind === "port" || sp.kind === "mesh")
               ? (fdtdConfig(cfg || {})[sp.kind] || [])
               : ((cfg || {})[sp.kind] || []);
             const it = list[sp.i];

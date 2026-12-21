@@ -7,14 +7,14 @@ export const TREE_META = {
   domain: ["domain", "Domain"], mesh: ["mesh", "Mesh"],
   materials: ["materials", "Materials"], geometry: ["geometry", "Structures"],
   structure: ["structure", "Structure"], source: ["source", "Sources"],
-  monitor: ["monitor", "Monitors"],
+  monitor: ["monitor", "Monitors"], port: ["port", "Ports"],
   analysis: ["analysis", "Analysis"],
   run: ["run", "Settings"],
   sweep: ["sweep", "Sweep"],
   params: ["params", "Parameters"],
 };
 export function treePreviewKey(kind, i) {
-  const list = kind === "source" || kind === "monitor" || kind === "mesh"
+  const list = kind === "source" || kind === "monitor" || kind === "port" || kind === "mesh"
     ? fdtdConfig(cfg)[kind] : cfg && cfg[kind];
   const it = (list || [])[i] || null;
   const t = it && it.type;
@@ -26,6 +26,7 @@ export function treePreviewKey(kind, i) {
   }
   if (kind === "monitor") return t ? "mon_" + t : "mon_time";
   if (kind === "source") return t || "soft_source";
+  if (kind === "port") return "mon_mode";
   if (kind === "mesh") return "mesh";
   return t || "box";
 }

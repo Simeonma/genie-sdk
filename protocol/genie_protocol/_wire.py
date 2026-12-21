@@ -639,7 +639,6 @@ class _TemporalMixin(_Identified, _StrictModel):
     freq_bw: float = Field(gt=0)
     delay: float
     phase: float
-    amplitude: float
     center: Vec3
     enabled: Optional[bool] = None
     # The four item classes require names, unique within their class;
@@ -649,6 +648,7 @@ class _TemporalMixin(_Identified, _StrictModel):
 
 class SoftSourceSpec(_TemporalMixin):
     type: Literal["soft_source"] = "soft_source"
+    amplitude: float
     polarization: list[list[float]]
     kind: Literal["electric", "magnetic"]
 
@@ -661,7 +661,12 @@ class SoftSourceSpec(_TemporalMixin):
             raise ValueError("polarization must be non-zero")
         return v
 
-class PlaneWaveSpec(_TemporalMixin):
+class _PowerSource(_TemporalMixin):
+    """Peak cycle-averaged incident power through the source plane, in watts."""
+    power: float = Field(gt=0, allow_inf_nan=False)
+
+
+class PlaneWaveSpec(_PowerSource):
     type: Literal["plane_wave"] = "plane_wave"
     direction: Literal["+", "-"]
     theta: float = Field(ge=0, le=180)
@@ -721,7 +726,7 @@ def _check_rotation(axis, angle, normal, tail):
          f"solve plane contains the propagation axis, so a mode on it "
          f"carries no flux; got {angle!r}")
 
-class ModeSourceSpec(_TemporalMixin):
+class ModeSourceSpec(_PowerSource):
     "Mode source (TFSF): the engine solves the cross-section's eigenmode on the source plane and injects that six-component field."
     type: Literal["mode"] = "mode"
     size: Optional[tuple[Optional[float], Optional[float],
@@ -770,7 +775,7 @@ class ApodizeSpec(_StrictModel):
 
     _win = field_validator("time_window", mode="after")(_check_window)
 
-class _MonitorMixin(_Identified, _StrictModel):
+class _NamedProbe(_Identified, _StrictModel):
     # Monitor name whitelist [\w\-]{1,64} (re.ASCII — same as the
     # filename whitelist). The name becomes an h5 group name and the
     # address segment of t@<name>.<field> result keys — dots or spaces
@@ -783,8 +788,9 @@ class _MonitorMixin(_Identified, _StrictModel):
     @classmethod
     def _name_ok(cls, v):
         if not _MONITOR_NAME_RE.fullmatch(v):
+            kind = "port" if cls is PortSpec else "monitor"
             raise ValueError(
-                f"monitor name {v!r} is invalid: use letters/digits/"
+                f"{kind} name {v!r} is invalid: use letters/digits/"
                 "underscore/hyphen only, 1-64 chars (ASCII) — the name "
                 "becomes an h5 group and a t@<name>.<field> result key; "
                 "dots or spaces would make that address ambiguous")
@@ -793,6 +799,8 @@ class _MonitorMixin(_Identified, _StrictModel):
     center: Vec3
     # null spans the axis, zero samples a local cell.
     size: tuple[Optional[float], Optional[float], Optional[float]]
+
+class _MonitorMixin(_NamedProbe):
     field: Union[str, list[str]]
 
 class TimeMonSpec(_MonitorMixin):
@@ -820,6 +828,45 @@ def _check_section(boundary, axis):
     for face, b in boundary.items():
         if b.kind == "bloch" and b.from_source:
             raise ValueError(f"boundary {face}: bloch needs an explicit k")
+
+class PortExcitationSpec(_StrictModel):
+    """A single incident mode. A one-point measurement still uses a pulse."""
+    index: int = Field(ge=0)
+    power: float = Field(gt=0, allow_inf_nan=False)
+    phase: float
+    delay: float
+    freq_center: float = Field(gt=0)
+    freq_bw: float = Field(gt=0)
+    freq_n: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _check(self):
+        _req(self.freq_n % 2 == 1, "port freq_n must be odd to include the center frequency")
+        _req(self.freq_center - self.freq_bw / 2 > 0,
+             "port excitation requires a strictly positive lower frequency")
+        return self
+
+
+class PortSpec(_NamedProbe):
+    """Straight modal port. Direction points into the device."""
+    direction: Literal["+", "-"]
+    n_modes: int = Field(ge=1)
+    n_ref: Optional[float] = Field(default=None, gt=0)
+    boundary: dict[str, BoundarySpec]
+    excitation: Optional[PortExcitationSpec] = None
+
+    @model_validator(mode="after")
+    def _check(self):
+        _req(self.size.count(0) == 1 and all(x is None or x >= 0 for x in self.size),
+             "port size requires one zero normal axis and positive or null transverse spans")
+        _check_section(self.boundary, "xyz"[self.size.index(0)])
+        _req(all(b.kind != "pml" for b in self.boundary.values()),
+             "port mode boundary cannot use PML")
+        if self.excitation is not None:
+            _req(self.excitation.index < self.n_modes,
+                 "port excitation.index must be less than n_modes (zero-based)")
+        return self
+
 
 class ModeExpansionSpec(_StrictModel):
     'Mode-expansion profile attached to a freq monitor (a14).'
@@ -1012,8 +1059,9 @@ class FdtdConfigSpec(_StrictModel):
     'fdtd 包络段：domain / mesh / source / monitor——**这些属于 fdtd 这个求解器，不属于模型**（Q17：fdtd 只是一种 solver；b8 及以前的 平铺户型是 fdtd 冒充模型的遗物，2.0.1a1 断代拆除）。2.0.1a17 起 domain …'
     domain: DomainSpec
     mesh: list[MeshSpec] = Field(default_factory=list)
-    source: list[SourceSpec] = Field(min_length=1)
+    source: list[SourceSpec] = Field(default_factory=list)
     monitor: list[MonitorSpec] = Field(default_factory=list)
+    port: list[PortSpec] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check(self):
@@ -1035,6 +1083,18 @@ class FdtdConfigSpec(_StrictModel):
         _no_dups([m.name for m in self.monitor],
                  "duplicate monitor names: {dups} (monitor names must be "
                  "globally unique across all monitor types)")
+        if self.port:
+            _req(not self.source, "port excitation and ordinary sources are mutually exclusive")
+            _req(all(m.name != "ports" for m in self.monitor),
+                 "monitor name 'ports' is reserved for port results")
+            _req(sum(p.excitation is not None for p in self.port) == 1,
+                 "exactly one port must have an excitation")
+            _no_dups([p.name for p in self.port], "duplicate port names: {dups}")
+            taken = {m.name for m in (*self.monitor, *self.mesh)}
+            for p in self.port:
+                _req(p.name not in taken, f"port name {p.name!r} conflicts with a monitor or mesh")
+        else:
+            _req(self.source, "FDTD requires at least one source or an excited port")
         # periodic/bloch must be paired on the same axis (mixing the two
         # on the same axis is legal — same translation-symmetry family).
         b = self.domain.boundary
@@ -1146,6 +1206,26 @@ class ModeMeshSpec(_StrictModel, _NamedMesh):
         _check_factor_or_d(self)
         return self
 
+def _wavelength_ok(v):
+    'Shared wavelength-list guard (mode / rcwa): finite, positive, strictly ascending.'
+    vals = v if isinstance(v, list) else [v]
+    if not vals:
+        raise ValueError(
+            "wavelength: empty list — give at least one wavelength "
+            "(or a single float)")
+    for w in vals:
+        if isinstance(w, bool) or not (
+                isinstance(w, (int, float)) and math.isfinite(w)
+                and w > 0.0):
+            raise ValueError(
+                f"wavelength: every wavelength must be a finite "
+                f"positive number [m], got {w!r}")
+    if any(vals[i] >= vals[i + 1] for i in range(len(vals) - 1)):
+        raise ValueError(
+            "wavelength: list must be strictly ascending (duplicates "
+            "and unsorted input are rejected — sort before sending)")
+    return v
+
 class ModeConfigSpec(_StrictModel):
     'mode 包络段 v2（Q18，2.0.1a3 断代；Q30 2.0.1a17 mesh 对象化）： ``domain / mesh / boundary`` 三段 + 顶层 ``wavelength / n_modes``。'
     domain: ModeDomainSpec
@@ -1158,26 +1238,8 @@ class ModeConfigSpec(_StrictModel):
     rotate_angle: float
     rotate_radius: float
 
-    @field_validator("wavelength", mode="after")
-    @classmethod
-    def _check_wavelength(cls, v):
-        vals = v if isinstance(v, list) else [v]
-        if not vals:
-            raise ValueError(
-                "wavelength: empty list — give at least one wavelength "
-                "(or a single float)")
-        for w in vals:
-            if isinstance(w, bool) or not (
-                    isinstance(w, (int, float)) and math.isfinite(w)
-                    and w > 0.0):
-                raise ValueError(
-                    f"wavelength: every wavelength must be a finite "
-                    f"positive number [m], got {w!r}")
-        if any(vals[i] >= vals[i + 1] for i in range(len(vals) - 1)):
-            raise ValueError(
-                "wavelength: list must be strictly ascending (duplicates "
-                "and unsorted input are rejected — sort before sending)")
-        return v
+    _check_wavelength = field_validator("wavelength", mode="after")(
+        _wavelength_ok)
 
     @model_validator(mode="after")
     def _check(self):
@@ -1232,10 +1294,97 @@ class ModeConfigSpec(_StrictModel):
         _check_section(self.boundary, ax)
         return self
 
+# ---------------------------------------------------------------------------
+# RCWA solver envelope
+# ---------------------------------------------------------------------------
+
+class RcwaDomainSpec(_StrictModel):
+    'rcwa 包络段·域 = **周期单胞**（v1 沿 z 堆叠，站长拍 2026-12-18）：两条面内基矢 ``l1`` / ``l2``（SI，任意夹角）+ ``center``（单胞中心的 xy，默认 0；z 恒 0）。单胞 = 以 center 为心的平行四边形，四角 = center ± l1/2 ± l2/2。没有 ``size``——周期结构的尺寸就是两条基矢。'
+    center: Vec3 = (0.0, 0.0, 0.0)
+    l1: tuple[float, float]
+    l2: tuple[float, float]
+
+    def area(self) -> float:
+        'Cell area |l1 × l2| [m²].'
+        return abs(self.l1[0] * self.l2[1] - self.l1[1] * self.l2[0])
+
+    @model_validator(mode="after")
+    def _check(self):
+        _req(self.center[2] == 0.0,
+             f"domain.center z must be 0 — rcwa v1 stacks layers along "
+             f"z, the unit cell lies in the xy plane (got {self.center[2]!r})")
+        for name in ("l1", "l2"):
+            v = getattr(self, name)
+            _req(v[0] != 0.0 or v[1] != 0.0,
+                 f"domain.{name} must be a non-zero lattice vector")
+        _req(self.area() > 0.0,
+             "domain.l1 and domain.l2 are collinear (|l1 × l2| = 0) — "
+             "two parallel vectors do not span a unit cell")
+        return self
+
+class RcwaIncidenceSpec(_StrictModel):
+    'One plane-wave incidence: ``theta`` = polar angle from the +z normal (deg, light travels from the superstrate down into the stack), ``phi`` = azimuth from +x (deg); ``pol`` relative to the plane of incidence for s/p, lab axes for x/y, or the incoherent s+p average.'
+    theta: float = 0.0
+    phi: float = 0.0
+    pol: Literal["s", "p", "x", "y", "unpolarized"] = "unpolarized"
+
+    @model_validator(mode="after")
+    def _check(self):
+        _req(0.0 <= self.theta < 90.0,
+             f"incidence.theta must be in [0, 90) degrees — at 90 the wave "
+             f"is grazing and carries no flux through the stack (got "
+             f"{self.theta!r})")
+        return self
+
+class RcwaConfigSpec(_StrictModel):
+    """Periodic cell with vacuum on both sides, evaluated at each z interval midpoint.
+
+    The SDK supplies explicit cuts and either a circular order n (radius
+    2πn/√cell_area) or integer limits n1, n2 along the two reciprocal axes.
+    """
+    domain: RcwaDomainSpec
+    z_cuts: list[float] = Field(min_length=2)
+    wavelength: Union[float, list[float]]
+    n: Optional[int] = Field(default=None, ge=1)
+    n1: Optional[int] = Field(default=None, ge=0)
+    n2: Optional[int] = Field(default=None, ge=0)
+    incidence: list[RcwaIncidenceSpec] = Field(min_length=1)
+
+    _check_wavelength = field_validator("wavelength", mode="after")(
+        _wavelength_ok)
+
+    @field_validator("n", "n1", "n2", mode="before")
+    @classmethod
+    def _order(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("RCWA truncation orders must be integers")
+        return value
+
+    @model_validator(mode="after")
+    def _truncation(self):
+        if self.n is None:
+            _req(self.n1 is not None and self.n2 is not None,
+                 "RCWA truncation requires n or both n1 and n2")
+        else:
+            _req(self.n1 is None and self.n2 is None,
+                 "RCWA truncation cannot combine n with n1 or n2")
+        return self
+
+    @field_validator("z_cuts", mode="after")
+    @classmethod
+    def _check_z_cuts(cls, v):
+        if any(v[i] >= v[i + 1] for i in range(len(v) - 1)):
+            raise ValueError(
+                "z_cuts must be strictly ascending — every entry is a "
+                "layer boundary; duplicates and unsorted input are "
+                "rejected (sort before sending)")
+        return v
+
 #: 求解器名 → 包络段形状（协议给**认识的**求解器定形状；开放集合语义
 #: 不变——未列名的求解器其 config 只要求是 dict，"装没装 / 形状对不对"
 #: 是部署事实，归内核能力表拒绝）。
-_CONFIG_OF = {"fdtd": FdtdConfigSpec, "mode": ModeConfigSpec}
+_CONFIG_OF = {"fdtd": FdtdConfigSpec, "mode": ModeConfigSpec,
+              "rcwa": RcwaConfigSpec}
 
 class SimConfig(_StrictModel):
     '嵌套户型（Q17，2.0.1a1 断代）：结构一段 + 求解器选择面 + 该 求解器的包络段 + 顶层 run。b8 及以前的平铺载荷（domain/materials/ … 挂顶层）一律 422——那是 fdtd 冒充模型的形状。'
@@ -1243,7 +1392,8 @@ class SimConfig(_StrictModel):
     solver: str = Field(pattern=_SOLVER_NAME)
     # 包络段：dict 进、按 solver 分派验证后物化为对应 Spec 实例
     # （认识谁验谁；未列名求解者原样透传——形状归部署侧能力表）。
-    config: Optional[Union[FdtdConfigSpec, ModeConfigSpec, dict]] = None
+    config: Optional[Union[FdtdConfigSpec, ModeConfigSpec, RcwaConfigSpec,
+                            dict]] = None
     run: RunSpec = Field(default_factory=RunSpec)
 
     @model_validator(mode="after")
@@ -1260,12 +1410,12 @@ class SimConfig(_StrictModel):
             object.__setattr__(self, "config", spec.model_validate(
                 self.config if isinstance(self.config, dict)
                 else self.config.model_dump(), context={"plan": self.run.plan}))
-        if self.run.build and solver == "mode":
+        if self.run.build and solver != "fdtd":
             raise ValueError(
-                "run.build is an fdtd-only preview mode — mode's eigen "
-                "solve IS the whole job; submit it as a normal mode job")
-        if self.run.plan and solver == "mode":
+                f"run.build is an fdtd-only preview mode — {solver!r} has "
+                f"no build preview; submit it as a normal {solver} job")
+        if self.run.plan and solver != "fdtd":
             raise ValueError(
-                "run.plan is an fdtd-only kernel planner mode — the mode "
-                "planner copy is not migrated yet (LEDGER L-62)")
+                f"run.plan is an fdtd-only kernel planner mode — the "
+                f"{solver} planner copy is not migrated yet (LEDGER L-62)")
         return self

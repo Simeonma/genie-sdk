@@ -16,6 +16,8 @@ from genie.core import material as core_material
 from genie.core import results as core_results
 from genie.core import structurelib as core_structurelib
 from genie.core.model import Model
+from genie.core.model.draft import to_wire
+from genie.core.model.handle import RcwaEnvelope, SOLVER_KINDS
 from genie.net import GenieJobError
 
 from . import analysis, chain, structure as structure_mod, sweep as sweep_mod
@@ -32,7 +34,7 @@ _FAMILIES = ("parameter", "material", "geometry", "attribute", "analysis",
              "sweep", "structure")
 
 _MODEL_KINDS = frozenset({"parameter", "material", "geometry", "attribute",
-                           "solver", "source", "monitor", "mesh",
+                           "solver", "source", "monitor", "port", "mesh",
                            "global_source", "global_monitor"})
 
 #: material types accepted by ``add_material`` (wire type in parentheses)
@@ -87,7 +89,7 @@ class _Target:
 
     def __init__(self, kind, family, name, obj=None, solver=None):
         self.kind = kind          # parameter|material|geometry|analysis|sweep|
-        #                           solver|source|monitor|mesh
+        #                           solver|source|monitor|port|mesh
         self.family = family      # address prefix as typed (may be None)
         self.name = name
         self.obj = obj
@@ -212,14 +214,9 @@ class Surface:
     def _solver_children(self, solver):
         env = self._model.envelope(solver)
         out = {}
-        src = getattr(env, "_source", None)
-        mon = getattr(env, "_monitor", None)
-        if src is not None:
-            for it in src:
-                out[it.name] = _Target("source", solver, it.name, it, solver)
-        if mon is not None:
-            for it in mon:
-                out[it.name] = _Target("monitor", solver, it.name, it, solver)
+        for kind in ("source", "monitor", "port"):
+            for it in getattr(env, "_" + kind, ()):
+                out[it.name] = _Target(kind, solver, it.name, it, solver)
         meshes = getattr(env, "meshes", None)
         if meshes is not None:
             for it in meshes._items:
@@ -391,9 +388,9 @@ class Surface:
     def add_solver(self, name=None, type=None):  # noqa: A002
         self._guard_result_bound()
         type = type or name
-        if type not in ("fdtd", "mode"):
+        if type not in SOLVER_KINDS:
             raise ValueError(f"solver type {type!r} is invalid (expected: "
-                             f"fdtd | mode)")
+                             f"{' | '.join(SOLVER_KINDS)})")
         if name is None:
             # GUI buttons / 终端便利：省 name = 自动唯一实例名
             # (mode, mode_2, mode_3, ...) — the naming rule lives here,
@@ -518,7 +515,7 @@ class Surface:
         for k, v in fields.items():
             setattr(draft, k, v)
 
-    _set_attribute = _set_source = _set_mesh = _set_fields
+    _set_attribute = _set_source = _set_port = _set_mesh = _set_fields
 
     def _set_solver(self, t, fields):
         env = t.obj
@@ -526,6 +523,8 @@ class Surface:
             if k == "name":
                 self._model.rename_solver(t.name, v)
                 continue
+            if isinstance(env, RcwaEnvelope) and k.startswith("truncation."):
+                raise ValueError("set truncation as a whole, with n or n1 and n2")
             if "." in k:                  # nested path (GUI boundary edits)
                 self._set_path(t, env, k, v)
                 continue
@@ -770,6 +769,11 @@ class Surface:
             return snap
         if isinstance(snap, dict) and field in snap:
             return snap[field]
+        if t.kind == "port":
+            if field == "result":
+                return self._read_current(lambda d: d.get_port(t.name))
+            if any(f.name == field for f in dataclasses.fields(core_results.PortResult)):
+                return self._read_current(lambda d: getattr(d.get_port(t.name), field))
         if t.kind == "monitor":
             if field == "result":
                 return self._read_current(
@@ -786,10 +790,16 @@ class Surface:
             return self._read_current(pick)
         if t.kind == "solver":
             from ..core.model.handle import ModeEnvelope
+            if isinstance(t.obj, RcwaEnvelope) and field == "result":
+                report = self._rcwa_report(include_voided=True)
+                owner = report.get("solver")
+                if owner and report["solver_id"] != t.obj.id:
+                    raise ValueError(f"the saved RCWA result belongs to {owner!r}")
+                return self._read_current(lambda d: d.get_rcwa())
             if isinstance(t.obj, ModeEnvelope) and field == "modes":
                 return self._read_current(lambda d: d.get_modes())
             raise ValueError(self._miss_msg(t, field))
-        _TOGGLEABLE = ("geometry", "materials", "source", "monitor", "mesh")
+        _TOGGLEABLE = ("geometry", "materials", "source", "monitor", "port", "mesh")
         if field == "enabled" and t.kind in _TOGGLEABLE:
             return snap.get("enabled") is not False
         if t.kind == "analysis" and field == "output":
@@ -823,10 +833,15 @@ class Surface:
 
     @staticmethod
     def _result_members_hint(t):
+        if t.kind == "port":
+            return "result, " + ", ".join(f.name for f in dataclasses.fields(core_results.PortResult))
         if t.kind == "monitor":
             return ("result, expansion, or a member of the result object "
-                    "(Ex, Ey, …, freqs, time, eps)")
+                    "(Ex, Ey, …, freqs, time, eps, flux, source_flux, "
+                    "transmission, valid, plane_attrs)")
         if t.kind == "solver":
+            if isinstance(t.obj, RcwaEnvelope):
+                return "result (RcwaResult)"
             return "modes (a mode solver's ModeSweepResult)"
         if t.kind == "analysis":
             return "output (the npz produced by run_analysis)"
@@ -837,6 +852,12 @@ class Surface:
         typ = getattr(t.obj, "type", None)
         return {"freq": d.get_freq, "time": d.get_time,
                 "index": d.get_index}[typ]
+
+    def _rcwa_report(self, *, include_voided=False):
+        runs = chain.current_runs(self._env.doc_path)
+        if not include_voided and not archive.binds_result(runs):
+            return {}
+        return (archive.last_run(runs) or {}).get("report") or {}
 
     def _read_current(self, pick):
         jid = analysis.resolve_result(self._env)
@@ -907,6 +928,9 @@ class Surface:
         data = core_results.open_member(doc, row["job_id"])
         try:
             monitors = list(data.monitors)
+            if data.attrs.get("solver") == "rcwa":
+                from ..core.orchestration.sweep import rcwa_name
+                monitors.append(rcwa_name(doc))
         finally:
             data.close()
         analyses = archive.analysis_names(doc)
@@ -941,10 +965,13 @@ class Surface:
         return {k: getattr(t.obj, k) for k in type(t.obj).model_fields
                 if getattr(t.obj, k, None) is not None}
 
-    _get_geometry = _get_attribute = _get_source = _get_monitor = _get_mesh = _get_fields
+    _get_geometry = _get_attribute = _get_source = _get_monitor = _get_port = _get_mesh = _get_fields
 
     def _get_solver(self, t):
         env = t.obj
+        if isinstance(env, RcwaEnvelope):
+            cfg = to_wire(env._cfg)
+            return {**cfg.pop("domain", {}), **cfg}
         out = {}
         for user, (section, wire) in _SOLVER_FIELDS.items():
             if hasattr(env, "_FIELDS") and user in env._FIELDS:
@@ -1028,6 +1055,8 @@ class Surface:
                 env.sources.remove(t.name)
             elif t.kind == "monitor":
                 env.monitors.remove(t.name)
+            elif t.kind == "port":
+                env.ports.remove(t.name)
             else:
                 env.meshes.remove(t.name)
         return t.addr()
@@ -1037,9 +1066,12 @@ class Surface:
     # ══════════════════════════════════════════════════════════════
 
     def _source_band(self):
-        cfg = self._model.to_config()
+        cfg = self._model.to_config().get("config") or {}
+        sources = list(cfg.get("source") or [])
+        sources.extend(p["excitation"] for p in cfg.get("port") or []
+                       if p.get("excitation") is not None)
         lo = hi = None
-        for src in (cfg.get("config") or {}).get("source") or []:
+        for src in sources:
             try:
                 f0 = float(src.get("freq_center", 0.0))
                 bw = float(src.get("freq_bw", 0.0))
@@ -1194,7 +1226,12 @@ class Surface:
             else:
                 env.emit(ipc.out(ROW_DONE.format(id=jid)))
                 # 落档即分析（chain.store_result = 唯一一处）
-                errors = chain.store_result(env, env.doc_path, jid)
+                if got == "rcwa":
+                    report = {"solver": solver, "solver_id": self._model.envelope(solver).id,
+                              "harmonics": outcome.get("harmonics") or {}}
+                    errors = chain.store_result(env, env.doc_path, jid, report=report)
+                else:
+                    errors = chain.store_result(env, env.doc_path, jid)
                 # a successful run just bound the model: drop the cache so
                 # the next write re-reads the document (真链路抓出：缓存停在
                 # run 开头的 False，跨 exec 的第一次写没被锁)
@@ -1215,6 +1252,10 @@ class Surface:
     def run_mode(self, name="mode", *, n_gpu=None):
         self._fit_pending()
         return self._run_solver(name, n_gpu=n_gpu, expect="mode")
+
+    def run_rcwa(self, name="rcwa"):
+        self._fit_pending()
+        return self._run_solver(name, expect="rcwa")
 
     def run_sweep(self, name, points=None):
         'Run a named sweep;'
@@ -1341,7 +1382,7 @@ class _SolverHandle:
     def __getattr__(self, name):
         raise AttributeError(
             f"genie.{self._name}.{name}: the solver handle carries only "
-            f"verbs (add_source / add_monitor / add_mesh) — field reads "
+            f"verbs (add_source / add_monitor / add_port / add_mesh) — field reads "
             f"go through genie.get({self._name!r}[, field]), writes "
             f"through genie.set")
 
@@ -1354,6 +1395,8 @@ class _SolverHandle:
         return f"<genie.{self._name}>"
 
     def _free(self, name):
+        if isinstance(self._s._model.envelope(self._name), RcwaEnvelope):
+            raise ValueError("RCWA uses incidence and z_slice_tolerance on the solver")
         Surface._check_name(name)
         if name in self._s._solver_children(self._name):
             raise ValueError(f"{self._name}.{name} already exists")
@@ -1370,6 +1413,16 @@ class _SolverHandle:
         self._free(name)
         _check_type("monitor", type)
         self._s._model.envelope(self._name).monitors.add(type, name)
+        return f"{self._name}.{name}"
+
+    def add_port(self, name):
+        """Add a modal port to an FDTD solver."""
+        self._s._guard_result_bound()
+        self._free(name)
+        env = self._s._model.envelope(self._name)
+        if env.kind != "fdtd":
+            raise ValueError("add_port requires an FDTD solver")
+        env.ports.add("port", name)
         return f"{self._name}.{name}"
 
     def add_mesh(self, name):

@@ -81,7 +81,7 @@ def run_verb(env, model, name, points=None) -> "WorkerSweep":
     if points:
         return _run_points(env, name, folder, points, d)
 
-    base = model.to_config()
+    base = model.run_template()
     spec = expand.SweepSpec(              # axis/zip/512 rules raise here
         parameters=[expand.SweepAxisSpec(name=k, values=v)
                     for k, v in d["parameters"].items()],
@@ -113,6 +113,10 @@ def _stage_point(env, model, cfg, jid, doc):
     doc_cfg = {"model": cfg.get("model") or {},
                "solvers": [{"name": kind, "kind": kind, "id": 1,
                             "config": cfg.get("config") or {}}]}
+    if kind == "rcwa":
+        # cfg already contains the point's resolved geometry and wire cuts.
+        # Keep the declared name and editable controls in the point document.
+        doc_cfg["solvers"] = model.to_document()["solvers"][:1]
     chain.stage(env, model, [jid], doc=str(doc), cfg=doc_cfg)
 
 def _point_params(cfg: dict, base: dict) -> dict:

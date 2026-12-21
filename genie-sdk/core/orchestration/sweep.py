@@ -12,7 +12,7 @@ import numpy as np
 from .. import archive
 from .. import results as core_results
 
-__all__ = ["Sweep", "read_index", "write_index", "doc_name"]
+__all__ = ["Sweep", "read_index", "write_index", "doc_name", "rcwa_name"]
 
 INDEX_NAME = "index.json"
 INDEX_VERSION = 3
@@ -20,6 +20,14 @@ INDEX_VERSION = 3
 def doc_name(i: int) -> str:
     'Point document name (1-based, four digits): ``p0001.gensim``.'
     return f"p{i:04d}.gensim"
+
+def rcwa_name(doc) -> str:
+    """Each sweep point stores only the solver used to run it."""
+    names = [s["name"] for s in archive.read_config(doc)["solvers"]
+             if s["kind"] == "rcwa"]
+    if len(names) != 1:
+        raise RuntimeError(f"expected one RCWA solver in sweep point {doc!s}")
+    return names[0]
 
 #: Domain letter → the SimData entry (the monitor result families).
 _GETTER = {"t": "get_time", "f": "get_freq", "i": "get_index"}
@@ -171,10 +179,18 @@ class Sweep:
                 row = self.jobs[i]
                 if not row.get("ok"):
                     continue                   # failed point → NaN slice
-                data = core_results.open_member(
-                    self.dir / doc_name(i), row["job_id"], scratch=scratch)
+                doc = self.dir / doc_name(i)
+                data = core_results.open_member(doc, row["job_id"], scratch=scratch)
                 try:
-                    c = _first_domain(data, name)[1]
+                    if data.attrs.get("solver") == "rcwa":
+                        actual = rcwa_name(doc)
+                        if name != actual:
+                            raise RuntimeError(
+                                f"RCWA solver {name!r} not found at point {i} "
+                                f"(available: {actual!r})")
+                        c = core_results.to_dataset(data.get_rcwa(), name=name)
+                    else:
+                        c = _first_domain(data, name)[1]
                 finally:
                     data.close()               # shared scratch: not cleared here
                 if first is None:
@@ -206,11 +222,12 @@ class Sweep:
     def _cube(self, first, ok) -> "core_results.Dataset":
         fields = {key: self._stack(first, ok, key) for key in first.fields}
         sweep = self._sweep_coords()
+        labels = getattr(first, "labels", {}) or {}
         dims: dict = {}
         coords: dict = {}
         for key in fields:
             per_dims = list((getattr(first, "dims", {}) or {}).get(key) or [])
-            lead = _lead_names(self.axis_names, per_dims)
+            lead = _lead_names(self.axis_names, [*per_dims, *labels])
             dims[key] = lead + per_dims
             c = {new: sweep[old] for old, new in zip(self.axis_names, lead)
                  if old in sweep}
@@ -218,7 +235,7 @@ class Sweep:
             coords[key] = c
         return core_results.Dataset(
             fields, dims, coords, getattr(first, "units", None),
-            name=getattr(first, "name", "") or "")
+            name=getattr(first, "name", "") or "", labels=labels)
 
     def _check_agree(self, first, c, i: int) -> None:
         if set(first.fields) != set(c.fields):
@@ -233,6 +250,9 @@ class Sweep:
         if (getattr(first, "units", {}) or {}) != (getattr(c, "units", {}) or {}):
             raise RuntimeError(
                 f"point {i} units disagree with the first point")
+        if (getattr(first, "labels", {}) or {}) != (getattr(c, "labels", {}) or {}):
+            raise RuntimeError(
+                f"point {i} axis labels disagree with the first point")
         for key, arr in c.fields.items():
             if arr.shape != first.fields[key].shape:
                 raise RuntimeError(
@@ -257,7 +277,9 @@ class Sweep:
                 np.issubdtype(dtype, np.floating)
                 or np.issubdtype(dtype, np.complexfloating)):
             dtype = np.float64          # NaN needs a float-able slot
-        out = np.full(self.grid + np.shape(base), np.nan, dtype=dtype)
+        out = np.empty(self.grid + np.shape(base), dtype=dtype)
+        if self.n_points > len(ok):
+            out.fill(np.nan)
         for i, c in ok.items():
             out[self._pos(i)] = c.fields[key]
         return out

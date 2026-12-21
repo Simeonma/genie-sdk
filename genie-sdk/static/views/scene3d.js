@@ -187,6 +187,27 @@ const GEO_NUM_FIELDS = {
   ring_z: [["center", true], ["inner_radius", false], ["outer_radius", false], ["height", false]],
 };
 
+// Both views show the reference plane. A null size covers the physical
+// domain on that axis. Only a literal zero denotes the inward normal.
+export function portPlane(port, d) {
+  const { center, size } = port;
+  if (port.enabled === false || center?.length !== 3 || size?.length !== 3 ||
+      !center.every(Number.isFinite) || size.filter(s => s === 0).length !== 1) return null;
+  const axis = size.indexOf(0), pos = center.slice(), t = size.slice();
+  for (let i = 0; i < 3; i++) {
+    if (size[i] === null) {
+      const lo = d["xyz"[i]+"min"], hi = d["xyz"[i]+"max"];
+      pos[i] = (hi + lo) / 2;
+      t[i] = hi - lo;
+    }
+    if (i !== axis && !(Number.isFinite(t[i]) && t[i] > 0)) return null;
+  }
+  const k = [0, 0, 0];
+  k[axis] = port.direction === "-" ? -1 : 1;
+  const col = port.excitation ? SCENE_PALETTE.MARKERS.SOURCE : SCENE_PALETTE.MARKERS.MONITOR;
+  return {axis, pos, t, k, col};
+}
+
 export class Scene3D {
   constructor(containerId) {
     this.container = document.getElementById(containerId);
@@ -205,7 +226,7 @@ export class Scene3D {
     this._capUnits = null;       /* 剖面盖板：每对象一个独立 pass 场景 */
     this._capPlaneGeo = null;    /* 自建的盖板平面几何（共享，重建时释放） */
     this._sel = null;            /* 当前选中 {kind, index} → 3D 高亮 */
-    this._srcGroups = {}; this._monGroups = {};   /* 源/监视器的对象组（高亮用） */
+    this._srcGroups = {}; this._monGroups = {}; this._portGroups = {};
     this._pxClamped = [];
     /* 能力表（G39）：scene.js 依此决定浮条按钮可用性，2D 降级是它的补集 */
     this.capabilities = {
@@ -728,12 +749,14 @@ export class Scene3D {
     const markerR = domainSz * 0.02;
     this._srcGroups = {};
     this._monGroups = {};
+    this._portGroups = {};
     (conf.source || []).forEach((s, i) => {
       if (s.enabled !== false) this._buildSourceMarker(s, i, markerR, d);
     });
     (conf.monitor || []).forEach((m, i) => {
       if (m.enabled !== false) this._buildMonitorMarker(m, i, markerR, d);
     });
+    (conf.port || []).forEach((p, i) => this._buildPortMarker(p, i, markerR, d));
 
     (conf.mesh || []).forEach((m, i) => {
       if (!m || m.enabled === false) return;
@@ -1604,10 +1627,16 @@ export class Scene3D {
       this._ray.params.Line.threshold = 0;
     }
     this._ray.setFromCamera(ndc, this.camera);
-    const hits = this._ray.intersectObjects(this.structureGroup.children, true);
+    const hits = this._ray.intersectObjects(
+      [...this.structureGroup.children, ...Object.values(this._portGroups)], true);
     for (const h of hits) {
       let o = h.object;
-      while (o && o.parent && o.parent !== this.structureGroup) o = o.parent;
+      while (o && o.parent && o.parent !== this.structureGroup && o.parent !== this.markerGroup)
+        o = o.parent;
+      if (o?.userData.portIndex != null) {
+        selectObj("port", o.userData.portIndex);
+        return;
+      }
       if (o && o.userData && o.userData.geoIndex != null) {
         if (typeof selectObj === "function")
           selectObj("geometry", o.userData.geoIndex);
@@ -1670,8 +1699,8 @@ export class Scene3D {
             targets.push(this._geoIdxMeshes[i]);
         });
       }
-    } else if (sel.kind === "source" || sel.kind === "monitor") {
-      const map = sel.kind === "source" ? this._srcGroups : this._monGroups;
+    } else {
+      const map = {source:this._srcGroups, monitor:this._monGroups, port:this._portGroups}[sel.kind];
       if (map && map[sel.index]) targets.push(map[sel.index]);
     }
     if (!targets.length) { this.markDirty(); return; }
@@ -1850,6 +1879,23 @@ export class Scene3D {
     return line;
   }
 
+  _directedPlane(g, {axis, k, pos, t}, radius, col) {
+    g.add(this._fillPlane(axis, t, pos, col, 0.18));
+    g.add(this._planeFrame(pos, t, axis, col, 0.85));
+    const L = radius * 6.5;
+    g.add(this._arrow(k, pos, L, col, L * 0.26, L * 0.10));
+  }
+
+  _buildPortMarker(port, index, radius, d) {
+    const plane = portPlane(port, d);
+    if (!plane) return;
+    const g = new THREE.Group();
+    g.userData.portIndex = index;
+    this._directedPlane(g, plane, radius, plane.col);
+    this.markerGroup.add(g);
+    this._portGroups[index] = g;
+  }
+
   _buildSourceMarker(src, index, radius, d) {
     src = this._resolveNums(src, "source", ["radius", "theta", "phi", "psi"]);
     const col = SCENE_PALETTE.MARKERS.SOURCE;
@@ -1858,18 +1904,7 @@ export class Scene3D {
     const g = new THREE.Group();
 
     if (planar) {
-      const { axis, k, pos, t } = this._injectionPlane(src, d);
-      g.add(this._fillPlane(axis, t, pos, col, 0.18));
-      /* 注入面轮廓：单层矩形细框（_planeFrame），读作一片"孔径" */
-      g.add(this._planeFrame(pos, t, axis, col, 0.85));
-
-      /* 传播方向：唯一的方向语言就是这支箭头（长度锚定域尺度，
-       * 倾斜按实际 k 矢量，同方言默认） */
-      const kl = Math.hypot(k[0], k[1], k[2]) || 1;
-      const L = radius * 6.5;
-      g.add(this._arrow(
-        [k[0] / kl, k[1] / kl, k[2] / kl], pos, L, col, L * 0.26, L * 0.10));
-
+      this._directedPlane(g, this._injectionPlane(src, d), radius, col);
       this.markerGroup.add(g);
       this._srcGroups[index] = g;
       return;

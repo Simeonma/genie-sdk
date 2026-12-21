@@ -1,9 +1,9 @@
 import { $, el, mintName } from "./util.js";
 import { exec } from "../core/bus.js";
 import { ICON_SRC, previewEl } from "../views/previews.js";
-import { cfg } from "./state.js";
+import { cfg, inspectorSel, toast } from "./state.js";
 import { requestEdit, resultMode } from "./result.js";
-import { runBuild, runMode, runModel } from "./term.js";
+import { runBuild, runMode, runModel, runRcwa } from "./term.js";
 import { selectObj } from "./inspector.js";
 import { openLibraryDialog } from "../views/material.js";
 
@@ -47,7 +47,7 @@ export function buildToolbar() {
   const solverBtns = $("tb-solver-btns");
   if (solverBtns) {
     // add_solver 能省名字：实例名由 SDK 起
-    for (const t of ["fdtd", "mode"]) {
+    for (const t of ["fdtd", "mode", "rcwa"]) {
       solverBtns.appendChild(tbBtn({
         title: "Declare a " + t + " solver (genie.add_solver(type='" + t + "'))",
         icon: "solver_" + t, text: t,
@@ -93,6 +93,15 @@ export function buildToolbar() {
             + `genie.set(${JSON.stringify(name)}, center=[0.0, 0.0, 0.0], size=[2e-6, 2e-6, 2e-6])`);
         } }));
     }
+    monBtns.appendChild(tbBtn({
+      title: "Add a modal port. Drive one input mode and measure all ports.",
+      icon: "mon_mode", text: "Port",
+      onClick: () => {
+        const [solver, name] = fdtdNamed("port");
+        const addr = JSON.stringify(solver + "." + name);
+        fire('genie.' + solver + '.add_port(' + JSON.stringify(name) + ')\n'
+          + 'genie.set(' + addr + ', size=[None, None, 0.0], direction="+")');
+      } }));
   }
 
   const matBtns = $("tb-mat-btns");
@@ -213,6 +222,21 @@ export function buildToolbar() {
       icon: "play", text: "Run", cls: "run-btn", onClick: () => runMode() }));
   }
 
+  const rcwaRun = $("tb-rcwa-run-btns");
+  if (rcwaRun) {
+    rcwaRun.appendChild(tbBtn({
+      title: RCWA_RUN_TITLE,
+      icon: "play", text: "Run", cls: "run-btn",
+      onClick: () => {
+        if (resultMode) return requestEdit();
+        const rcwa = (cfg?.solvers || []).filter((s) => s.kind === "rcwa");
+        const solver = rcwa.length === 1 ? rcwa[0]
+          : inspectorSel.kind === "rcwa" && rcwa.find((s) => s.id === inspectorSel.i);
+        if (solver) runRcwa(solver.name);
+        else toast("Select an RCWA solver in Physics first.");
+      } }));
+  }
+
   const studyBtns = $("tb-study-btns");
   if (studyBtns) {
     studyBtns.appendChild(tbBtn({
@@ -272,6 +296,8 @@ export function syncViewMirror() {
   }
 }
 
+const RCWA_RUN_TITLE = "Run the selected RCWA solver on CPU";
+
 export function runBtnRefresh() {
   const l = $("submit-label");
   if (l) l.textContent = resultMode ? "Edit" : "Run";
@@ -283,6 +309,11 @@ export function runBtnRefresh() {
   const want = resultMode ? "switch_back" : "play";
   if (img && ICON_SRC[want] && img.getAttribute("src") !== ICON_SRC[want]) {
     img.src = ICON_SRC[want];
+  }
+  const rcwa = $("tb-rcwa-run-btns")?.querySelector("button");
+  if (rcwa) {
+    rcwa.title = resultMode ? "Switch to edit mode" : RCWA_RUN_TITLE;
+    rcwa.replaceChildren(previewEl(want), resultMode ? "Edit" : "Run");
   }
   const rb = $("run-py");
   if (rb) {
