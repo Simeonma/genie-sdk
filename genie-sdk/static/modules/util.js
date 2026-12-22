@@ -9,6 +9,10 @@ export function el(tag, cls, text) {
   return e;
 }
 
+export function reservedName(name) {
+  return name === "global_source" || name === "global_monitor";
+}
+
 // 自动编号：第 1 个用裸名，之后 base_2、base_3 …；bare = false 一律带序号（mat_1、param_1）。
 export function mintName(base, taken, bare = true) {
   let name = bare ? base : base + "_1";
@@ -75,9 +79,11 @@ export function guiViewOf(c) {
   return Object.assign({}, c, c.model);
 }
 
-// fdtd 包络的唯一取法：solver 槽按 kind 找，不读任何平铺副本。
+// A document has one FDTD solver at most. The name "fdtd" can belong to MODE or RCWA.
+export function fdtdSolver(cfg) {
+  return cfg?.solvers?.find((s) => s.kind === "fdtd");
+}
+
 export function fdtdConfig(cfg) {
-  const sv = ((cfg && cfg.solvers) || []).find(
-    (s) => s && (s.kind || "fdtd") === "fdtd");
-  return (sv && sv.config) || {};
+  return fdtdSolver(cfg)?.config || {};
 }

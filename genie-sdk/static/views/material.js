@@ -1,44 +1,15 @@
 "use strict";
 
-import { exec } from "../core/bus.js";
+import { submitEdit } from "../core/ring.js";
 import { modal, btn, selectTable } from "../core/modal.js";
 import { getCfg } from "../modules/state.js";
-import { py } from "../modules/util.js";
+import { el, mintName, py, reservedName } from "../modules/util.js";
 import { matColor } from "./scene3d.js";
 
-/* ── matlib 事件 → 等待者 ──────────────────────────────────────── */
-let _lastRows = null;
-let _waiters = [];
-
+// The worker publishes a complete list on open, import and deletion.
+let _libCtl = null;
 export function ingestMatlib(data) {
-  if (!data || !Array.isArray(data.materials)) return;
-  _lastRows = data.materials;
-  _waiters = _waiters.filter((w) => !w(_lastRows));
-}
-
-function waitRows(timeout = 10000) {
-  return new Promise((resolve) => {
-    let done = false;
-    const cb = (rows) => {
-      if (done) return;
-      done = true;
-      clearTimeout(t);
-      resolve(rows);
-    };
-    const t = setTimeout(() => {
-      if (done) return;
-      done = true;
-      _waiters = _waiters.filter((w) => w !== cb);
-      resolve(_lastRows || []);
-    }, timeout);
-    _waiters.push(cb);
-  });
-}
-
-async function refreshRows() {
-  _lastRows = null;
-  await exec("genie._material_library()", { echo: false }).catch(() => {});
-  return waitRows();
+  if (Array.isArray(data?.materials)) _libCtl?.onRows(data.materials);
 }
 
 function swatch(name) {
@@ -54,38 +25,19 @@ function swatch(name) {
   return wrap;
 }
 
-function row(cells, extra) {
-  return Object.assign({ cells }, extra || {});
-}
-
-function fill(body, t) {
-  body.innerHTML = "";
-  const hint = document.createElement("div");
-  hint.className = "dlg-note";
-  hint.textContent = "Loading local material library…";
-  body.appendChild(hint);
-  refreshRows().then((rows) => {
-    body.innerHTML = "";
-    if (!rows.length) {
-      hint.textContent = "The local library is empty.";
-      body.appendChild(hint);
-      return;
-    }
-    t(rows);
-  });
-}
-
-function uniqueName(taken, base) {
-  if (!taken.has(base)) return base;
-  let i = 2;
-  while (taken.has(base + "_" + i)) i += 1;
-  return base + "_" + i;
-}
-
-let _libCtl = null;                      /* 打开的 Library 弹窗（matfit 到达时重绘） */
-
-export function openLibraryDialog() {
-  const w = modal("Material library", { wide: true });
+export function openLibraryDialog(addToModel) {
+  let editMode = false;
+  let editName = null, editType = null, editBody = null;
+  let saving = false;
+  let loading = false;
+  let entries = [];
+  const previews = new Map();
+  const w = modal("Material library", { wide: true, canClose: () => {
+    if (saving) return false;
+    if (!editMode) return true;
+    const edited = editName.value.trim() || [...editBody.querySelectorAll("input")].some((i) => i.value.trim());
+    return !edited || window.confirm("Discard the unsaved material?");
+  } });
   const body = w.body;
   body.classList.add("lib-wrap");
   const left = document.createElement("div");
@@ -97,16 +49,40 @@ export function openLibraryDialog() {
   let currentName = null;
   let delPending = null;                 /* 二次确认的目标名 */
   let tbl;                               /* 左列表 */
-  let editMode = false;                  /* 右栏 = 添加（可编辑） */
-  let editName = null, editType = null, editBody = null;
+  const controls = el("div", "lib-filters");
+  const search = el("input", "dlg-input");
+  search.type = "search";
+  search.placeholder = "Search materials";
+  search.setAttribute("aria-label", "Search materials");
+  const source = el("select", "dlg-select");
+  source.setAttribute("aria-label", "Filter by source");
+  for (const [value, label] of [["", "All sources"], ["builtin", "Built-in"], ["user", "User"]]) {
+    source.add(new Option(label, value));
+  }
+  const count = el("span", "lib-count");
+  count.setAttribute("role", "status");
+  w.root.querySelector(".dlg-title").after(count);
+  controls.append(search, source);
+  const list = el("div", "lib-list");
+  left.append(controls, list);
+  search.addEventListener("input", () => rebuild(currentName));
+  source.addEventListener("change", () => rebuild(currentName));
+  search.addEventListener("keydown", (event) => {
+    if (["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) tbl?.navigate(event);
+  });
+  w.root.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.isComposing || editMode || (!search.value && !source.value)) return;
+    event.preventDefault();
+    search.value = source.value = "";
+    rebuild(currentName);
+    search.focus();
+  });
+  search.focus();
 
   const COLS = ["Wavelength (µm)", "nx", "kx", "ny", "ky", "nz", "kz"];
 
   function note(text) {
-    const d = document.createElement("div");
-    d.className = "lib-empty";
-    d.textContent = text;
-    return d;
+    return el("div", "lib-empty", text);
   }
 
   function fmtNum(v) {
@@ -138,6 +114,8 @@ export function openLibraryDialog() {
       const inp = document.createElement("input");
       inp.type = "text";
       inp.className = "lib-cell";
+      inp.setAttribute("aria-label", COLS[c] + ", row " + (r + 1));
+      inp.disabled = c >= 3 && editType.value === "isotropic";
       inp.inputMode = "decimal";
       inp.dataset.r = String(r);
       inp.dataset.c = String(c);
@@ -195,17 +173,14 @@ export function openLibraryDialog() {
     table.addEventListener("input", () => ensureTrailingRow(tbody));
   }
 
-  function materialType(pts) {
-    const groups = (pts && pts.axes) || [];
-    return groups.length > 1 ? "anisotropic" : "isotropic";
-  }
-
   // 查看 / 添加共用同一套排版：Name + Type + 7 列表。查看只读、添加可编。
   function renderDetail(mode) {
     editMode = mode === "edit";
     left.classList.toggle("locked", editMode);
-    right.innerHTML = "";
-    const pts = editMode ? null : _fits.get("lib:" + (currentName || ""));
+    left.inert = editMode;
+    right.replaceChildren();
+    right.scrollTop = 0;
+    const pts = editMode ? null : previews.get(currentName);
 
     const bar = document.createElement("div");
     bar.className = "lib-mode";
@@ -213,7 +188,8 @@ export function openLibraryDialog() {
     nl.textContent = "Name";
     const nameIn = document.createElement("input");
     nameIn.className = "dlg-input";
-    nameIn.placeholder = "e.g. MyFilm";
+    nameIn.setAttribute("aria-label", "Material name");
+    nameIn.placeholder = editMode ? "e.g. MyFilm" : "";
     if (editMode) {
       nameIn.value = "";
     } else {
@@ -224,6 +200,7 @@ export function openLibraryDialog() {
     tl.textContent = "Type";
     const typeSel = document.createElement("select");
     typeSel.className = "dlg-select";
+    typeSel.setAttribute("aria-label", "Material type");
     for (const t of ["isotropic", "anisotropic"]) {
       const o = document.createElement("option");
       o.value = t;
@@ -233,7 +210,7 @@ export function openLibraryDialog() {
     if (editMode) {
       typeSel.value = "isotropic";
     } else {
-      typeSel.value = materialType(pts);
+      typeSel.value = !pts ? "" : pts.fits.length > 1 ? "anisotropic" : "isotropic";
       typeSel.disabled = true;
     }
     bar.appendChild(nl);
@@ -241,9 +218,17 @@ export function openLibraryDialog() {
     bar.appendChild(tl);
     bar.appendChild(typeSel);
     right.appendChild(bar);
+    if (currentName && !editMode) {
+      const target = modelName();
+      if (target !== currentName)
+        right.appendChild(el("div", "lib-hint", "Will be added to the model as " + target + "."));
+    }
 
     const { table, tbody } = makeTable();
-    right.appendChild(table);
+    const tableArea = el("div", "dlg-scroll");
+    table.setAttribute("aria-label", "Refractive index and extinction coefficient by wavelength");
+    tableArea.appendChild(table);
+    right.appendChild(tableArea);
 
     if (editMode) {
       editName = nameIn;
@@ -269,23 +254,32 @@ export function openLibraryDialog() {
           ins[6].value = ins[2].value;
         }
       };
-      table.addEventListener("input", mirrorIso);
+      const hint = el("div", "lib-hint");
+      tableArea.before(hint);
+      const refreshHint = () => {
+        const filled = [...tbody.rows].filter((row) => row.cells[0].firstChild.value.trim()).length;
+        hint.textContent = filled && filled < 5
+          ? "With fewer than 5 rows, the fit will be nearly constant."
+          : "Paste columns from a spreadsheet or type the values below.";
+      };
+      table.addEventListener("input", () => { mirrorIso(); refreshHint(); });
+      refreshHint();
       typeSel.addEventListener("change", () => {
         const iso = typeSel.value === "isotropic";
         lockIsoCols(iso);
         if (iso) mirrorIso();
       });
-      lockIsoCols(true);
+      nameIn.focus();
       return;
     }
 
     if (!currentName) {
-      right.appendChild(note("Select a material to see its n/k data."));
+      tableArea.appendChild(note("Select a material to see its n/k data."));
       return;
     }
     if (!pts) {
-      requestLibraryPoints(currentName);
-      right.appendChild(note("Loading n/k data…"));
+      requestPreview();
+      tableArea.appendChild(note("Loading n/k data…"));
       return;
     }
     const groups = pts.fits || [];
@@ -327,122 +321,131 @@ export function openLibraryDialog() {
     }
   }
 
-  async function saveNew() {
+  function showError(message, field) {
+    let alert = right.querySelector(".dlg-err");
+    if (!alert) {
+      alert = el("div", "dlg-err");
+      alert.setAttribute("role", "alert");
+      right.querySelector(".lib-mode").after(alert);
+    }
+    alert.textContent = message;
+    if (field) {
+      field.setAttribute("aria-invalid", "true");
+      field.focus();
+    }
+  }
+
+  right.addEventListener("input", () => {
+    if (!editMode) return;
+    right.querySelector(".dlg-err")?.remove();
+    right.querySelector("[aria-invalid]")?.removeAttribute("aria-invalid");
+  });
+
+  async function changeLibrary(code, selectName) {
+    if (saving) return;
+    setSaving(true);
+    try {
+      // import_material and _library_delete both emit the new list before done.
+      await submitEdit(code, { echo: true });
+      if (w.root.isConnected) {
+        if (selectName) search.value = source.value = "";
+        rebuild(selectName);
+      }
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function setSaving(on) {
+    saving = on;
+    body.inert = w.acts.inert = on;
+    w.root.setAttribute("aria-busy", String(on));
+  }
+
+  function saveNew() {
     const name = editName.value.trim();
-    const mode = editType.value === "isotropic" ? "iso" : "aniso";
-    if (!name) { toastErr("name is required"); return; }
+    const iso = editType.value === "isotropic";
+    if (!name) return showError("Enter a name for the material.", editName);
     const rows = [];
     for (const tr of editBody.children) {
-      const vals = [...tr.querySelectorAll("input")]
-        .map((i) => i.value.trim());
-      if (vals.every((v) => v === "")) continue;
-      const need = mode === "iso" ? 3 : 7;   /* iso: wl/nx/kx；y/z 可空 */
-      const head = vals.slice(0, need);
-      if (head.some((v) => v === "")) {
-        toastErr("incomplete row — fill wavelength, n and k (x axis)");
-        return;
-      }
-      const nums = head.map(Number);
-      if (nums.some((v) => !isFinite(v))) { toastErr("non-numeric value"); return; }
+      const fields = [...tr.querySelectorAll("input")].slice(0, iso ? 3 : 7);
+      if (fields.every((i) => !i.value.trim())) continue;
+      const nums = fields.map((i) => Number(i.value));
+      const bad = fields.findIndex((i, k) => !i.value.trim() || !Number.isFinite(nums[k]));
+      const line = "Row " + (tr.sectionRowIndex + 1) + " · ";
+      if (bad >= 0) return showError(line + "Enter a number for " + COLS[bad] + ".", fields[bad]);
+      if (nums[0] <= 0) return showError(line + "Wavelength must be positive.", fields[0]);
       rows.push(nums);
     }
-    if (!rows.length) { toastErr("no data rows"); return; }
-    try {
-      await exec("genie.import_material(" + py(name) + ", " + py(rows)
-        + ", mode=" + py(mode) + ", wl_unit=" + py("um") + ")",
-        { echo: true });
-      toastErr("");
-      editMode = false;
-      currentName = name;
-      rebuild();
-      renderDetail("view");
-      renderActs();
-    } catch (e) {
-      toastErr(e && e.message ? e.message : String(e));
-    }
+    if (!rows.length) return showError("Enter at least one row of data.", editBody.querySelector("input"));
+    return changeLibrary("genie.import_material(" + py(name) + ", " + py(rows)
+      + ", mode=" + py(iso ? "iso" : "aniso") + ", wl_unit='um')", name);
   }
 
-  function toastErr(msg) {
-    let el = right.querySelector(".dlg-err");
-    if (!el) {
-      el = document.createElement("div");
-      el.className = "dlg-err";
-      right.appendChild(el);
-    }
-    el.textContent = msg ? "✗ " + msg : "";
+  // A library label is a file name. Only an addressable name may become a model object.
+  function modelName() {
+    const taken = new Set((getCfg()?.materials || []).map((m) => m.name));
+    return /^[A-Za-z][A-Za-z0-9_-]*$/.test(currentName) && !reservedName(currentName)
+      ? mintName(currentName, taken) : mintName("mat", taken, false);
   }
 
-  const addBtn = btn("Add to model", true, () => {
-    const r = tbl && tbl.selected();
-    if (!r || !r.entry) return;
-    addEntry(r.entry.name);
-  });
-  addBtn.disabled = true;
-
-  async function addEntry(libName) {
-    addBtn.disabled = true;
-    const snap = getCfg() || {};
-    const taken = new Set(((snap.materials) || []).map((m) => m.name));
-    const name = uniqueName(taken, libName);
+  const addBtn = btn("Add to model", true, addEntry);
+  async function addEntry() {
+    if (saving || !currentName || editMode) return;
+    const name = modelName();
     const code = "genie.add_material(name=" + py(name) + ", type='library', "
-      + "library=" + py(libName) + ")\n"
-      + "genie.set(" + py("material." + name)
-      + ", band=(4e-7, 8e-7))";
+      + "library=" + py(currentName) + ")\n"
+      + "genie.set(" + py("material." + name) + ", band=(4e-7, 8e-7))";
+    setSaving(true);
     try {
-      await exec(code, { echo: true });
-      w.close();
-    } catch (e) {
-      addBtn.disabled = false;
+      if (await addToModel(code, showError)) w.close();
+    } finally {
+      setSaving(false);
     }
   }
 
-  const delBtn = btn("Delete", false, async () => {
-    const r = tbl && tbl.selected();
-    if (!r || !r.entry || r.entry.source !== "user") return;
-    if (delPending !== r.entry.name) {
-      delPending = r.entry.name;
-      delBtn.textContent = "Delete " + r.entry.name + "?";
-      delBtn.classList.add("pri");
+  const delBtn = btn("Delete", false, () => {
+    const entry = tbl?.selected()?.entry;
+    if (saving || entry?.source !== "user") return;
+    if (delPending !== entry.name) {
+      delPending = entry.name;
+      delBtn.textContent = "Delete " + entry.name + "?";
+      delBtn.classList.add("danger");
       return;
     }
-    delBtn.disabled = true;
-    try {
-      await exec("genie._library_delete(" + py(r.entry.name) + ")",
-        { echo: true });
-      delPending = null;
-      delBtn.textContent = "Delete";
-      delBtn.classList.remove("pri");
-      rebuild();
-    } finally {
-      delBtn.disabled = false;
-    }
+    changeLibrary("genie._library_delete(" + py(entry.name) + ")", null);
   });
-  delBtn.disabled = true;
 
   function onRow(r) {
-    currentName = r && r.entry ? r.entry.name : null;
-    editMode = false;
+    currentName = r?.entry.name || null;
     delPending = null;
     delBtn.textContent = "Delete";
-    delBtn.classList.remove("pri");
-    delBtn.disabled = !(r && r.entry && r.entry.source === "user");
-    addBtn.disabled = !(r && r.entry);
+    delBtn.classList.remove("danger");
+    delBtn.disabled = r?.entry.source !== "user";
+    addBtn.disabled = !currentName;
     renderDetail("view");
     renderActs();
   }
 
-  function rebuild() {
-    fill(left, (rows) => {
-      tbl = selectTable(
-        [{ label: "Material" }, { label: "Color" }, { label: "Source" }],
-        rows.map((r) => row(
-          [r.name, swatch(r.name),
-           r.source === "user" ? "user" : "built-in"],
-          { entry: r })),
-        onRow,
-        (r0) => { if (r0 && r0.entry) addEntry(r0.entry.name); });
-      left.appendChild(tbl.el);
-    });
+  function rebuild(selectedName) {
+    const query = search.value.trim().toLowerCase();
+    const matches = entries.filter((entry) => (!source.value || entry.source === source.value)
+      && entry.name.toLowerCase().includes(query));
+    count.textContent = matches.length === entries.length
+      ? entries.length + " materials" : matches.length + " of " + entries.length + " materials";
+    tbl = selectTable(
+      [{ label: "Material" }, { label: "Color" }, { label: "Source" }],
+      matches.map((entry) => ({
+        cells: [entry.name, swatch(entry.name), entry.source === "user" ? "User" : "Built-in"],
+        entry,
+      })), onRow, addEntry);
+    tbl.el.querySelector("table").setAttribute("aria-label", "Material library");
+    list.replaceChildren(tbl.el);
+    if (!matches.length) tbl.el.appendChild(note(entries.length
+      ? "No matching materials. Clear the search or change the source." : "The local library is empty."));
+    tbl.select(matches.findIndex((e) => e.name === selectedName));
   }
 
   // 底部按钮行：浏览 = Delete / New material / Add to model；添加 =
@@ -450,9 +453,8 @@ export function openLibraryDialog() {
     w.acts.innerHTML = "";
     if (editMode) {
       w.acts.appendChild(btn("Cancel", false, () => {
-        editMode = false;
-        renderDetail("view");
-        renderActs();
+        rebuild(currentName);
+        search.focus();
       }));
       w.acts.appendChild(btn("Save new material", true, saveNew));
       return;
@@ -465,14 +467,47 @@ export function openLibraryDialog() {
     w.acts.appendChild(addBtn);
   }
 
-  rebuild();
-  renderDetail("view");
-  renderActs();
+  // Read only the latest choice if the user moves through the list while
+  // the worker is still fetching a previous preview.
+  async function requestPreview() {
+    const name = currentName;
+    if (loading || !name || editMode || previews.has(name) || !w.root.isConnected) return;
+    loading = true;
+    try {
+      await submitEdit("genie._material_points(" + py(name) + ")");
+    } catch (err) {
+      if (!editMode && name === currentName) {
+        right.querySelector(".lib-empty")?.remove();
+        showError(err.message);
+      }
+    } finally {
+      loading = false;
+      if (name !== currentName) requestPreview();
+    }
+  }
 
-  _libCtl = { root: w.root, onPoints: () => {
-    if (document.body.contains(w.root)) renderDetail("view");
-    else _libCtl = null;
-  } };
+  _libCtl = {
+    root: w.root,
+    onRows(rows) {
+      entries = rows;
+      for (const name of previews.keys()) {
+        if (!entries.some((e) => e.name === name)) previews.delete(name);
+      }
+      if (!saving && !editMode) rebuild(currentName);
+    },
+    onPoints(data) {
+      previews.set(data.name, data);
+      if (!editMode && data.name === currentName) renderDetail("view");
+    },
+  };
+  w.root.addEventListener("close", () => {
+    if (_libCtl?.root === w.root) _libCtl = null;
+  });
+  list.appendChild(note("Loading local material library…"));
+  onRow(null);
+  submitEdit("genie._material_library()").catch((err) => {
+    list.replaceChildren(note(err.message));
+  });
   return w;
 }
 
@@ -506,18 +541,15 @@ export function materialPlot(name, meta) {
 }
 
 export function ingestMatfit(data) {
-  if (data && data.name) {
-    /* 弹窗条目（未入模，params=null）与卡片条目分 key——库名可以与
-     * 模型里的材料名相同，共用一个 key 会互相覆盖、来回重拉。 */
-    _fits.set(data.params ? data.name : "lib:" + data.name, data);
-    if (!data.params && _libCtl && _libCtl.onPoints) _libCtl.onPoints();
-    if (data.params) {
-      window.dispatchEvent(new CustomEvent("genie-matfit", { detail: data }));
-    }
-  }
+  if (!data?.name) return;
+  // Library previews live with the dialog. They must not replace a fitted
+  // material of the same name in the active document.
+  if (!data.params) return _libCtl?.onPoints(data);
+  _fits.set(data.name, data);
+  window.dispatchEvent(new CustomEvent("genie-matfit", { detail: data }));
 }
 
-// 两个拉取口共用：没到货就退避重试（最多 20 次，间隔 1s×2ⁿ，封顶 60s）。
+// Retry an unavailable fit on the model card with bounded backoff.
 const _pending = new Set();
 const _retry = new Map();
 function _fetchRetry(key, code, arrived, retry) {
@@ -525,7 +557,8 @@ function _fetchRetry(key, code, arrived, retry) {
   const tries = _retry.get(key) || 0;
   if (tries > 20) return;
   _pending.add(key);
-  exec(code, { echo: false })
+  // 预览与下一次参数编辑共用一个 worker。等到 done 再判断是否需要重取。
+  submitEdit(code)
     .catch(() => {})
     .finally(() => {
       _pending.delete(key);
@@ -533,14 +566,6 @@ function _fetchRetry(key, code, arrived, retry) {
       _retry.set(key, tries + 1);
       setTimeout(retry, Math.min(1000 * 2 ** tries, 60000));
     });
-}
-
-/* 弹窗打开某材料时拉一次原始表（每个 name 一次）；exec 被丢就退避重试。 */
-function requestLibraryPoints(name) {
-  const key = "lib:" + name;
-  if (_fits.has(key)) return;
-  _fetchRetry(key, "genie._material_points(" + py(name) + ")", () => _fits.has(key),
-    () => requestLibraryPoints(name));
 }
 
 export function requestMaterialFit(name, meta, addr) {
@@ -728,12 +753,13 @@ export function bindPlot(host, plot) {
     if (sel && sel.box && sel.box.parentNode) sel.box.parentNode.removeChild(sel.box);
     sel = null;
   };
-  host.addEventListener("mousedown", (e) => {
+  host.addEventListener("pointerdown", (e) => {
     const svg = e.target.closest("svg");
-    if (!svg || e.button !== 0) return;
+    if (!svg || e.button !== 0 || !e.isPrimary) return;
+    host.setPointerCapture(e.pointerId);
     const { r, scale } = geom(svg);
     sel = {
-      svg, scale, left: r.left, top: r.top,
+      id: e.pointerId, scale, left: r.left, top: r.top,
       x: e.clientX - r.left, y: e.clientY - r.top,
       box: document.createElement("div"),
     };
@@ -746,16 +772,17 @@ export function bindPlot(host, plot) {
     host.appendChild(sel.box);
     e.preventDefault();
   });
-  window.addEventListener("mousemove", (e) => {
-    if (!sel) return;
+  host.addEventListener("pointermove", (e) => {
+    if (sel?.id !== e.pointerId) return;
     const x = e.clientX - sel.left, y = e.clientY - sel.top;
     sel.box.style.left = Math.min(sel.x, x) + "px";
     sel.box.style.top = Math.min(sel.y, y) + "px";
     sel.box.style.width = Math.abs(x - sel.x) + "px";
     sel.box.style.height = Math.abs(y - sel.y) + "px";
   });
-  window.addEventListener("mouseup", (e) => {
-    if (!sel) return;
+  host.addEventListener("lostpointercapture", clearSel);
+  host.addEventListener("pointerup", (e) => {
+    if (sel?.id !== e.pointerId) return;
     const { x: sx, y: sy, scale } = sel;
     const x1 = e.clientX - sel.left, y1 = e.clientY - sel.top;
     const w = Math.abs(x1 - sx), h = Math.abs(y1 - sy);

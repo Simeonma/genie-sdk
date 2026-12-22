@@ -111,7 +111,6 @@ def _studio_args(rest):
 def _native_window(studio, url: str):
     try:
         import webview                             # pywebview (WebView2 shell)
-        from webview.menu import Menu, MenuAction
     except ImportError:
         print("pywebview not installed — falling back to the browser "
               "(pip install pywebview for the native window)")
@@ -125,20 +124,10 @@ def _native_window(studio, url: str):
     sw = u32.GetSystemMetrics(0) / scale
     sh = u32.GetSystemMetrics(1) / scale
 
-    def _reload(window):
-        try:
-            window.evaluate_js("location.reload()")
-        except Exception:                          # noqa: BLE001 — window gone
-            pass
-
-    menu = Menu("View", [
-        MenuAction("Reload page", _reload),
-    ])
     win = webview.create_window(
         "GENIE-OPTICS Studio", url,
         width=int(min(1440, sw * 0.92)),
-        height=int(min(900, sh * 0.92)),
-        menu=[menu])                               # pywebview 6: a list, not one Menu
+        height=int(min(900, sh * 0.92)))
     closing_ok = {"v": False}
 
     def _on_closing():

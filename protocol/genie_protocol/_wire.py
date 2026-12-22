@@ -1322,23 +1322,23 @@ class RcwaDomainSpec(_StrictModel):
              "two parallel vectors do not span a unit cell")
         return self
 
-class RcwaIncidenceSpec(_StrictModel):
-    'One plane-wave incidence: ``theta`` = polar angle from the +z normal (deg, light travels from the superstrate down into the stack), ``phi`` = azimuth from +x (deg); ``pol`` relative to the plane of incidence for s/p, lab axes for x/y, or the incoherent s+p average.'
-    theta: float = 0.0
-    phi: float = 0.0
-    pol: Literal["s", "p", "x", "y", "unpolarized"] = "unpolarized"
+def _rcwa_axis_input(value):
+    """Reject bool before coercion to float, also when editing a numeric slot."""
+    values = value if isinstance(value, (list, tuple)) else (value,)
+    if any(isinstance(x, bool) for x in values):
+        raise ValueError("RCWA axes require numeric values")
+    return value
 
-    @model_validator(mode="after")
-    def _check(self):
-        _req(0.0 <= self.theta < 90.0,
-             f"incidence.theta must be in [0, 90) degrees — at 90 the wave "
-             f"is grazing and carries no flux through the stack (got "
-             f"{self.theta!r})")
-        return self
 
 class RcwaConfigSpec(_StrictModel):
-    """Periodic cell with vacuum on both sides, evaluated at each z interval midpoint.
+    """Periodic cell evaluated at each z interval midpoint.
 
+    The first and last cuts are the bottom and top reference planes.
+    The solver infers each exterior medium from the adjacent geometry on
+    the outward side of that plane. Unoccupied space is vacuum.
+    All combinations of wavelength, incidence_theta and incidence_phi
+    carry both input polarizations. Angles are in degrees from the normal
+    and from +x, respectively.
     The SDK supplies explicit cuts and either a circular order n (radius
     2πn/√cell_area) or integer limits n1, n2 along the two reciprocal axes.
     """
@@ -1348,7 +1348,21 @@ class RcwaConfigSpec(_StrictModel):
     n: Optional[int] = Field(default=None, ge=1)
     n1: Optional[int] = Field(default=None, ge=0)
     n2: Optional[int] = Field(default=None, ge=0)
-    incidence: list[RcwaIncidenceSpec] = Field(min_length=1)
+    incidence_theta: Union[float, list[float]]
+    incidence_phi: Union[float, list[float]]
+
+    _axis_input = field_validator("wavelength", "incidence_theta", "incidence_phi",
+                                  mode="before")(_rcwa_axis_input)
+
+    @field_validator("incidence_theta", "incidence_phi")
+    @classmethod
+    def _angle_axis(cls, value, info):
+        values = value if isinstance(value, list) else [value]
+        if not values:
+            raise ValueError(f"{info.field_name} requires at least one angle in degrees")
+        if info.field_name == "incidence_theta" and any(not 0. <= t < 90. for t in values):
+            raise ValueError("incidence_theta must be in [0, 90) degrees")
+        return value
 
     _check_wavelength = field_validator("wavelength", mode="after")(
         _wavelength_ok)

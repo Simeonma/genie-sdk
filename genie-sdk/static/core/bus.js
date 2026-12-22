@@ -29,17 +29,51 @@
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body || {}) });
 
-  async function exec(code, opts) {
-    opts = opts || {};
+  // A completion may be delivered before the POST carrying its id returns.
+  // Keep early events only while a local request is waiting for that id.
+  const pending = new Set();
+  function finishExec(events, reset) {
+    for (const req of pending) {
+      if (reset) {
+        pending.delete(req);
+        req.done({ ok: false, err: "Studio restarted. Check the current document." });
+      } else if (req.id == null) {
+        req.early.push(...events);
+      } else {
+        const event = events.find((e) => e.id === req.id);
+        if (event) {
+          pending.delete(req);
+          req.done(event);
+        }
+      }
+    }
+  }
+
+  async function exec(code, opts = {}) {
+    const req = opts.onDone && { done: opts.onDone, early: [] };
+    if (req) pending.add(req);
     try {
-      return await post("/exec", {
+      const r = await post("/exec", {
         code: String(code == null ? "" : code),
         fresh: !!opts.fresh,
         echo: opts.echo !== false,
+        if_current: opts.ifCurrent,
       });
+      if (req && r?.id != null && pending.has(req)) {
+        req.id = r.id;
+        const early = req.early.find((e) => e.id === req.id);
+        if (early) { pending.delete(req); req.done(early); }
+        req.early = null;
+      }
+      return r;
     } finally {
+      if (req && req.id == null) pending.delete(req);
       window.dispatchEvent(new CustomEvent("genie-exec-settled"));
     }
   }
 
-  export { exec, get, post };
+  function forgetExec(id) {
+    for (const req of pending) if (req.id === id) pending.delete(req);
+  }
+
+  export { exec, finishExec, forgetExec, get, post };

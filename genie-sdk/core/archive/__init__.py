@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from typing import Iterable
@@ -99,6 +100,20 @@ def _check_state(state: dict) -> dict:
                 f"got {run!r}")
     return state
 
+def _replace(tmp, path):
+    # A Windows reader (including /events reading state.json) can briefly
+    # hold the destination open without FILE_SHARE_DELETE. Retry just the
+    # atomic swap, never the archive writes or a consumed result stream.
+    for delay in (0.005, 0.01, 0.02, 0.04, 0.08, 0.16):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
+    os.replace(tmp, path)
+
 class Writer:
     'Atomically write a whole `.gensim`: persist to temp → rename only on success.'
     def __init__(self, path) -> None:
@@ -130,7 +145,7 @@ class Writer:
             return False
         try:
             zf.close()
-            os.replace(tmp, self._path)   # atomic replace
+            _replace(tmp, self._path)
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
@@ -332,7 +347,7 @@ def _rewrite(path, drop, writes, stream) -> None:
                                  compress_type=info.compress_type)
             if writes is not None:
                 writes(dst)
-        os.replace(tmp, path)
+        _replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

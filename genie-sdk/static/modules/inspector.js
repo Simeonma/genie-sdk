@@ -1,30 +1,31 @@
 // modules/inspector.js — 检查器（FormPanel 只读驱动 + 参数面板 + 选中路由）。ES module：依赖经 import。
-import { $, el, fdtdConfig, mintName, py } from "./util.js";
-import { exec } from "../core/bus.js";
+import { $, el, fdtdSolver, mintName, py, reservedName } from "./util.js";
+import { edit } from "../views/kit.js";
 import { FormPanel } from "../views/form.js";
 import { attachCodeEditor } from "../views/codeedit.js";
-import { cfg, inspectorSel, scene, setInspectorSel, setTreeSel, toast } from "./state.js";
-import { renderSweepPane, sweepState } from "./sweep.js";
+import { cfg, selection, setSelection, treeGroupOpen, toast } from "./state.js";
+import { highlightSelection } from "./scene.js";
+import { Dock } from "./dock.js";
+import { renderSweepPane } from "./sweep.js";
 import { renderTree } from "./tree.js";
+import { modelStart, syncSolverTargets } from "./toolbar.js";
 
 /* 代码卡 Inputs | Script 页签的激活态（按卡记忆；面板状态，不落档） */
 const STRUCT_TAB = {};
 /* 结构卡代码面的拖拽高度（按结构名记忆；面板状态，不落档） */
 const STRUCT_CODE_H = {};
 
-// 配方 / 结构组两张代码卡共用的写腿：存不下只报 toast；键名是标识符走关键字参数，否则 **{"k": v}。
-const fail = () => toast("Save failed — see terminal", "err");
+// 输入表的键名是标识符走关键字参数，否则 **{"k": v}。
 const inputVal = (raw) => {
   const t = String(raw).trim();
   if (t !== "" && !isNaN(Number(t))) return Number(t);
   return t;
 };
-const commitTo = (addr) => (k, v) => exec(
+const commitTo = (addr) => (k, v) => edit(
   "genie.set(" + JSON.stringify(addr) + ", "
   + (/^[A-Za-z_]\w*$/.test(k)
     ? k + "=" + py(v)
-    : "**{" + JSON.stringify(k) + ": " + py(v) + "}") + ")",
-  { echo: false }).catch(fail);
+    : "**{" + JSON.stringify(k) + ": " + py(v) + "}") + ")");
 
 // 代码卡的 Inputs | Script 页签：激活态按 tabKey 记忆；返回当前页签与页签体。
 function codeTabs(body, secKey, secTitle, tabKey, rerender) {
@@ -63,32 +64,21 @@ function actionRow(host, text, onClick) {
 }
 
 export function renderInspector() {
-  let k = inspectorSel.kind, i = inspectorSel.i;
+  syncSolverTargets();
+  const { kind: k, i } = selection;
+  if (!cfg || !k) {
+    $("config-content").replaceChildren(modelStart());
+    return;
+  }
   if (k === "params") { renderParamsPane(); return; }
   // 扫参：树里 Study ▸ Sweep 是文件夹，点某个定义行才进卡
   if (k === "sweep") {
     const nm = Object.keys((cfg && cfg.sweeps) || {})[i];
-    if (nm) sweepState.sel = nm;
-    renderSweepPane();
+    renderSweepPane(nm);
     return;
   }
   if (k === "analysis") { renderAnalysisPane(i); return; }     // 后处理配方：模型级具名对象
   if (k === "structure") { renderStructurePane(i); return; }   // 参数化结构组
-  // 多实例按稳定的求解器 ID 选中。删除或重排其他实例不会改写选中的地址。
-  if (k === "rcwa") { FormPanel.showInstance(k, i); return; }
-  const _list = (k) => (k === "source" || k === "monitor" || k === "port" || k === "mesh")
-    ? (fdtdConfig(cfg)[k] || []) : (cfg[k] || []);
-  if (i != null && !(_list(k))[i]) i = null;
-  setInspectorSel({ kind: k, i });
-  if (!cfg) {
-    const c = $("config-content");
-    c.textContent = "";
-    const body = el("div", "pane-body");
-    body.appendChild(FormPanel._paneEmpty("domain", "还没有模型",
-      "写一段脚本（或载入示例），按 Run / Ctrl+Enter 预览——树、表单与 3D 会一起出现。"));
-    c.appendChild(body);
-    return;
-  }
   if (i == null) FormPanel.show(k);
   else FormPanel.showInstance(k, i);
 }
@@ -110,23 +100,39 @@ export const PARAM_BARE_UNIT_RE =
 
 export function _parseParamInput(text) {
   const t = String(text).trim();
-  if (t === "") return { err: "值不能为空" };
+  if (t === "") return { err: "Enter a value." };
   const m = t.match(PARAM_UNIT_SUFFIX_RE);
   if (m) {
     const num = m[1];
     const unit = m[2].replace(/[\u00b5\u03bc]/g, "u");
     const scale = PARAM_UNIT_SCALE[unit];
     if (scale == null) {
-      return { err: "未知单位 " + unit + "（支持 "
-               + Object.keys(PARAM_UNIT_SCALE).join("/") + "）" };
+      return { err: "Unknown unit " + m[2] + ". Choose from "
+               + Object.keys(PARAM_UNIT_SCALE).map((u) => u.replace(/^u/, "µ")).join(", ") + "." };
     }
-    return { val: num + "[" + unit + "]", si: Number(num) * scale };
+    const si = Number(num) * scale;
+    if (!Number.isFinite(si)) return { err: "Enter a finite value." };
+    return { val: num + "[" + unit + "]", si };
   }
   if (PARAM_BARE_UNIT_RE.test(t)) {
-    return { err: "单位写成方括号：0.5[um]（不要 0.5um）" };
+    return { err: "Put units in brackets, for example 0.5[µm]." };
   }
-  if (PARAM_NUM_RE.test(t)) return { val: Number(t), si: Number(t) };
+  if (PARAM_NUM_RE.test(t)) {
+    const n = Number(t);
+    return Number.isFinite(n) ? { val: n, si: n } : { err: "Enter a finite value." };
+  }
   return { val: t };                    /* 表达式：单位写进字面量 */
+}
+
+// Parameter addresses and expression identifiers must both accept the name.
+function parameterNameError(name, names) {
+  if (!name) return null;
+  if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name))
+    return "Start with a letter. Use up to 64 letters, digits or underscores.";
+  if (reservedName(name))
+    return name + " is reserved. Choose another name.";
+  if (names.includes(name)) return "Parameter " + name + " already exists. Edit its value above.";
+  return null;
 }
 
 export function renderParamsPane() {
@@ -137,23 +143,17 @@ export function renderParamsPane() {
   const params = (cfg.parameters && typeof cfg.parameters === "object")
     ? cfg.parameters : {};
   const names = Object.keys(params);
-  const setValue = (k, val) => exec(
+  const setValue = (k, val) => edit(
     "genie.set(" + JSON.stringify("parameter." + k) + ", value="
-    + py(val) + ")", { echo: false }).catch(() => {});
-  const removeParam = (k) => exec(
+    + py(val) + ")");
+  const removeParam = (k) => edit(
     "genie.remove(" + JSON.stringify("parameter." + k) + ")",
-    { echo: true }).catch(() => {});
-  // 幽灵行提交：名字可省（自动 param_N）；值解析不了就不建
-  const createParam = (name, val) => {
-    const nm = String(name || "").trim();
-    if (nm) {
-      if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(nm)) return;
-      if (names.includes(nm)) return;
-    }
-    const finalName = nm || mintName("param", new Set(names), false);
-    exec("genie.add_parameter(" + JSON.stringify(finalName) + ")\n"
-      + "genie.set(" + JSON.stringify("parameter." + finalName)
-      + ", value=" + py(val) + ")", { echo: true }).catch(() => {});
+    { echo: true });
+  const createParam = (name, val, input) => {
+    const key = name || mintName("param", new Set(names), false);
+    return edit("genie.add_parameter(" + py(key) + ")\n"
+      + "genie.set(" + py("parameter." + key) + ", value=" + py(val) + ")",
+      { echo: true, input });
   };
   FormPanel.renderPage(PARAM_SCHEMA(names, params, setValue,
     removeParam, createParam), body);
@@ -164,24 +164,32 @@ export function renderParamsPane() {
 // 参数卡：一张表（Name 只读 / Value 可编 / 行尾 ✕）。
 export function PARAM_SCHEMA(names, params, setValue, removeParam,
                              createParam) {
-  const ghost = { name: "", value: "" };
-  const maybeCreate = () => {
-    const t = String(ghost.value || "").trim();
-    if (!t) return;
-    const p = _parseParamInput(t);
-    if (p.err) return;
-    const nm = ghost.name;
-    /* 立刻清本地（不等重画）：焦点在输入框时快照不重建面板，闭包不重置
-     * 会让下一次"填值"复用上一次的名字（实测 ~ parameter.L2 已存在）。 */
-    ghost.name = "";
-    ghost.value = "";
-    createParam(nm, p.val);
+  // One draft row. A pointer click on + can also commit the active input
+  // before click fires. Keep the row locked until the worker acknowledges it.
+  const submit = async (control, explicit = false) => {
+    const grid = control.closest(".mtx");
+    const name = grid.querySelector('[data-path="param.new.name"]');
+    const value = grid.querySelector('[data-path="param.new.value"]');
+    if (value.readOnly) return;
+    const key = name.value.trim();
+    const problem = parameterNameError(key, names);
+    if (problem) return FormPanel._reject(name, problem);
+    const text = value.value.trim();
+    if (!text && !explicit) return;
+    const parsed = _parseParamInput(text || "1");
+    if (parsed.err) return FormPanel._reject(value, parsed.err);
+    name.readOnly = value.readOnly = true;
+    const done = await createParam(key, parsed.val, value);
+    if (!grid.isConnected) return;
+    name.readOnly = value.readOnly = false;
+    if (done) name.value = value.value = "";
   };
+  const commitDraft = (_, input) => submit(input);
   const rows = names.map((k) => ({ cells: [
-    { kind: "str", path: "param." + k + ".name", value: k },
-    { kind: "str", path: "param." + k + ".value",
+    { kind: "str", path: "parameter." + k + ".name", value: k, aria: "Parameter " + k },
+    { kind: "str", path: "parameter." + k + ".value", aria: "Value of " + k,
       value: params[k] == null ? "" : String(params[k]),
-      hint: "数字 / 带单位（0.5[um]）/ 表达式（d/4）",
+      hint: "Enter a number, a value with units such as 0.5[µm], or an expression such as d/4.",
       validate: (t) => _parseParamInput(t).err || null,
       onSet: (t) => {
         const p = _parseParamInput(t);
@@ -190,24 +198,24 @@ export function PARAM_SCHEMA(names, params, setValue, removeParam,
   ] }));
   rows.push({ cells: [
     { kind: "str", path: "param.new.name", value: "",
-      hint: "参数名：字母开头；留空 → 自动 param_N",
-      onSet: (t) => { ghost.name = t; maybeCreate(); } },
+      aria: "New parameter name", placeholder: "Name (optional)",
+      hint: "Start with a letter or leave blank for an automatic name.",
+      onSet: commitDraft },
     { kind: "str", path: "param.new.value", value: "",
-      hint: "填完这个格子就建参数（失焦或回车）",
-      validate: (t) => (String(t || "").trim()
-        ? _parseParamInput(t).err || null : null),
-      onSet: (t) => { ghost.value = t; maybeCreate(); } },
+      aria: "New parameter value", placeholder: "Enter value",
+      hint: "Press Enter or leave the cell to add. Use + with an empty value for 1.",
+      onSet: commitDraft },
   ] });
   return { sections: [{ type: "section", key: "params",
     title: "Global parameter settings", open: true, items: [
       { type: "table", caption: "",
-        cols: [{ label: "name" }, { label: "value" }],
+        cols: [{ label: "Name" }, { label: "Value" }],
         rows,
         deleteRow: { title: "Delete parameter (expressions using it need separate handling)",
           max: names.length,
           insertTitle: "Add parameter",
           onClick: (i) => { if (names[i]) removeParam(names[i]); },
-          onInsert: () => createParam("", 1) },
+          onInsert: (button) => submit(button, true) },
       },
     ] }] };
 }
@@ -224,17 +232,16 @@ export function renderAnalysisPane(i) {
   const setInput = commitTo(addr);
   const params = rec.params || [];
   const inputs = rec.inputs || {};
-  const saveCode = (text) => exec(
-    "genie.set(" + JSON.stringify(addr) + ", script=" + py(text) + ")",
-    { echo: false }).catch(fail);
+  const saveCode = (text) => edit(
+    "genie.set(" + JSON.stringify(addr) + ", script=" + py(text) + ")");
   const body = el("div", "pane-body");
 
   const head = el("div", "sec-head", "Analysis · " + name);
   head.appendChild(FormPanel._plotBtn("analysis", addr, name));
   body.appendChild(head);
   body.appendChild(el("div", "pane-empty",
-    "只读消费已有监视器结果（白名单动词）；不创建模型对象。"
-    + "函数签名即输入表；输出 = 返回值（带轴的能画图，裸数值/矩阵也能存）。"));
+    "Define " + name + "(genie, …) to read existing results. Arguments appear in Inputs. "
+    + "Return data with axes to plot it."));
 
   const { active, pane } = codeTabs(body, "an-tabs:" + name, "Analysis settings",
     "analysis:" + name, () => renderAnalysisPane(i));
@@ -266,8 +273,8 @@ export function renderAnalysisPane(i) {
     code.addEventListener("change", () => { saveCode(code.value); syncRun(); });
     pane.appendChild(code);
     const run = actionRow(pane, "Run analysis", () => {
-      exec("_analysis_out = genie.run_analysis(" + JSON.stringify(name)
-        + ")\nprint(_analysis_out)", { echo: true }).catch(() => {});
+      edit("_analysis_out = genie.run_analysis(" + JSON.stringify(name)
+        + ")\nprint(_analysis_out)", { echo: true });
     });
     const syncRun = () => {
       const typed = code.value.trim();
@@ -275,8 +282,8 @@ export function renderAnalysisPane(i) {
       const missing = params.filter((k) => inputs[k] == null);
       run.disabled = !hasCode || missing.length > 0;
       run.title = run.disabled
-        ? (!hasCode ? "缺代码：先写 def " + name + "(genie, ...)"
-          : "缺输入：" + missing.join(", ") + "（先填 Inputs 表）")
+        ? (!hasCode ? "Add a function beginning with def " + name + "(genie, ...)"
+          : "Enter values for " + missing.join(", ") + " in the Inputs tab.")
         : "Run this recipe on the latest results (genie.run_analysis)";
     };
     syncRun();
@@ -301,8 +308,8 @@ export function renderStructurePane(i) {
   const pos = (rec.position || [0, 0, 0]).slice();
   const setPosCell = (k, v) => {
     pos[k] = v;
-    exec("genie.set(" + JSON.stringify(addr) + ", position="
-      + py(pos) + ")", { echo: false }).catch(fail);
+    edit("genie.set(" + JSON.stringify(addr) + ", position="
+      + py(pos) + ")");
   };
   FormPanel.renderPage({ sections: [{ type: "section",
     key: "st-general:" + name, title: "General settings", open: true,
@@ -360,8 +367,8 @@ export function renderStructurePane(i) {
     const tabBody = el("div");
     tabBody.setAttribute("role", "tabpanel");
     const build = actionRow(tabBody, "Build structure", () => {
-      exec("genie.build_structure(" + JSON.stringify(name) + ")",
-        { echo: true }).catch(() => {});
+      edit("genie.build_structure(" + JSON.stringify(name) + ")",
+        { echo: true });
     });
     build.title = "Rebuild this structure's products (genie.build_structure)";
 
@@ -386,8 +393,8 @@ export function renderStructurePane(i) {
     ta.setAttribute("aria-label", "Structure function body");
     ta.value = rec.body || "";
     ta.addEventListener("change", () => {
-      exec("genie.set(" + JSON.stringify(addr) + ", body="
-        + py(ta.value) + ")", { echo: false }).catch(fail);
+      edit("genie.set(" + JSON.stringify(addr) + ", body="
+        + py(ta.value) + ")", { input: ta });
     });
     codeCard.appendChild(el("div", "code-wrap")).appendChild(ta);
     tabBody.appendChild(codeCard);
@@ -432,15 +439,22 @@ export function renderStructurePane(i) {
   if (scrollTarget) scrollTarget.scrollIntoView({ block: "nearest" });
 }
 
-export function selectObj(kind, i) {
-  setTreeSel(i == null ? { kind } : { kind, i: +i });
-  renderTree();
-  setInspectorSel({ kind, i: i == null ? null : +i });
-  renderInspector();
-  // 3D 联动高亮：选中什么，3D 里就圈出什么。
-  if (typeof scene !== "undefined" && scene && scene.highlightSelection) {
-    const OBJ_KINDS = ["geometry", "source", "monitor", "port", "materials"];
-    if (i != null && OBJ_KINDS.indexOf(kind) >= 0) scene.highlightSelection(kind, i);
-    else scene.clearHighlight();
+export function selectObj(kind, i = null, reveal = false) {
+  setSelection(kind, i);
+  if (reveal) {
+    if (kind === "materials" || kind === "geometry" || kind === "structure") {
+      treeGroupOpen.models = true;
+      treeGroupOpen[kind === "materials" ? "setup" : "structs"] = true;
+    } else if (kind === "analysis") {
+      treeGroupOpen.study = treeGroupOpen.analysis = true;
+    } else {
+      treeGroupOpen.solvers = true;
+      const fdtd = fdtdSolver(cfg);
+      if (fdtd) treeGroupOpen["solver:" + fdtd.name] = true;
+    }
+    if (!$("struct-panel").getClientRects().length) Dock.activatePanel("struct-panel");
   }
+  renderTree(reveal);
+  renderInspector();
+  highlightSelection();
 }

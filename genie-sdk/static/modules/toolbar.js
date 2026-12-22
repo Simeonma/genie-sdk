@@ -1,34 +1,90 @@
-import { $, el, mintName } from "./util.js";
-import { exec } from "../core/bus.js";
+import { bindMenu } from "../views/menu.js";
+import { $, el, fdtdSolver, mintName, py } from "./util.js";
+import { runAfterEdits, submitEdit } from "../core/ring.js";
 import { ICON_SRC, previewEl } from "../views/previews.js";
-import { cfg, inspectorSel, toast } from "./state.js";
+import { cfg, objectsOf, selection, toast } from "./state.js";
 import { requestEdit, resultMode } from "./result.js";
 import { runBuild, runMode, runModel, runRcwa } from "./term.js";
 import { selectObj } from "./inspector.js";
 import { openLibraryDialog } from "../views/material.js";
+import { Dock } from "./dock.js";
 
-// VIEW 页的 3D 显示开关镜像：真身仍是 3D 浮条上的 #btn-*（[真身 id, 图标, 文案]）。
-const VIEW_MIRROR = [
-  ["btn-fitcam", "view_fit", "复位视角"],
-  ["btn-proj", "view_proj", "透视 / 正交"],
-  ["btn-sec", "view_section", "剖面切片"],
-  ["btn-wire", "view_wire", "结构线框"],
-  ["btn-ruler", "view_ruler", "边框坐标"],
-  ["btn-xray", "view_xray", "X 光"],
-  ["btn-shot", "view_shot", "截图"],
-];
+// 添加成功才定位。请求的返回值只是编号，等本次操作的完成事件和真实快照。
+async function createObject(kind, code, onError = (msg) => toast(msg, "err")) {
+  const before = new Set(objectsOf(cfg, kind).map((o) => o.id ?? o.name));
+  const active = selection;
+  try {
+    await submitEdit(code, { echo: true });
+  } catch (err) {
+    onError(err.message);
+    return false;
+  }
+  if (selection === active) {
+    const list = objectsOf(cfg, kind);
+    const index = list.findIndex((o) => !before.has(o.id ?? o.name));
+    if (index >= 0) {
+      const i = kind === "domain" ? null : (kind === "mode" || kind === "rcwa") ? list[index].id : index;
+      selectObj(kind, i, true);
+    }
+  }
+  return true;
+}
 
-// 发一条命令：回显进终端，失败也由终端报。
-const fire = (code) => exec(code, { echo: true }).catch(() => {});
+const solvers = {
+  fdtd: "Time-domain fields and monitor spectra",
+  mode: "Waveguide modes and effective indices",
+  rcwa: "Reflection and diffraction in periodic layers",
+};
+
+function addSolver(kind) {
+  if (kind === "fdtd" && objectsOf(cfg, "domain").length) return selectObj("domain", null, true);
+  return createObject(kind === "fdtd" ? "domain" : kind, "genie.add_solver(type='" + kind + "')");
+}
+
+// 首屏入口与功能区调用同一条命令。已有模型不插入引导行。
+export function modelStart() {
+  const host = el("section", "model-start");
+  if (!cfg) return host;
+  if (cfg.solvers?.length) {
+    host.append(el("h2", null, "Object settings"),
+      el("p", null, "Select an object in the tree to inspect its settings."));
+    return host;
+  }
+  const empty = !cfg.materials?.length && !cfg.geometry?.length && !cfg.structures?.length;
+  host.append(el("h2", null, empty ? "Start a model" : "Choose a solver"),
+    el("p", null, "Add a solver here or build your geometry in Design."));
+  const choices = el("div", "solver-list");
+  for (const [kind, description] of Object.entries(solvers)) {
+    const btn = tbBtn({ title: "Add " + kind.toUpperCase(), icon: "solver_" + kind,
+      cls: "solver-choice", onClick: () => addSolver(kind) });
+    const text = el("span", "solver-description");
+    text.append(el("strong", null, kind.toUpperCase()), el("span", null, description));
+    btn.appendChild(text);
+    btn.dataset.startSolver = kind;
+    choices.appendChild(btn);
+  }
+  host.appendChild(choices);
+  if (empty) {
+    const open = el("button", "open-project", "Open a model…");
+    open.type = "button";
+    open.appendChild(el("kbd", null, "Ctrl+O"));
+    open.addEventListener("click", () => $("file-open-btn").click());
+    host.appendChild(open);
+  }
+  return host;
+}
 
 // 一组对象已占的名字（自动编号的「已占」集合）。
 const names = (list) => new Set((list || []).map((x) => x.name));
 
-// FDTD 包络里加对象：地址用 fdtd 求解器名，名字在该包络的同类列表里自动编号。
-function fdtdNamed(list) {
-  const sv = ((cfg && cfg.solvers) || []).find((x) => x.kind === "fdtd");
-  const taken = names(((sv && sv.config) || {})[list]);
-  return [(sv && sv.name) || "fdtd", mintName(list, taken)];
+// The four object families share one address space inside their FDTD solver.
+function addToFdtd(kind, command) {
+  return () => {
+    const sv = fdtdSolver(cfg);
+    if (!sv) return;
+    const taken = names(["mesh", "source", "monitor", "port"].flatMap((key) => sv.config?.[key] || []));
+    return createObject(kind, command(sv.name, mintName(kind, taken)));
+  };
 }
 
 // 工具栏钮 = 图标 + 可选文字；没有 onClick 的是占位钮。
@@ -46,12 +102,11 @@ function tbBtn({ title, icon, text = null, aria = null, cls = "tb-btn tb-add", o
 export function buildToolbar() {
   const solverBtns = $("tb-solver-btns");
   if (solverBtns) {
-    // add_solver 能省名字：实例名由 SDK 起
-    for (const t of ["fdtd", "mode", "rcwa"]) {
-      solverBtns.appendChild(tbBtn({
-        title: "Declare a " + t + " solver (genie.add_solver(type='" + t + "'))",
-        icon: "solver_" + t, text: t,
-        onClick: () => fire("genie.add_solver(type='" + t + "')") }));
+    for (const t of Object.keys(solvers)) {
+      const btn = tbBtn({ title: "Add " + t.toUpperCase() + " solver", icon: "solver_" + t,
+        text: t, onClick: () => addSolver(t) });
+      btn.dataset.solver = t;
+      solverBtns.appendChild(btn);
     }
   }
 
@@ -61,10 +116,8 @@ export function buildToolbar() {
     meshBtns.appendChild(tbBtn({
       title: "Add a named refinement mesh (genie.<fdtd>.add_mesh(name)): box window + per-axis factor or absolute step",
       icon: "mesh", text: "Refinement",
-      onClick: () => {
-        const [solver, name] = fdtdNamed("mesh");
-        fire(`genie.${solver}.add_mesh(${JSON.stringify(name)})`);
-      } }));
+      onClick: addToFdtd("mesh", (solver, name) =>
+        `genie.${solver}.add_mesh(${py(name)})`) }));
   }
 
   const srcBtns = $("tb-src-btns");
@@ -74,10 +127,8 @@ export function buildToolbar() {
       srcBtns.appendChild(tbBtn({
         title: `Add ${label} (genie.<fdtd>.add_source(name, '${type}'))`,
         icon: type, text: label,
-        onClick: () => {
-          const [solver, name] = fdtdNamed("source");
-          fire(`genie.${solver}.add_source(${JSON.stringify(name)}, '${type}')`);
-        } }));
+        onClick: addToFdtd("source", (solver, name) =>
+          `genie.${solver}.add_source(${py(name)}, '${type}')`) }));
     }
   }
 
@@ -87,21 +138,16 @@ export function buildToolbar() {
       monBtns.appendChild(tbBtn({
         title: `Add ${label} (genie.<fdtd>.add_monitor(name, '${type}'))`,
         icon: "mon_" + type, text: label,
-        onClick: () => {
-          const [solver, name] = fdtdNamed("monitor");
-          fire(`genie.${solver}.add_monitor(${JSON.stringify(name)}, '${type}')\n`
-            + `genie.set(${JSON.stringify(name)}, center=[0.0, 0.0, 0.0], size=[2e-6, 2e-6, 2e-6])`);
-        } }));
+        onClick: addToFdtd("monitor", (solver, name) =>
+          `genie.${solver}.add_monitor(${py(name)}, '${type}')\n`
+          + `genie.set(${py(solver + "." + name)}, center=[0.0, 0.0, 0.0], size=[2e-6, 2e-6, 2e-6])`) }));
     }
     monBtns.appendChild(tbBtn({
       title: "Add a modal port. Drive one input mode and measure all ports.",
       icon: "mon_mode", text: "Port",
-      onClick: () => {
-        const [solver, name] = fdtdNamed("port");
-        const addr = JSON.stringify(solver + "." + name);
-        fire('genie.' + solver + '.add_port(' + JSON.stringify(name) + ')\n'
-          + 'genie.set(' + addr + ', size=[None, None, 0.0], direction="+")');
-      } }));
+      onClick: addToFdtd("port", (solver, name) =>
+        `genie.${solver}.add_port(${py(name)})\n`
+        + `genie.set(${py(solver + "." + name)}, size=[None, None, 0.0], direction="+")`) }));
   }
 
   const matBtns = $("tb-mat-btns");
@@ -110,12 +156,12 @@ export function buildToolbar() {
       matBtns.appendChild(tbBtn({
         title: `Add ${label} (genie.add_material(name, '${type}'))`,
         icon: "mat_" + type, text: label, aria: label,
-        onClick: () => fire(`genie.add_material(${JSON.stringify(mintName("mat", names(cfg && cfg.materials), false))}, '${type}')`) }));
+        onClick: () => createObject("materials", `genie.add_material(${JSON.stringify(mintName("mat", names(cfg && cfg.materials), false))}, '${type}')`) }));
     }
     matBtns.appendChild(tbBtn({
       title: "Material library — add to model, import, delete",
       icon: "mat_library", text: "Library", aria: "Library",
-      onClick: () => openLibraryDialog() }));
+      onClick: () => openLibraryDialog((code, report) => createObject("materials", code, report)) }));
   }
 
   const geoBtns = $("tb-geo-btns");
@@ -126,74 +172,26 @@ export function buildToolbar() {
                                  ["ngon_z", "N-gon"], ["ellipse_z", "Ellipse"], ["ring_z", "Ring"],
                                  ["polygon_z", "Polygon"]]) {
       geoBtns.appendChild(tbBtn({
-        title: `Add ${label} (genie.<fdtd>.add_${type}(name))`, icon: type, aria: label,
-        onClick: () => fire(`genie.add_geometry(name=${
+        title: `Add ${label}`, icon: type, aria: label,
+        onClick: () => createObject("geometry", `genie.add_geometry(name=${
           JSON.stringify(mintName(type, names(cfg && cfg.geometry)))}, type='${type}')`) }));
     }
-    const pickStructure = (name, left) => {
-      const idx = ((cfg && cfg.structures) || [])
-        .findIndex((r) => r.name === name);
-      if (idx >= 0) { selectObj("structure", idx); return; }
-      if (left > 0) setTimeout(() => pickStructure(name, left - 1), 250);
-    };
     const addStructure = (library) => {
       const name = library || mintName("structure", names(cfg && cfg.structures));
       const call = library
         ? "genie.add_structure(library=" + JSON.stringify(library) + ")"
         : "genie.add_structure(" + JSON.stringify(name) + ")";
-      exec(call, { echo: true })
-        .then(() => pickStructure(name, 8)).catch(() => {});
-    };
-    const closeMenu = () => {
-      const m = document.querySelector(".tb-menu");
-      if (m) m.remove();
-      document.removeEventListener("click", closeMenu);
-      document.removeEventListener("keydown", onKey);
-    };
-    const onKey = (e) => { if (e.key === "Escape") closeMenu(); };
-    const openMenu = () => {
-      closeMenu();
-      const lib = (cfg && cfg.structure_library) || [];
-      const menu = document.createElement("div");
-      menu.className = "tb-menu";
-      menu.setAttribute("role", "menu");
-      const item = (label, sub, onClick) => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "tb-menu-item";
-        b.setAttribute("role", "menuitem");
-        b.appendChild(document.createTextNode(label));
-        if (sub) {
-          const s = document.createElement("span");
-          s.className = "tb-menu-sub";
-          s.textContent = sub;
-          b.appendChild(s);
-        }
-        b.addEventListener("click", (e) => {
-          e.stopPropagation();
-          closeMenu();
-          onClick();
-        });
-        menu.appendChild(b);
-      };
-      item("Blank structure", "", () => addStructure(null));
-      for (const rec of lib) {
-        item(rec.name || "?", rec.description || "",
-          () => addStructure(rec.name));
-      }
-      const r = stBtn.getBoundingClientRect();
-      menu.style.left = Math.max(8, r.left) + "px";
-      menu.style.top = (r.bottom + 4) + "px";
-      document.body.appendChild(menu);
-      setTimeout(() => {
-        document.addEventListener("click", closeMenu);
-        document.addEventListener("keydown", onKey);
-      }, 0);
+      createObject("structure", call);
     };
     const stBtn = tbBtn({
-      title: "New parameterized structure group (genie.add_structure): blank, or from the bundled library",
-      icon: "structure", aria: "Structure group",
-      onClick: (e) => { e.stopPropagation(); openMenu(); } });
+      title: "Create a blank structure group or choose one from the library",
+      icon: "structure", aria: "Structure group" });
+    bindMenu(stBtn, "structure-menu", () => [
+      { label: "Blank structure", pick: () => addStructure(null) },
+      ...(cfg?.structure_library || []).map((rec) => ({
+        label: rec.name, detail: rec.description, pick: () => addStructure(rec.name),
+      })),
+    ]);
     geoBtns.appendChild(stBtn);
   }
 
@@ -215,25 +213,25 @@ export function buildToolbar() {
     runBtnRefresh();
   }
 
-  const modeRun = $("tb-mode-run-btns");
-  if (modeRun) {
-    modeRun.appendChild(tbBtn({
-      title: "Run the mode solver (genie.run_mode(); multiple instances: name them in the script)",
-      icon: "play", text: "Run", cls: "run-btn", onClick: () => runMode() }));
-  }
-
-  const rcwaRun = $("tb-rcwa-run-btns");
-  if (rcwaRun) {
-    rcwaRun.appendChild(tbBtn({
-      title: RCWA_RUN_TITLE,
+  for (const [kind, run] of [["mode", runMode], ["rcwa", runRcwa]]) {
+    const bar = $("tb-" + kind + "-run-btns");
+    if (!bar) continue;
+    const target = el("select", "solver-target");
+    target.setAttribute("aria-label", kind.toUpperCase() + " solver");
+    target.addEventListener("change", () => {
+      if (target.value) selectObj(kind, Number(target.value), true);
+    });
+    bar.append(target, tbBtn({
+      title: "Run the selected " + kind.toUpperCase() + " solver",
       icon: "play", text: "Run", cls: "run-btn",
       onClick: () => {
         if (resultMode) return requestEdit();
-        const rcwa = (cfg?.solvers || []).filter((s) => s.kind === "rcwa");
-        const solver = rcwa.length === 1 ? rcwa[0]
-          : inspectorSel.kind === "rcwa" && rcwa.find((s) => s.id === inspectorSel.i);
-        if (solver) runRcwa(solver.name);
-        else toast("Select an RCWA solver in Physics first.");
+        const solver = cfg?.solvers?.find((s) => s.kind === kind && String(s.id) === target.value);
+        if (solver) run(solver.name);
+        else {
+          target.focus();
+          toast("Choose a " + kind.toUpperCase() + " solver first.");
+        }
       } }));
   }
 
@@ -242,38 +240,45 @@ export function buildToolbar() {
     studyBtns.appendChild(tbBtn({
       title: "New post-processing recipe (genie.add_analysis(name)): read-only consumer of monitor results",
       icon: "analysis", text: "Analysis",
-      onClick: () => fire(`genie.add_analysis(${
+      onClick: () => createObject("analysis", `genie.add_analysis(${
         JSON.stringify(mintName("analysis", names(cfg && cfg.analysis)))})`) }));
     studyBtns.appendChild(tbBtn({
       title: "New parameter sweep (genie.add_sweep(name)): axes and values "
         + "are edited in the Sweep page",
       icon: "sweep", text: "Sweep",
-      onClick: () => fire(`genie.add_sweep(${
-        JSON.stringify(mintName("sweep", new Set(Object.keys((cfg && cfg.sweeps) || {}))))})`) }));
-    studyBtns.appendChild(tbBtn({
-      title: "PSO optimiser lands with L-24 (genie.add_param_optimization)",
-      icon: "pso", text: "PSO" })).disabled = true;
+      onClick: () => runAfterEdits(`genie.add_sweep(${
+        JSON.stringify(mintName("sweep", new Set(Object.keys(cfg?.sweeps || {}))))})`,
+        { echo: true }).catch((e) => toast(e.message, "err")) }));
   }
 
   const viewBtns = $("tb-view-btns");
-  if (viewBtns) {
-    for (const [src, icon, label] of VIEW_MIRROR) {
-      const b = document.createElement("button");
+  const tools = $("scene-tools");
+  if (viewBtns && tools && !tools.classList.contains("hidden")) {
+    const actions = [];
+    for (const source of tools.querySelectorAll(".tool-btn")) {
+      const b = el("button", "tb-btn view-mirror-btn");
       b.type = "button";
-      b.className = "tb-btn view-mirror-btn";
-      b.id = "view-" + src;
-      b.dataset.preview = icon;
-      b.title = label;
-      b.setAttribute("aria-label", label);
+      b.id = "view-" + source.id;
+      b.dataset.preview = source.dataset.preview;
       b.addEventListener("click", () => {
-        const orig = $(src);
-        if (!orig) return;
-        orig.click();
-        setTimeout(syncViewMirror, 0);
+        Dock.activatePanel("scene-panel");
+        source.click();
       });
       viewBtns.appendChild(b);
+      actions.push([source, b]);
     }
-    syncViewMirror();
+    // The scene updates its buttons first, including the wireframe section lock.
+    function sync() {
+      for (const [source, b] of actions) {
+        b.disabled = source.disabled;
+        b.title = source.title;
+        for (const key of ["aria-label", "aria-pressed", "aria-controls"]) {
+          if (source.hasAttribute(key)) b.setAttribute(key, source.getAttribute(key));
+        }
+      }
+    }
+    tools.addEventListener("click", sync);
+    sync();
   }
   pruneEmptyGroups();
 }
@@ -286,17 +291,23 @@ export function pruneEmptyGroups() {
   });
 }
 
-// VIEW 镜像状态同步：真身的 aria-pressed 是唯一真源，镜像只读它。
-export function syncViewMirror() {
-  for (const [src] of VIEW_MIRROR) {
-    const a = $(src), b = $("view-" + src);
-    if (!a || !b) continue;
-    const p = a.getAttribute("aria-pressed");
-    if (p !== null) b.setAttribute("aria-pressed", p);
+// 菜单值和树共用求解器 ID。多实例未选时留空，不替用户猜运行目标。
+export function syncSolverTargets() {
+  const fdtd = document.querySelector('#tb-solver-btns [data-solver="fdtd"]');
+  if (fdtd) fdtd.title = objectsOf(cfg, "domain").length ? "Show FDTD settings" : "Add FDTD solver";
+  for (const kind of ["mode", "rcwa"]) {
+    const target = $("tb-" + kind + "-run-btns")?.querySelector(".solver-target");
+    if (!target) continue;
+    const list = (cfg?.solvers || []).filter((s) => s.kind === kind);
+    const chosen = list.length === 1 ? list[0]
+      : selection.kind === kind && list.find((s) => s.id === selection.i);
+    const options = list.map((s) => new Option(s.name, s.id));
+    if (!chosen) options.unshift(new Option("Choose solver…", ""));
+    target.replaceChildren(...options);
+    target.value = chosen ? String(chosen.id) : "";
+    target.title = chosen?.name || "Choose a solver to run";
   }
 }
-
-const RCWA_RUN_TITLE = "Run the selected RCWA solver on CPU";
 
 export function runBtnRefresh() {
   const l = $("submit-label");
@@ -310,10 +321,12 @@ export function runBtnRefresh() {
   if (img && ICON_SRC[want] && img.getAttribute("src") !== ICON_SRC[want]) {
     img.src = ICON_SRC[want];
   }
-  const rcwa = $("tb-rcwa-run-btns")?.querySelector("button");
-  if (rcwa) {
-    rcwa.title = resultMode ? "Switch to edit mode" : RCWA_RUN_TITLE;
-    rcwa.replaceChildren(previewEl(want), resultMode ? "Edit" : "Run");
+  for (const kind of ["mode", "rcwa"]) {
+    const run = $("tb-" + kind + "-run-btns")?.querySelector("button");
+    if (!run) continue;
+    run.title = resultMode ? "Switch to edit mode" : "Run the selected " + kind.toUpperCase() + " solver";
+    const label = resultMode ? "Edit" : "Run";
+    if (run.textContent !== label) run.replaceChildren(previewEl(want), label);
   }
   const rb = $("run-py");
   if (rb) {

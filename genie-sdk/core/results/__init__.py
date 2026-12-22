@@ -13,12 +13,12 @@ import numpy as np
 from .. import archive
 from .dataset import (H5_FORMAT_PREFIX, Dataset, _DataBase,
                       axes_of, dataset_h5_bytes, make_dataset, to_dataset)
-from .rcwa import RcwaDomain, RcwaIncidence, RcwaOrder, RcwaResult, RcwaSide, read_rcwa
+from .rcwa import RcwaDomain, RcwaOrder, RcwaPolarizedSide, RcwaResult, RcwaSide, read_rcwa
 from .view import dataset_view
 
 __all__ = ["H5_FORMAT_PREFIX", "SimData", "TimeResult", "FreqResult",
            "IndexResult", "ModeResult", "ModeExpansionResult", "PortResult", "Dataset",
-           "RcwaDomain", "RcwaIncidence", "RcwaOrder", "RcwaResult", "RcwaSide", "read_rcwa",
+           "RcwaDomain", "RcwaOrder", "RcwaPolarizedSide", "RcwaResult", "RcwaSide", "read_rcwa",
            "make_dataset", "dataset_h5_bytes", "to_dataset", "axes_of",
            "dataset_view", "read_dataset_bytes",
            "read_dataset",

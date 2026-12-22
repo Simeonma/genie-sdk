@@ -1,32 +1,33 @@
 import { $ } from "./util.js";
-import { Scene2D } from "../views/scene2d.js";
 import { Scene3D } from "../views/scene3d.js";
-import { cfg, displayCfg, scene, setScene } from "./state.js";
-// modules/scene.js — 3D 场景（WebGL→2D 降级 + 显示工具钮 + 渲染循环）。ES module：依赖经 import。
+import { cfg, displayCfg, scene, selection, setScene, toast } from "./state.js";
+// 只在完整初始化后发布场景，避免编辑和布局访问半初始化的渲染器。
 export function initScene() {
+  let view;
   try {
-    setScene(new Scene3D("three-container"));
-    scene.init();
-  } catch (e1) {
-    console.warn("WebGL 不可用，降级 Canvas 2D 等距投影:", e1);
-    if (scene && scene.renderer && scene.renderer.domElement
-        && scene.renderer.domElement.parentNode)
-      scene.renderer.domElement.parentNode.removeChild(scene.renderer.domElement);
-    try { if (scene && scene.renderer && scene.renderer.dispose) scene.renderer.dispose(); }
-    catch { /* 清场尽力而为 */ }
+    if (!window.THREE) throw new Error("The 3D library did not load.");
+    view = new Scene3D("three-container");
+    view.init();
+    setScene(view);
+  } catch (error) {
     setScene(null);
-    try {
-      setScene(new Scene2D("three-container"));
-      scene.init();
-    } catch (e2) {
-      console.error("Scene2D init failed:", e2);
-      const tip = document.createElement("div");
-      tip.className = "scene-fatal";
-      tip.textContent = "3D/2D 预览均初始化失败。页面其余功能不受影响。错误: "
-        + (e2 && e2.message ? e2.message : e2);
-      $("three-container").appendChild(tip);
-      return;
+    console.error("3D preview failed to start", error);
+    for (const renderer of [view?.axesRenderer, view?.renderer]) {
+      try { renderer?.dispose(); } catch (cleanup) { console.warn(cleanup); }
     }
+    const tip = document.createElement("div");
+    tip.className = "scene-fatal";
+    tip.setAttribute("role", "status");
+    const title = document.createElement("strong");
+    title.textContent = "3D preview unavailable";
+    const reason = document.createElement("span");
+    reason.textContent = error?.message || String(error);
+    const help = document.createElement("span");
+    help.textContent = "You can still edit the model, run simulations and view results.";
+    tip.append(title, reason, help);
+    $("scene-tools").classList.add("hidden");
+    $("three-container").replaceChildren(tip);
+    return;
   }
   $("btn-fitcam").addEventListener("click", () => scene.resetCamera());
   const rulerBtn = $("btn-ruler");
@@ -59,10 +60,7 @@ export function initScene() {
       secBtn.classList.toggle("active", on);
       secBtn.setAttribute("aria-pressed", String(on));
     }
-    if (secPanel) {
-      if (on && secBtn) secPanel.style.top = (secBtn.offsetTop || 0) + "px";
-      secPanel.classList.toggle("hidden", !on);
-    }
+    if (secPanel) secPanel.classList.toggle("hidden", !on);
   };
   if (secBtn) secBtn.addEventListener("click", (e) => {
     if (e.currentTarget.disabled) return;
@@ -83,14 +81,17 @@ export function initScene() {
   }
   if (secPos) secPos.addEventListener("input", () => {
     scene.setClipPos(Number(secPos.value) / 100);
+    const position = secPos.value + "%";
+    secPos.setAttribute("aria-valuetext", position);
+    secPanel.querySelector("output").value = position;
   });
 
   /* 结构着色：实体 → 实体+棱线 → 纯线框（三态循环） */
   const wireBtn = $("btn-wire");
-  const WIRE_LABEL = { solid: "实体", edges: "实体 + 线框", wire: "纯线框" };
+  const WIRE_LABEL = { solid: "Solid", edges: "Solid with edges", wire: "Wireframe" };
   const syncWireBtn = () => {
     if (!wireBtn) return;
-    const mode = scene.wireMode || "edges";
+    const mode = scene.wireMode;
     const on = mode !== "solid";
     wireBtn.classList.toggle("active", on);
     wireBtn.setAttribute("aria-pressed", String(on));
@@ -98,71 +99,67 @@ export function initScene() {
     wireBtn.title = "Structure shading: " + WIRE_LABEL[mode] + " (click to cycle)";
     wireBtn.setAttribute("aria-label", "Structure shading: " + WIRE_LABEL[mode]);
     /* G38：纯线框下没有面，剖面盖板无处可填 → 自动收掉剖面并禁用按钮 */
-    const wireOnly = mode === "wire";
-    if (secBtn && !secBtn.dataset.capOff) {
-      const blocked = wireOnly && !!scene.setSection;
+    if (secBtn) {
+      const blocked = mode === "wire";
       if (blocked && scene.showClip) {
         scene.setSection(false);
-        if (typeof toast === "function") {
-          toast("纯线框模式下已关闭剖面（没有面可截）", "warn");
-        }
+        toast("Section cut is off in wireframe view.", "warn");
       }
-      secBtn.disabled = !!blocked;
-      secBtn.classList.toggle("is-disabled", !!blocked);
+      secBtn.disabled = blocked;
+      secBtn.classList.toggle("is-disabled", blocked);
       secBtn.title = blocked ? "Section cut (unavailable in wire mode)" : "Section cut";
       if (blocked) syncSecPanel();
     }
   };
   if (wireBtn) wireBtn.addEventListener("click", () => {
     if (wireBtn.disabled) return;
-    const seq = (wireBtn.dataset.seq || "edges,wire,solid").split(",");
-    const cur = scene.wireMode || "edges";
-    const next = seq[(seq.indexOf(cur) + 1) % seq.length] || "edges";
-    scene.setWireframeMode(next);
+    const seq = ["edges", "wire", "solid"];
+    scene.setWireframeMode(seq[(seq.indexOf(scene.wireMode) + 1) % seq.length]);
     syncWireBtn();
   });
   /* btn-shot：3D 画布导出 PNG（对称批接线）。 */
   const shotBtn = $("btn-shot");
   if (shotBtn) shotBtn.addEventListener("click", () => {
     const cv = document.querySelector("#three-container canvas");
-    if (!cv) { toast("无 3D 画布", "warn"); return; }
-    const a = document.createElement("a");
-    a.download = "genie_3d_" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".png";
-    a.href = cv.toDataURL("image/png");
-    a.click();
-    toast("已导出 3D 截图", "ok");
+    if (!cv || !cv.width || !cv.height) { toast("The scene is not ready to export.", "warn"); return; }
+    try {
+      // WebGL can clear the drawing buffer after presenting a frame.
+      scene.markDirty();
+      scene.render();
+      const a = document.createElement("a");
+      a.download = "genie_3d_" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".png";
+      a.href = cv.toDataURL("image/png");
+      a.click();
+      toast("Scene PNG exported.", "ok");
+    } catch (e) {
+      toast("Could not export the scene. " + e.message, "err");
+    }
   });
 
-  const cap = scene.capabilities || {};
-  const gate = (id, ok, why) => {
-    const b = $(id);
-    if (!b || ok) return;
-    b.disabled = true;
-    b.classList.add("is-disabled");
-    b.dataset.capOff = "1";
-    if (why) b.title = b.title + "（" + why + "）";
-  };
-  const no3D = "2D 降级不可用";
-  gate("btn-xray", cap.xray !== false, no3D);
-  gate("btn-ruler", cap.rulers !== false, no3D);
-  gate("btn-proj", cap.projection !== false, no3D);
-  gate("btn-sec", cap.section !== false, no3D);
-  if (cap.wireModes && cap.wireModes.indexOf("wire") < 0 && wireBtn) {
-    /* 2D 只有实体/线框两态：循环序列砍掉纯线框 */
-    wireBtn.dataset.seq = "edges,solid";
-  }
   syncWireBtn();
+  requestAnimationFrame(animate);
+}
+
+export function highlightSelection() {
+  if (!scene) return;
+  const { kind, i } = selection;
+  if (i != null && ["geometry", "source", "monitor", "port", "materials"].includes(kind)) {
+    scene.highlightSelection(kind, i);
+  } else {
+    scene.clearHighlight();
+  }
 }
 
 export function updateScene() {
   if (!scene) return;
-  try { scene.updateScene(displayCfg || cfg || { domain: {}, mesh: {} }); } catch { /* 渲染失败不拦主流程 */ }
+  try {
+    scene.updateScene(displayCfg || cfg || { domain: {}, mesh: {} });
+    highlightSelection();
+  } catch { /* 渲染失败不拦主流程 */ }
 }
 
 // 渲染循环（每帧一拍；场景自己按脏标决定要不要重画）。
-export function animate() {
-  if (scene) {
-    scene.render();
-  }
+function animate() {
+  scene.render();
   requestAnimationFrame(animate);
 }

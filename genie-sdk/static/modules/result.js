@@ -1,86 +1,69 @@
 import { renderInspector } from "./inspector.js";
 import { cancel } from "./app.js";
-import { toast } from "./state.js";
+import { canEdit, selection, toast } from "./state.js";
+import { renderTree } from "./tree.js";
 import { runBtnRefresh } from "./toolbar.js";
 import { post } from "../core/bus.js";
 import { pollOnce } from "../core/ring.js";
 import { el } from "./util.js";
 export let resultMode = false;
 
-/* 结果态锁：输入件 disabled 防键盘 + 工具栏加对象按钮 disabled；
- * CSS(body.result-mode) 补 pointer-events+视觉降权；MutationObserver
- * 兜表单重渲染（树上点对象→FormPanel 重建→新输入件再上锁） */
-export let __resultLockMO = null;
-export const __RESULT_LOCK_TB = ["tb-mat-btns", "tb-geo-btns", "tb-src-btns",
-  "tb-mon-btns", "tb-mesh-btns", "tb-solver-btns", "tb-fdtd-run-btns",
-  "tb-study-btns", "tb-ana-box"];
+// Q134：结果只绑定物理模型。作业运行期间连分析和扫描定义也不能改。
+const MODEL_TOOLS = ":is(#tb-mat-btns, #tb-geo-btns, #tb-src-btns, #tb-mon-btns,"
+  + " #tb-mesh-btns, #tb-solver-btns, #tb-fdtd-run-btns) button:not(#submit)";
+const RUN_TOOLS = ":is(#tb-study-btns, #tb-file-box, .tb-run-box) :is(button, select),"
+  + " #script-open-btn, #script-save-btn, #script-saveas-btn, #term-reset, #run-py, #term-in";
+let configObserver = null;
 
-// 结果态锁得住的工具栏钮逐个走一遍（#submit 除外：Run⇄Edit 是钥匙，runBtnRefresh 管它）。
-function _resultTbButtons(fn) {
-  for (const id of __RESULT_LOCK_TB) {
-    const g = document.getElementById(id);
-    if (g) g.querySelectorAll("button").forEach(fn);
-  }
+function lockPanel() {
+  // 导航和看图不改模型。在换对象、切换页签后的新表单上也执行同一条规则。
+  if (canEdit(selection.kind)) return;
+  const panel = document.getElementById("config-content");
+  panel?.querySelectorAll("input, select, textarea, button:not(.plot-open-btn, .pane-tab)")
+    .forEach((control) => { control.disabled = true; });
 }
 
-// 上结果态锁：全禁用，本来可按的记号（解锁只解记了号的）。
-function _lockResultToolbar() {
-  _resultTbButtons((b) => {
-    if (b.id === "submit") return;
-    if (!b.disabled) b.dataset.resultLocked = "1";
-    b.disabled = true;
+function syncEditSurfaces() {
+  configObserver?.disconnect();
+  document.body.classList.toggle("result-mode", resultMode);
+  document.body.classList.toggle("run-lock", _runLock);
+  const ed = document.getElementById("code-editor");
+  if (ed) ed.readOnly = _runLock;
+
+  // 原本就不可用的按钮不解锁。运行态和结果态在同一拍交接也不漏锁。
+  document.querySelectorAll("[data-studio-locked]").forEach((b) => {
+    b.disabled = false;
+    delete b.dataset.studioLocked;
   });
-}
-export function __lockConfigInputs() {
-  const c = document.getElementById("config-content");
-  if (c) {
-    /* 扫参面（参数页底部的入口 + 扫参页本身）是**只读模型上的新动作**：
-     * 扫描不写当前 cfg，所以结果态的读锁不该锁它。 */
-    c.querySelectorAll("input, select, textarea").forEach(el => {
-      if (el.closest(".sweep-page")) return;
-      el.disabled = true;
-    });
-    c.querySelectorAll("button").forEach(b => {
-      if (b.closest(".plot-open-btn")) return;
-      if (b.closest(".sweep-page")) return;
+  const selector = _runLock ? MODEL_TOOLS + ", " + RUN_TOOLS : resultMode ? MODEL_TOOLS : "";
+  if (selector) {
+    document.querySelectorAll(selector).forEach((b) => {
+      if (!b.disabled) b.dataset.studioLocked = "1";
       b.disabled = true;
     });
   }
-  _lockResultToolbar();
-}
-export function __startResultLock() {
-  __lockConfigInputs();
-  const c = document.getElementById("config-content");
-  if (!c || __resultLockMO) return;
-  __resultLockMO = new MutationObserver(__lockConfigInputs);
-  __resultLockMO.observe(c, { childList: true, subtree: true });
-}
-export function __stopResultLock() {
-  if (__resultLockMO) { __resultLockMO.disconnect(); __resultLockMO = null; }
-  renderInspector();   // 重建当前表单 → 恢复各控件的本来 disabled 逻辑
-  /* 只解我们锁上的：本来就 disabled 的（PSO 占位钮等）保持原样 */
-  _resultTbButtons((b) => {
-    if (!b.hasAttribute("data-result-locked")) return;
-    b.disabled = false;
-    delete b.dataset.resultLocked;
-  });
+  renderTree();
+  renderInspector();
+  const panel = document.getElementById("config-content");
+  if (selector && panel) {
+    lockPanel();
+    if (!configObserver) configObserver = new MutationObserver(lockPanel);
+    configObserver.observe(panel, { childList: true, subtree: true });
+  }
+  runBtnRefresh();
 }
 
-// 进 / 出的唯一调用方 = boot 的每拍投影（host 的事实）；这里只管锁与按钮文案。
+// 结果态只吃 boot 的 host 投影，运行态跟随作业进度。
 export function enterResult() {
-  if (resultMode) return;   /* 已在结果态：直接返回 */
-  document.body.classList.add("result-mode");
+  if (resultMode) return;
   resultMode = true;
-  renderInspector();
-  __startResultLock();
-  runBtnRefresh();          /* 模式状态由按钮文案(Run⇄Edit) + 工具栏灰锁表达 */
+  syncEditSurfaces();
 }
 
 export function exitResult() {
-  document.body.classList.remove("result-mode");
+  if (!resultMode) return;
   resultMode = false;
-  __stopResultLock();
-  runBtnRefresh();
+  syncEditSurfaces();
 }
 
 // Edit 钮（工具栏 #submit / 脚本头 #run-py 的结果态形态）：事实住 host——
@@ -90,14 +73,8 @@ export function requestEdit() {
     .catch((e) => toast("Edit failed: " + (e && e.message || e), "err"));
 }
 
-const RUN_TOOLBAR_BOXES = ["tb-file-box", "tb-mat-box", "tb-geo-box",
-  "tb-solver-box", "tb-study-box", "tb-mesh-box", "tb-src-box",
-  "tb-mon-box", "tb-run-box", "tb-fdtd-run-box", "tb-mode-run-box", "tb-rcwa-run-box"];
-const RUN_LOCK_IDS = ["file-new-btn", "file-open-btn", "file-save-btn",
-  "file-saveas-btn", "file-setdir-btn", "script-open-btn",
-  "script-save-btn", "script-saveas-btn", "term-reset"];
 let _runPanel = null, _runLock = false, _cancelPending = false;
-let _runObs = null, _runJob = "";
+let _runJob = "";
 let _runDone = false, _runClosed = false;
 let _rowsExpanded = false, _lastRollup = null;
 
@@ -149,65 +126,6 @@ function _ensureRunPanel() {
   return root;
 }
 
-function _lockConfigNow() {
-  const c = document.getElementById("config-content");
-  if (!c) return;
-  c.querySelectorAll("input, select, textarea").forEach((el) => {
-    el.disabled = true;
-  });
-  c.querySelectorAll("button").forEach((b) => {
-    if (b.closest(".plot-open-btn")) return;   /* Plot = 只读动作 */
-    b.disabled = true;
-  });
-}
-
-function _lockEditSurfaces() {
-  if (_runLock) return;
-  _runLock = true;
-  document.body.classList.add("run-lock");
-  const ed = document.getElementById("code-editor");
-  if (ed) ed.readOnly = true;
-  const ti = document.getElementById("term-in");
-  if (ti) ti.disabled = true;
-  _lockConfigNow();
-  for (const id of RUN_TOOLBAR_BOXES) {
-    const box = document.getElementById(id);
-    if (box) box.querySelectorAll("button").forEach((b) => { b.disabled = true; });
-  }
-  for (const id of RUN_LOCK_IDS) {
-    const b = document.getElementById(id);
-    if (b) b.disabled = true;
-  }
-  if (!_runObs) {
-    const c = document.getElementById("config-content");
-    if (c) {
-      _runObs = new MutationObserver(_lockConfigNow);
-      _runObs.observe(c, { childList: true, subtree: true });
-    }
-  }
-}
-
-function _unlockEditSurfaces() {
-  document.body.classList.remove("run-lock");
-  const ed = document.getElementById("code-editor");
-  if (ed) ed.readOnly = false;
-  const ti = document.getElementById("term-in");
-  if (ti) ti.disabled = false;
-  if (_runObs) { _runObs.disconnect(); _runObs = null; }
-  renderInspector();          /* 恢复表单的本来 disabled 逻辑 */
-  for (const id of RUN_TOOLBAR_BOXES) {
-    const box = document.getElementById(id);
-    if (box) box.querySelectorAll("button").forEach((b) => { b.disabled = false; });
-  }
-  for (const id of RUN_LOCK_IDS) {
-    const b = document.getElementById(id);
-    if (b) b.disabled = false;
-  }
-  // 批 allTerminal 收窗时结果态可能已上锁：这里只解运行锁，结果态的锁重新上。
-  if (resultMode) _lockResultToolbar();
-  runBtnRefresh();
-}
-
 export function runLocked() { return _runLock; }
 
 function _completeRun(status) {
@@ -215,7 +133,7 @@ function _completeRun(status) {
   const wasCancel = _cancelPending;
   _runDone = true;
   _cancelPending = false;
-  if (_runLock) { _runLock = false; _unlockEditSurfaces(); }
+  if (_runLock) { _runLock = false; syncEditSurfaces(); }
   const root = _ensureRunPanel();
   root.classList.remove("hidden", "is-done", "is-failed", "is-canceled");
   const kind = wasCancel ? "canceled" : (status || "done");
@@ -399,7 +317,7 @@ export function runRows(data) {
     const cb = q(".run-cancel");
     cb.classList.remove("is-close", "hidden");
     if (!_cancelPending) { cb.disabled = false; cb.textContent = "Cancel job"; }
-    if (!_runLock) _lockEditSurfaces();
+    if (!_runLock) { _runLock = true; syncEditSurfaces(); }
   }
   _renderRows();
   if (!active.length) {

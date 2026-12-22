@@ -5,6 +5,8 @@ import math
 
 import numpy as np
 
+from .dataset import _field_source
+
 __all__ = ["dataset_view", "MAX_LINE", "MAX_MAP"]
 
 #: Points sent for a line axis (beyond: integer stride, reported).
@@ -44,7 +46,9 @@ def _peak_index(arr: np.ndarray, axis: int) -> int:
     mag = np.abs(arr)
     other = tuple(i for i in range(mag.ndim) if i != axis)
     with np.errstate(all="ignore"):
-        prof = np.nanmax(mag, axis=other) if other else mag
+        # Evanescent orders have no real XY basis. An entirely missing slice
+        # is valid here. fmax preserves NaN for it without emitting a warning.
+        prof = np.fmax.reduce(mag, axis=other) if other else mag
     prof = np.asarray(prof)
     finite = np.isfinite(prof)
     if not finite.any():
@@ -113,7 +117,7 @@ def dataset_view(ds, *, field: str | None = None, axes=None, slices=None,
             f"unknown field {field!r} — fields: {', '.join(names)}")
     arr = np.asarray(ds.fields[field])
     dims = _dims_for(ds, field, arr)
-    fields = [_field_meta(ds, n, np.asarray(ds.fields[n])) for n in names]
+    fields = [_field_meta(ds, n, np.asarray(_field_source(ds.fields, n))) for n in names]
 
     # ── scalar field: one number (component still applies) ──────────────
     if arr.ndim == 0:

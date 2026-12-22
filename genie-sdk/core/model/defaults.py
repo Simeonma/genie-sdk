@@ -58,6 +58,10 @@ def _set_slot(d: dict, key: str, axis: str, value: Any) -> None:
         arr = [None, None, None]
         d[key] = arr
     if arr[i] is None:
+        # A different propagation axis can expose an unset tuple slot.
+        if isinstance(arr, tuple):
+            arr = list(arr)
+            d[key] = arr
         arr[i] = value
 
 def _boundary_face(raw: Any, *, section=False) -> dict:
@@ -259,14 +263,11 @@ def _rcwa(conf: dict) -> None:
     _set(conf, "truncation", {"n": 10})
     _set(conf, "z_slice_tolerance", 5e-9)
     _set(conf, "wavelength", DEFAULT_WAVELENGTH)
-    _set(conf, "incidence", [{}])
-    for row in conf["incidence"]:
-        _set(row, "theta", 0.)
-        _set(row, "phi", 0.)
-        _set(row, "pol", "unpolarized")
+    _set(conf, "incidence_theta", 0.)
+    _set(conf, "incidence_phi", 0.)
 
 
-def _mode(conf: dict) -> None:
+def _mode(conf: dict, *, strip: bool) -> None:
     d = conf.get("domain") or {}
     conf["domain"] = d
     axis = d.get("axis") or "z"
@@ -298,6 +299,20 @@ def _mode(conf: dict) -> None:
             _set_slot(m, "center", a, 0.0 if dc is None else dc)
             _set_slot(m, "size", a, DEFAULT_SIZE if dsz is None else dsz)
         _refinement(m, (t1, t2))
+
+    if strip:
+        # Normal-axis edits are dormant when the section turns. Keep them
+        # in the draft and the editor, but never submit a 3D window to MODE.
+        i = "xyz".index(axis)
+        for obj in (d, *conf["mesh"]):
+            for key in ("center", "size"):
+                if obj.get(key) is not None and obj[key][i] is not None:
+                    obj[key] = list(obj[key])
+                    obj[key][i] = None
+            obj.pop(f"d{axis}", None)
+            obj.pop(f"factor_{axis}", None)
+        d.pop(f"{axis}_spacing", None)
+        d.pop(f"{axis}_coords", None)
 
 def _apply_global(conf: dict, global_source: dict | None,
                   *, strip: bool) -> None:
@@ -352,7 +367,7 @@ def effective_config(conf: dict, kind: str,
     'Return a new config with the authoring defaults filled in.'
     out = copy.deepcopy(conf or {})
     if kind == "mode":
-        _mode(out)
+        _mode(out, strip=strip_authoring)
     elif kind == "rcwa":
         _rcwa(out)
     else:

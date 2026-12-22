@@ -1,6 +1,8 @@
 import { selectObj } from "../modules/inspector.js";
 import { fdtdConfig } from "../modules/util.js";
 import { SCENE_PALETTE } from "./scene_palette.js";
+import { edgesOf, outlineGeometry, resolveGeometry, resolveNum,
+         structureRotation, structureShape } from "./scene_geometry.js";
 "use strict";
 
 const PX_CLAMP = { MIN: 12, MAX: 48 };
@@ -150,13 +152,13 @@ export function parseHexColor(v) {
 }
 
 // 0xRRGGBB → css rgba 串。
-export function cssRgba(hex, alpha) {
+function cssRgba(hex, alpha) {
   return "rgba(" + ((hex >> 16) & 255) + "," + ((hex >> 8) & 255)
     + "," + (hex & 255) + "," + alpha + ")";
 }
 
 // PML 外扩范围：各 pml 面 layers × 该轴名义格距；没有 pml 面 = null。
-export function pmlExtent(cfg, d) {
+function pmlExtent(cfg, d) {
   const dom = fdtdConfig(cfg).domain || {};
   const dx = dom.dx || 20e-9;
   const hs = { x_min: dx, x_max: dx, y_min: dom.dy || dx, y_max: dom.dy || dx,
@@ -177,19 +179,8 @@ export function pmlExtent(cfg, d) {
   return any ? out : null;
 }
 
-// 各几何类型要求值的字段：[字段名, 是否槽位数组]。
-const GEO_NUM_FIELDS = {
-  box: [["center", true], ["size", true]],
-  sphere: [["center", true], ["radius", false]],
-  cylinder: [["center", true], ["radius", false], ["height", false]],
-  ngon_z: [["center", true], ["circumradius", false], ["n_sides", false], ["height", false]],
-  ellipse_z: [["center", true], ["rx", false], ["ry", false], ["height", false]],
-  ring_z: [["center", true], ["inner_radius", false], ["outer_radius", false], ["height", false]],
-};
-
-// Both views show the reference plane. A null size covers the physical
-// domain on that axis. Only a literal zero denotes the inward normal.
-export function portPlane(port, d) {
+// A null port size spans the domain. Only a literal zero denotes the normal.
+function portPlane(port, d) {
   const { center, size } = port;
   if (port.enabled === false || center?.length !== 3 || size?.length !== 3 ||
       !center.every(Number.isFinite) || size.filter(s => s === 0).length !== 1) return null;
@@ -223,17 +214,11 @@ export class Scene3D {
     this.clipAxis = "z";         /* 剖切法轴 */
     this.clipT = 0.5;            /* 剖切位置（0..1 沿该轴） */
     this._clipPlane = null;
-    this._capUnits = null;       /* 剖面盖板：每对象一个独立 pass 场景 */
+    this._capUnits = [];         /* 相邻同色结构共用一个剖面模板 */
     this._capPlaneGeo = null;    /* 自建的盖板平面几何（共享，重建时释放） */
     this._sel = null;            /* 当前选中 {kind, index} → 3D 高亮 */
     this._srcGroups = {}; this._monGroups = {}; this._portGroups = {};
     this._pxClamped = [];
-    /* 能力表（G39）：scene.js 依此决定浮条按钮可用性，2D 降级是它的补集 */
-    this.capabilities = {
-      rulers: true, xray: true, projection: true,
-      section: true, highlight: true,
-      wireModes: ["solid", "edges", "wire"],
-    };
     this.structureMeshes = [];
     this._geoIdxMeshes = {};
     this.axesRenderer = null; this.axesScene = null; this.axesCamera = null;
@@ -242,7 +227,7 @@ export class Scene3D {
     /* 简化渲染（裁决 D）：对象数超阈值 → InstancedMesh 合批（裁决 B），
      * 线框/标签/拾取高亮让位性能，徽标示警 */
     this._simThreshold = 600;
-    this._simplified = false; this._simCount = 0; this._simBox = null;
+    this._simplified = false; this._simCount = 0; this._structureBox = null;
     this._simBadge = null;
   }
 
@@ -344,26 +329,22 @@ export class Scene3D {
 
     // ── HUD 坐标轴（第二渲染器，跟随主视角方向）──
     this.axesRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    // 140px @ bottom/left 14px：与 .scene-tools 的 14px 边距体系对齐（P0-4）
-    this.axesRenderer.setSize(140, 140);
+    this.axesRenderer.setSize(88, 88);
     this.axesRenderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.axesRenderer.setClearColor(SCENE_PALETTE.BLACK, 0);
-    this.axesRenderer.domElement.style.position = "absolute";
-    this.axesRenderer.domElement.style.bottom = "14px";
-    this.axesRenderer.domElement.style.left = "14px";
-    this.axesRenderer.domElement.style.zIndex = "10";
-    this.axesRenderer.domElement.style.pointerEvents = "none";
+    this.axesRenderer.domElement.className = "scene-axes";
+    this.axesRenderer.domElement.setAttribute("aria-hidden", "true");
     this.container.appendChild(this.axesRenderer.domElement);
 
     this.axesScene = new THREE.Scene();
-    const axLen = 24, axFov = 58;
+    const axLen = 22, axFov = 37;
     this.axesCamera = new THREE.OrthographicCamera(-axFov, axFov, axFov, -axFov, 0.1, 300);
     this.axesCamera.up.set(0, 0, 1);
     this.axesCamera.position.set(70, 85, 95);
     this.axesCamera.lookAt(0, 0, 0);
     const axColor = SCENE_PALETTE.MARKERS.AXIS;
     const axMat = new THREE.MeshBasicMaterial(
-      { color: axColor, transparent: true, opacity: 0.42 });
+      { color: axColor, transparent: true, opacity: 0.8 });
     const AX_UP = new THREE.Vector3(0, 1, 0);
     for (const dir of [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) {
       const d = new THREE.Vector3(dir[0], dir[1], dir[2]);
@@ -379,17 +360,11 @@ export class Scene3D {
     }
     this.axesScene.add(new THREE.Mesh(
       new THREE.SphereGeometry(2.1, 16, 16),
-      new THREE.MeshBasicMaterial({ color: axColor, transparent: true, opacity: 0.5 })));
-    const labelDist = axLen + 3;
+      new THREE.MeshBasicMaterial({ color: axColor })));
+    const labelDist = axLen + 6;
     this._addAxisLabelHUD("X", new THREE.Vector3(labelDist, 0, 0), axColor);
     this._addAxisLabelHUD("Y", new THREE.Vector3(0, labelDist, 0), axColor);
     this._addAxisLabelHUD("Z", new THREE.Vector3(0, 0, labelDist), axColor);
-
-    this._resizeTimer = null;
-    window.addEventListener("resize", () => {
-      if (this._resizeTimer) clearTimeout(this._resizeTimer);
-      this._resizeTimer = setTimeout(() => this.onResize(), 100);
-    });
   }
 
   _addAxisLabelHUD(text, pos, color) {
@@ -447,7 +422,7 @@ export class Scene3D {
   // 盒的 12 条棱：给中心、尺寸与线材质。
   _boxWire(c, size, mat) {
     const box = new THREE.BoxGeometry(size[0], size[1], size[2]);
-    const geo = this._edgesOf(box);
+    const geo = edgesOf(box);
     box.dispose();
     const line = new THREE.LineSegments(geo, mat);
     line.position.set(c[0], c[1], c[2]);
@@ -661,6 +636,7 @@ export class Scene3D {
     this.clearGroup(this.meshGroup);
     this.structureMeshes = [];
     this._pxClamped = [];            /* 符号标记随重建重新注册 */
+    this._buildStructures(cfg.geometry || []);
 
     const conf = fdtdConfig(cfg);
     const dom = conf.domain || {};
@@ -681,12 +657,12 @@ export class Scene3D {
     }
     // 空态即空（2026-12-01 站长拍）：域没定义时中间不放解释文案，纯留白。
     if (!hasDomain) {
-      const vb = this._geometryBounds(cfg.geometry) || {
-        xmin: -5e-7, xmax: 5e-7, ymin: -5e-7, ymax: 5e-7,
-        zmin: -5e-7, zmax: 5e-7,
-      };
-      Object.assign(d, vb);
-      this._domRanges = null;
+      const { min, max } = this._structureBox;
+      for (const axis of ["x", "y", "z"]) {
+        const valid = min[axis] < max[axis];
+        d[axis + "min"] = valid ? min[axis] : -5e-7;
+        d[axis + "max"] = valid ? max[axis] : 5e-7;
+      }
       if (this._rulerLayer) this._rulerLayer.textContent = "";
     }
     const cx = (d.xmin + d.xmax) / 2, cy = (d.ymin + d.ymax) / 2, cz = (d.zmin + d.zmax) / 2;
@@ -712,35 +688,6 @@ export class Scene3D {
       this._buildAxisRulers(cx, cy, cz, sx, sy, sz);
     }
 
-    this._geoIdxMeshes = {};
-    const geoms = (cfg.geometry || []).map((g, idx) => ({ g, idx }))
-      .filter(({ g }) => g.enabled !== false)
-      .sort((a, b) => (a.g.priority || 0) - (b.g.priority || 0));
-    /* 简化渲染（裁决 B/D）：超阈值 → InstancedMesh 合批（同类几何一次
-     * 绘制）；线框/标签/选中高亮让位性能，徽标示警。非 box/sphere 的
-     * 稀有类型走原逐对象路径（大批量场景里占比可忽略）。 */
-    this._simplified = geoms.length > this._simThreshold;
-    this._simCount = geoms.length;
-    if (this._simplified) {
-      this._buildStructureInstanced(geoms);
-    } else {
-      for (const { g, idx } of geoms) {
-      /* 3D 渲染前求值：cfg 槽里存表达式串（"-d" 等）是声明式发射的
-       * 设计（服务端求值为真源），3D 只是预览——这里先把数值字段
-       * 求值成数值副本，求值失败的对象整只跳过（resolveNum 已 warn）。 */
-      const rg = this._resolveGeometry(g);
-      if (!rg) continue;
-        const mesh = this.buildStructureMesh(rg);
-        if (mesh) {
-          mesh.userData.geoIndex = idx;     /* 拾取：mesh → cfg.geometry 下标 */
-          mesh.userData.prio = Number(rg.priority) || 0;   /* 剖面盖板分层用 */
-          this.structureGroup.add(mesh);
-          this.structureMeshes.push(mesh);
-          this._geoIdxMeshes[idx] = mesh;
-        }
-      }
-    }
-
     this.fitCamera();
     this._applyWireMode();   /* 重建后按当前三态上色/显隐（新对象默认全可见） */
 
@@ -760,18 +707,18 @@ export class Scene3D {
 
     (conf.mesh || []).forEach((m, i) => {
       if (!m || m.enabled === false) return;
-      const c = Array.isArray(m.center) ? m.center.map((v) => this.resolveNum(v, "mesh[" + i + "].center")) : null;
-      const s = Array.isArray(m.size) ? m.size.map((v) => this.resolveNum(v, "mesh[" + i + "].size")) : null;
+      const c = Array.isArray(m.center) ? m.center.map((v) => resolveNum(v, "mesh[" + i + "].center")) : null;
+      const s = Array.isArray(m.size) ? m.size.map((v) => resolveNum(v, "mesh[" + i + "].size")) : null;
       if (!c || !s || !(s[0] > 0) || !(s[1] > 0) || !(s[2] > 0)) return;
       this.markerGroup.add(this._meshRangeBox(c, s));
     });
 
-    // ── 简化模式收尾：徽标 + 包围盒（r128 Box3.setFromObject 不展开
+    // 简化模式徽标
     if (this._simBadge) {
       this._simBadge.classList.toggle("hidden", !this._simplified);
       if (this._simplified) {
         this._simBadge.textContent = "";
-        this._simBadge.appendChild(document.createTextNode("简化渲染 · " + this._simCount + " 对象"));
+        this._simBadge.appendChild(document.createTextNode("Simplified view · " + this._simCount + " objects"));
       }
     }
 
@@ -786,173 +733,25 @@ export class Scene3D {
     this.markDirty();   /* 结构重建必重画（相机不动也要） */
   }
 
-  resolveNum(v, fieldName) {
-    if (typeof v === "number") return Number.isFinite(v) ? v : null;
-    if (typeof v === "string" && v.trim())
-      console.warn("[scene3d] 字段", fieldName,
-        "表达式槽未解析（resolved 副本缺失）:", v);
-    return null;
-  }
-
-  // 表达式槽求值成数值副本；任一槽未解析 → 整只跳过（null）。
-  _resolveGeometry(g) {
-    const out = Object.assign({}, g);
-    const fields = GEO_NUM_FIELDS[out.type];
-    if (!fields) {
-      return out.type === "polygon_z" || out.type === "polygon_swept"
-        ? this._resolvePolygon(out) : out;
-    }
-    for (const [k, isTuple] of fields) {
-      const ok = isTuple ? this._tuple(out, k, k) : this._scalar(out, k, k);
-      if (!ok) return null;
-    }
-    return out;
-  }
-
-  // 槽位数组逐项求值并写回：缺失 = 成立；非数组或含未解析 = 不成立。
-  _tuple(obj, k, name) {
-    if (obj[k] == null) return true;
-    if (!Array.isArray(obj[k])) return false;
-    const r = obj[k].map((x, i) => this.resolveNum(x, name + "[" + i + "]"));
-    if (r.some((x) => x === null)) return false;
-    obj[k] = r;
-    return true;
-  }
-
-  _scalar(obj, k, name) {
-    if (obj[k] == null) return true;
-    const r = this.resolveNum(obj[k], name);
-    if (r === null) return false;
-    obj[k] = r;
-    return true;
-  }
-
-  _resolvePolygon(g) {
-    if (Array.isArray(g.vertices)) {
-      const verts = [];
-      for (const v of g.vertices) {
-        if (v == null) { verts.push([null, null]); continue; }
-        const x = v[0] == null ? null : this.resolveNum(v[0], "vertices");
-        const y = v[1] == null ? null : this.resolveNum(v[1], "vertices");
-        if (x === null || y === null) { verts.push([null, null]); continue; }
-        verts.push([x, y]);
-      }
-      g.vertices = verts;
-    }
-    return this._tuple(g, "z_range", "z_range") && this._tuple(g, "tilt", "tilt") ? g : null;
-  }
-
   // geometry 节点（数值数组，新 schema 形状）→ three.js mesh
   buildStructureMesh(g) {
     const color = _lin(this._materialColor(g.material));
-    let geo = null;
-    const c = g.center || [0, 0, 0];
-    let pos = { x: c[0], y: c[1], z: c[2] };
-    switch (g.type) {
-      case "box": {
-        /* 放置词汇 v2（2.0.6a1）：box = center + size */
-        const sz = g.size || [2e-7, 2e-7, 2e-7];
-        geo = new THREE.BoxGeometry(
-          Math.abs(sz[0]), Math.abs(sz[1]), Math.abs(sz[2]));
-        break;
-      }
-      case "sphere":
-        geo = new THREE.SphereGeometry(Math.abs(g.radius || 1e-7), 32, 24);
-        break;
-      case "cylinder": {
-        // 沿 z 拉伸的圆盘（THREE.CylinderGeometry 是 Y 轴向，用 extrude 保 z 对齐）
-        const shape = new THREE.Shape();
-        shape.absarc(0, 0, Math.abs(g.radius || 1e-7), 0, Math.PI * 2, false);
-        geo = this._extrude(shape, Math.abs(g.height || 2e-7), 48);
-        break;
-      }
-      case "ngon_z": {
-        const n = Math.max(3, Math.floor(g.n_sides || 6));
-        const r = Math.abs(g.circumradius || 1e-7);
-        const shape = new THREE.Shape();
-        for (let i = 0; i < n; i++) {
-          const a = (i / n) * Math.PI * 2;
-          const x = Math.cos(a) * r, y = Math.sin(a) * r;
-          if (i === 0) shape.moveTo(x, y); else shape.lineTo(x, y);
-        }
-        shape.closePath();
-        geo = this._extrude(shape, Math.abs(g.height || 2e-7), 1);
-        break;
-      }
-      case "ellipse_z": {
-        const shape = new THREE.Shape();
-        shape.absellipse(0, 0, Math.abs(g.rx || 1e-7), Math.abs(g.ry || 1e-7), 0, Math.PI * 2, false, 0);
-        geo = this._extrude(shape, Math.abs(g.height || 2e-7), 48);
-        break;
-      }
-      case "ring_z": {
-        const ri = Math.abs(g.inner_radius || 0);
-        const ro = Math.abs(g.outer_radius || 1e-7);
-        const shape = new THREE.Shape();
-        shape.absarc(0, 0, Math.max(ro, ri + 1e-30), 0, Math.PI * 2, false);
-        const hole = new THREE.Path();
-        hole.absarc(0, 0, Math.min(ri, ro), 0, Math.PI * 2, true);
-        shape.holes.push(hole);
-        geo = this._extrude(shape, Math.abs(g.height || 2e-7), 48);
-        break;
-      }
-      case "polygon_z":
-      case "polygon_swept": {
-        const { shapes, cx, cy } = this._polygonShape(g.vertices);
-        const zr = g.z_range || [-1e-7, 1e-7];
-        const hgt = Math.abs(zr[1] - zr[0]);
-        // 多实体分别挤出后合并为单一 geometry（一次绘制）
-        const parts = shapes.map((sh) => this._extrude(sh, hgt, 1));
-        geo = parts.length === 1 ? parts[0] : this._mergeGeoms(parts);
-        const zc = (zr[0] + zr[1]) / 2;
-        if (g.type === "polygon_swept") {
-          /* tilt = 截面随 (z − z_center) 平移斜率 → z 轴剪切；
-           * 先绕 z=0 剪切，再补常量平移使截面在 z_center 处居中。 */
-          const tx = Number(g.tilt && g.tilt[0]) || 0;
-          const ty = Number(g.tilt && g.tilt[1]) || 0;
-          if (tx || ty) {
-            const m = new THREE.Matrix4();
-            m.set(1, 0, tx, 0, 0, 1, ty, 0, 0, 0, 1, 0, 0, 0, 0, 1);
-            geo.applyMatrix4(m);
-            geo.translate(-tx * hgt / 2, -ty * hgt / 2, -hgt / 2);
-          }
-        }
-        /* polygon_z 不补第二次平移：map 里已按 -hgt/2 居中（z ∈ [-h/2, +h/2]），
-         * 再平移一次会让整块下沉 hgt/2，看着孔没穿透平板，而 z_range 是对的。 */
-        pos = { x: cx, y: cy, z: zc };
-        break;
-      }
-      default:
-        return null;
-    }
-    geo.computeBoundingBox();
-    const bb = geo.boundingBox;
-    if (!bb || ![bb.min.x, bb.min.y, bb.min.z,
-                 bb.max.x, bb.max.y, bb.max.z].every(Number.isFinite)) {
-      return null;
-    }
+    const shape = structureShape(g);
+    if (!shape) return null;
+    const { geo, position, rotation } = shape;
     const mat = new THREE.MeshStandardMaterial({
       color, metalness: 0.03, roughness: 0.42,
       envMapIntensity: 0.42,
       transparent: false, opacity: 1, side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(pos.x, pos.y, pos.z);
-    const rot = Array.isArray(g.rotation) ? g.rotation : null;
-    if (rot) {
-      const deg = (v) => (Number.isFinite(+v) ? +v : 0);
-      if (rot.some((v) => Number.isFinite(+v) && +v !== 0)) {
-        mesh.rotation.order = "ZYX";
-        mesh.rotation.set(THREE.MathUtils.degToRad(deg(rot[0])),
-                          THREE.MathUtils.degToRad(deg(rot[1])),
-                          THREE.MathUtils.degToRad(deg(rot[2])));
-      }
-    }
-    const wire = this._edgeLines(this._edgesOf(geo), this._wireOp);
+    mesh.position.copy(position);
+    mesh.rotation.copy(rotation);
+    const wire = this._edgeLines(edgesOf(geo), this._wireOp);
     wire.visible = this.showWireframe;
     wire.userData.edgeLines = true;
     mesh.add(wire);
-    const outlineGeo = this._outlineGeometry(g);
+    const outlineGeo = outlineGeometry(g);
     if (outlineGeo) {
       const outline = this._edgeLines(outlineGeo, this._wireOp);
       outline.userData.outline = true;
@@ -961,13 +760,6 @@ export class Scene3D {
     }
     if (this.wireMode === "wire") mat.visible = false;   /* 纯线框：面不画 */
     return mesh;
-  }
-
-  // 沿 z 挤出并居中：z ∈ [−hgt/2, +hgt/2]。
-  _extrude(shape, hgt, curveSegments) {
-    const geo = new THREE.ExtrudeGeometry(shape, { depth: hgt, bevelEnabled: false, curveSegments });
-    geo.translate(0, 0, -hgt / 2);
-    return geo;
   }
 
   // 棱线层：结构墨色，按不透明度决定是否透明。
@@ -984,199 +776,13 @@ export class Scene3D {
       : SCENE_PALETTE.STRUCTURE.EDGE_OPACITY;
   }
 
-  _outlineGeometry(g) {
-    const v = [];
-    const seg = (a, b) => v.push(a[0], a[1], a[2], b[0], b[1], b[2]);
-    if (g.type === "cylinder" || g.type === "ellipse_z") {
-      const rx = g.type === "cylinder" ? Math.abs(g.radius || 1e-7)
-                                       : Math.abs(g.rx || 1e-7);
-      const ry = g.type === "cylinder" ? rx : Math.abs(g.ry || 1e-7);
-      const h = Math.abs(g.height || 2e-7);
-      for (let i = 0; i < 4; i++) {
-        const a = (Math.PI / 2) * i;
-        const x = Math.cos(a) * rx, y = Math.sin(a) * ry;
-        seg([x, y, -h / 2], [x, y, h / 2]);
-      }
-    } else if (g.type === "ring_z") {
-      const ri = Math.abs(g.inner_radius || 0);
-      const ro = Math.abs(g.outer_radius || 1e-7);
-      const h = Math.abs(g.height || 2e-7);
-      for (let i = 0; i < 4; i++) {
-        const a = (Math.PI / 2) * i;
-        const c = Math.cos(a), s = Math.sin(a);
-        seg([c * ro, s * ro, -h / 2], [c * ro, s * ro, h / 2]);
-        if (ri > 0) seg([c * ri, s * ri, -h / 2], [c * ri, s * ri, h / 2]);
-      }
-    } else if (g.type === "sphere") {
-      const r = Math.abs(g.radius || 1e-7);
-      const N = 48;
-      const circles = [
-        (t) => [Math.cos(t) * r, Math.sin(t) * r, 0],
-        (t) => [Math.cos(t) * r, 0, Math.sin(t) * r],
-        (t) => [0, Math.cos(t) * r, Math.sin(t) * r],
-      ];
-      for (const f of circles) {
-        for (let i = 0; i < N; i++) {
-          const t1 = (i / N) * Math.PI * 2, t2 = ((i + 1) / N) * Math.PI * 2;
-          seg(f(t1), f(t2));
-        }
-      }
-    } else {
-      return null;                      /* 棱柱/棱锥/方块：EdgesGeometry 已够 */
-    }
-    if (!v.length) return null;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(v, 3));
-    return geo;
-  }
-
-  _pointInPoly(pt, poly) {
-    let inside = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
-      if ((yi > pt[1]) !== (yj > pt[1])
-          && pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi) inside = !inside;
-    }
-    return inside;
-  }
-
-  _mergeGeoms(geos) {
-    if (geos.length === 1) return geos[0];
-    const flat = geos.map((g) => (g.index ? g.toNonIndexed() : g));
-    const pos = [], norm = [], uv = [];
-    for (const g of flat) {
-      for (const v of g.attributes.position.array) pos.push(v);
-      if (g.attributes.normal)
-        for (const v of g.attributes.normal.array) norm.push(v);
-      if (g.attributes.uv)
-        for (const v of g.attributes.uv.array) uv.push(v);
-    }
-    const out = new THREE.BufferGeometry();
-    out.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    if (norm.length) out.setAttribute("normal", new THREE.Float32BufferAttribute(norm, 3));
-    if (uv.length) out.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-    return out;
-  }
-
-  _polygonShape(vertices) {
-    const groups = [[]];
-    for (const v of (vertices || [])) {
-      if (v == null || v[0] == null || v[1] == null
-          || !isFinite(Number(v[0])) || !isFinite(Number(v[1]))) {
-        groups.push([]);
-        continue;
-      }
-      groups[groups.length - 1].push([Number(v[0]), Number(v[1])]);
-    }
-    const valid = groups.filter((g) => g.length >= 3);
-    if (!valid.length) valid.push([[0, 0], [1e-7, 0], [0, 1e-7]]);
-    // 包含深度：p 在哪些轮廓内部 → 最近包含者（面积最小）+ 深度
-    const area = (g) => Math.abs(g.reduce((a, p, i) => {
-      const q = g[(i + 1) % g.length]; return a + (p[0] * q[1] - q[0] * p[1]);
-    }, 0)) / 2;
-    const depth = new Array(valid.length).fill(0);
-    const parent = new Array(valid.length).fill(-1);
-    for (let i = 0; i < valid.length; i++) {
-      let best = -1, bestArea = Infinity;
-      for (let j = 0; j < valid.length; j++) {
-        if (j === i) continue;
-        if (this._pointInPoly(valid[i][0], valid[j])) {
-          const a = area(valid[j]);
-          if (a < bestArea) { bestArea = a; best = j; }
-        }
-      }
-      if (best >= 0) { depth[i] = depth[best] + 1; parent[i] = best; }
-    }
-    let cx = 0, cy = 0;
-    const first = valid[0];
-    for (const p of first) { cx += p[0]; cy += p[1]; }
-    cx /= first.length; cy /= first.length;
-    // 实体（偶深度）+ 洞（奇深度挂到其父实体形状）
-    const openShapes = new Map();   // valid 索引 → Shape（洞挂靠用）
-    const shapes = [];
-    for (let i = 0; i < valid.length; i++) {
-      const mkPath = () => {
-        const pa = new THREE.Path();
-        pa.moveTo(valid[i][0][0] - cx, valid[i][0][1] - cy);
-        for (let k = 1; k < valid[i].length; k++)
-          pa.lineTo(valid[i][k][0] - cx, valid[i][k][1] - cy);
-        pa.closePath();
-        return pa;
-      };
-      if (depth[i] % 2 === 0) {
-        const sh = new THREE.Shape();
-        sh.moveTo(valid[i][0][0] - cx, valid[i][0][1] - cy);
-        for (let k = 1; k < valid[i].length; k++)
-          sh.lineTo(valid[i][k][0] - cx, valid[i][k][1] - cy);
-        sh.closePath();
-        openShapes.set(i, sh); shapes.push(sh);
-      } else if (parent[i] >= 0) {
-        const ps = openShapes.get(parent[i]);
-        if (ps) ps.holes.push(mkPath());
-      }
-    }
-    return { shapes, cx, cy };
-  }
-
-  _geometryBounds(geoms) {
-    let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-    for (const g of geoms || []) {
-      const r = this._resolveGeometry(g);
-      if (!r) continue;
-      let top;
-      try { top = this._geoTop(r); } catch { continue; }
-      const p = top.p, s = Math.abs(Number(top.size));
-      if (!isFinite(s) || s <= 0 || !p) continue;
-      for (let i = 0; i < 3; i++) {
-        lo[i] = Math.min(lo[i], p[i] - s / 2);
-        hi[i] = Math.max(hi[i], p[i] + s / 2);
-      }
-    }
-    if (!isFinite(lo[0]) || !(hi[0] > lo[0])) return null;
-    return { xmin: lo[0], xmax: hi[0], ymin: lo[1], ymax: hi[1],
-             zmin: lo[2], zmax: hi[2] };
-  }
-
-  _geoTop(g) {
-    if (g.type === "box") {
-      const c = g.center || [0, 0, 0], sz = g.size || [2e-7, 2e-7, 2e-7];
-      return { p: [c[0], c[1], c[2] + sz[2] / 2],
-               size: Math.max(sz[0], sz[1], sz[2]) };
-    }
-    if (g.type === "sphere") {
-      const c = g.center || [0, 0, 0], r = Math.abs(g.radius || 1e-7);
-      return { p: [c[0], c[1], c[2] + r], size: 2 * r };
-    }
-    if (g.type === "polygon_z" || g.type === "polygon_swept") {
-      // 跳过 [null,null] 哨兵（多子多边形分隔）——否则质心/特征尺寸算成
-      const pts = (g.vertices || [[0, 0]]).filter((v) =>
-        v != null && v[0] != null && v[1] != null
-        && isFinite(Number(v[0])) && isFinite(Number(v[1])));
-      const vs = pts.length ? pts : [[0, 0]];
-      const cx = vs.reduce((a, v) => a + v[0], 0) / vs.length;
-      const cy = vs.reduce((a, v) => a + v[1], 0) / vs.length;
-      const zr = g.z_range || [-1e-7, 1e-7];
-      const size = 2 * (Math.max(...vs.map((v) => Math.hypot(v[0] - cx, v[1] - cy))) || 1e-7);
-      return { p: [cx, cy, zr[1]], size };
-    }
-    // cylinder / ngon_z / ellipse_z / ring_z：center + 特征半径 + height
-    const c = g.center || [0, 0, 0];
-    const r = Math.abs(g.radius || g.circumradius || g.outer_radius || g.rx || 1e-7);
-    const h = g.height != null ? Math.abs(g.height)
-      : (g.z_range ? Math.abs(g.z_range[1] - g.z_range[0]) : 2e-7);
-    return { p: [c[0], c[1], c[2] + h / 2], size: Math.max(2 * r, h) };
-  }
-
-  // 贴片精灵的尺寸原本锚在"域半径"，放大视角时纹理被拉伸 → 糊成灰块。
-
-  // 标签显示开关（🏷 按钮）——只切可见性，不重建
-
   clearGroup(group) {
     while (group.children.length > 0) {
       const child = group.children[0];
       group.remove(child);
       // r128 的 material.dispose() 不释放 map（CanvasTexture）——
       const disposeObj = (o) => {
+        if (o.isInstancedMesh) o.dispose();
         if (o.geometry) o.geometry.dispose();
         if (o.material) {
           if (o.material.map && o.material.map.dispose) o.material.map.dispose();
@@ -1194,130 +800,87 @@ export class Scene3D {
     }
   }
 
-  _buildStructureInstanced(geoms) {
-    const items = [], others = [];
-    for (const { g, idx } of geoms) {
-      const rg = this._resolveGeometry(g);
+  _buildStructures(geometry) {
+    this._geoIdxMeshes = {};
+    this._structureBox = new THREE.Box3();
+    const geoms = geometry.map((g, idx) => ({ g, idx }))
+      .filter(({ g }) => g.enabled !== false)
+      .sort((a, b) => (a.g.priority || 0) - (b.g.priority || 0));
+    this._simCount = geoms.length;
+    this._simplified = geoms.length > this._simThreshold;
+    const boxes = [], spheres = [];
+    for (const [order, {g, idx}] of geoms.entries()) {
+      const rg = resolveGeometry(g);
       if (!rg) continue;
-      if (rg.type === "box") {
-        const c = rg.center || [0, 0, 0], sz = rg.size || [2e-7, 2e-7, 2e-7];
-        items.push({ kind: "box",
-          pos: [c[0], c[1], c[2]],
-          scale: [Math.max(Math.abs(sz[0]), 1e-12),
-                  Math.max(Math.abs(sz[1]), 1e-12),
-                  Math.max(Math.abs(sz[2]), 1e-12)],
-          color: _lin(this._materialColor(rg.material)) });
-      } else if (rg.type === "sphere") {
-        const c = rg.center || [0, 0, 0];
-        const r = Math.max(Math.abs(rg.radius || 1e-7), 1e-12);
-        items.push({ kind: "sphere", pos: [c[0], c[1], c[2]], scale: [r, r, r],
-          color: _lin(this._materialColor(rg.material)) });
-      } else {
-        others.push({ rg, idx });   /* 稀有类型：量少，逐对象保真 */
+      if (this._simplified && (rg.type === "box" || rg.type === "sphere")) {
+        (rg.type === "box" ? boxes : spheres).push({ g: rg, order });
+        continue;
       }
-    }
-    const mkInstanced = (geo, list, opacity) => {
-      if (!list.length) return;
-      /* 与逐对象路径同一套材质语言（Standard + 环境光），只是合批绘制：
-       * 无光照的 Basic 会让大批量对象读成一堆色块贴纸。 */
-      const mat = new THREE.MeshStandardMaterial({
-        transparent: opacity < 1, opacity,
-        metalness: 0.0, roughness: 0.55, envMapIntensity: 0.12,
-        side: THREE.DoubleSide,
-      });
-      const im = new THREE.InstancedMesh(geo, mat, list.length);
-      /* InstancedMesh 的包围球按基础几何算，容易整批被误剔 */
-      im.frustumCulled = false;
-      const m4 = new THREE.Matrix4();
-      list.forEach((it, i) => {
-        m4.makeScale(it.scale[0], it.scale[1], it.scale[2]);
-        m4.setPosition(it.pos[0], it.pos[1], it.pos[2]);
-        im.setMatrixAt(i, m4);
-        im.setColorAt(i, it.color);
-      });
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.userData.sim = true;        /* 合批实例：三态由 _applyWireMode 统一管 */
-      this.structureGroup.add(im);
-      this.structureMeshes.push(im);
-    };
-    // 合批线框层：一次绘制；可见性交给 _applyWireMode（solid 隐藏）
-    const mkSimLines = (pts, opacity) => {
-      if (!pts.length) return;
-      const eg = new THREE.BufferGeometry();
-      eg.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-      const line = this._edgeLines(eg, opacity);
-      line.userData.simLine = true;
-      this.structureGroup.add(line);
-    };
-    const boxes = items.filter((i) => i.kind === "box");
-    mkInstanced(new THREE.BoxGeometry(1, 1, 1), boxes, 1.0);
-    /* 合并线框层：所有 box 的 12 条棱合成一条 LineSegments（一次绘制）——
-     * 简化模式的"脆感"来源就是只画半透明填充块没有棱线 */
-    {
-      const pts = [];
-      const H = [[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
-                 [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]];
-      const E = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
-      for (const it of boxes) {
-        /* 1.01× 外扩：棱线与面共面时深度相等，会被面遮挡成"零线" */
-        const [cx, cy, cz] = it.pos, [hx, hy, hz] = [it.scale[0]*0.53, it.scale[1]*0.53, it.scale[2]*0.53];
-        const v = H.map(([a, b, c]) => [cx + a*hx, cy + b*hy, cz + c*hz]);
-        for (const [a, b] of E) pts.push(...v[a], ...v[b]);
-      }
-      mkSimLines(pts, SCENE_PALETTE.STRUCTURE.EDGE_OPACITY);
-    }
-    const spheres = items.filter((i) => i.kind === "sphere");
-    mkInstanced(new THREE.SphereGeometry(1, 16, 12), spheres, 1.0);
-    {
-      const pts = [];
-      const N = 16;
-      for (const it of spheres) {
-        const [cx, cy, cz] = it.pos, r = it.scale[0] * 1.06;
-        const rings = [
-          (t) => [cx + Math.cos(t) * r, cy + Math.sin(t) * r, cz],
-          (t) => [cx + Math.cos(t) * r, cy, cz + Math.sin(t) * r],
-          (t) => [cx, cy + Math.cos(t) * r, cz + Math.sin(t) * r],
-        ];
-        for (const f of rings) {
-          for (let i = 0; i < N; i++) {
-            const a = f((i / N) * Math.PI * 2);
-            const b = f(((i + 1) / N) * Math.PI * 2);
-            pts.push(...a, ...b);
-          }
-        }
-      }
-      mkSimLines(pts, SCENE_PALETTE.STRUCTURE.EDGE_OPACITY);
-    }
-    for (const { rg, idx } of others) {
       const mesh = this.buildStructureMesh(rg);
-      if (mesh) { this.structureGroup.add(mesh); this.structureMeshes.push(mesh); this._geoIdxMeshes[idx] = mesh; }
+      if (!mesh) continue;
+      mesh.userData.geoIndex = idx;
+      mesh.userData.order = order;
+      this.structureGroup.add(mesh);
+      this.structureMeshes.push(mesh);
+      this._geoIdxMeshes[idx] = mesh;
+      mesh.updateMatrix();
+      this._structureBox.union(mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrix));
     }
-    /* 手算包围盒（r128 Box3.setFromObject 不展开 InstancedMesh 实例） */
-    const box = new THREE.Box3();
-    for (const it of items) {
-      box.expandByPoint(new THREE.Vector3(
-        it.pos[0] - it.scale[0] / 2, it.pos[1] - it.scale[1] / 2, it.pos[2] - it.scale[2] / 2));
-      box.expandByPoint(new THREE.Vector3(
-        it.pos[0] + it.scale[0] / 2, it.pos[1] + it.scale[1] / 2, it.pos[2] + it.scale[2] / 2));
-    }
-    if (!box.isEmpty()) this._simBox = box;
+    if (boxes.length) this._buildStructureInstanced(boxes);
+    if (spheres.length) this._buildStructureInstanced(spheres);
+  }
+
+  _buildStructureInstanced(list) {
+    const sphere = list[0].g.type === "sphere";
+    const geo = sphere ? new THREE.SphereGeometry(1, 16, 12) : new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshStandardMaterial({
+      metalness: 0, roughness: 0.55, envMapIntensity: 0.12, side: THREE.DoubleSide,
+    });
+    const im = new THREE.InstancedMesh(geo, mat, list.length);
+    im.frustumCulled = false;    // r128 的包围球只覆盖基础几何
+    im.userData.sim = true;
+    im.userData.orders = list.map(it => it.order);
+    const matrix = new THREE.Matrix4(), q = new THREE.Quaternion();
+    const center = new THREE.Vector3(), scale = new THREE.Vector3();
+    const point = new THREE.Vector3(), box = new THREE.Box3();
+    geo.computeBoundingBox();
+    const edges = sphere ? outlineGeometry({type:"sphere", radius:1}, 16) : edgesOf(geo);
+    const attr = edges.attributes.position;
+    const pts = new Float32Array(list.length * attr.count * 3);
+    list.forEach(({g}, i) => {
+      center.fromArray(g.center || [0, 0, 0]);
+      if (sphere) scale.setScalar(Math.abs(g.radius || 1e-7));
+      else scale.fromArray(g.size || [2e-7, 2e-7, 2e-7]);
+      q.setFromEuler(structureRotation(g));
+      matrix.compose(center, q, scale);
+      im.setMatrixAt(i, matrix);
+      im.setColorAt(i, _lin(this._materialColor(g.material)));
+      // 实体、线框和取景共用实例位姿。球的 scale 是半径，旋转不改变包围盒。
+      if (sphere) box.set(center, center).expandByVector(scale);
+      else box.copy(geo.boundingBox).applyMatrix4(matrix);
+      this._structureBox.union(box);
+      for (let j = 0; j < attr.count; ++j) {
+        point.fromBufferAttribute(attr, j).multiplyScalar(1.06).applyMatrix4(matrix)
+          .toArray(pts, (i * attr.count + j) * 3);
+      }
+    });
+    edges.dispose();
+    im.instanceMatrix.needsUpdate = true;
+    im.instanceColor.needsUpdate = true;
+    this.structureGroup.add(im);
+    this.structureMeshes.push(im);
+    const eg = new THREE.BufferGeometry();
+    eg.setAttribute("position", new THREE.BufferAttribute(pts, 3));
+    const line = this._edgeLines(eg, SCENE_PALETTE.STRUCTURE.EDGE_OPACITY);
+    line.userData.simLine = true;
+    this.structureGroup.add(line);
   }
 
   // 取景。``force=true`` = 用户主动复位/换投影；否则**只在场景尺寸真的变了**
   fitCamera(force = false) {
-    let box = new THREE.Box3();
-    box.makeEmpty();
-    // 结构组逐个 child 取盒（2026-11-23）：Box3.setFromObject 对
-    for (const ch of this.structureGroup.children) {
-      if (ch.userData && ch.userData.sim) continue;
-      box.union(new THREE.Box3().setFromObject(ch));
-    }
+    const box = this._structureBox ? this._structureBox.clone() : new THREE.Box3();
     box.union(new THREE.Box3().setFromObject(this.domainGroup));
     box.union(new THREE.Box3().setFromObject(this.markerGroup));
-    if (this._simBox) box.union(this._simBox);   /* 合批实例的手算包围盒 */
-    if (box.isEmpty()) box = new THREE.Box3().setFromObject(this.structureGroup);
-    if (box.isEmpty()) box = new THREE.Box3().setFromObject(this.domainGroup);
     const aspect = (this.container.clientWidth || 400) / (this.container.clientHeight || 300);
     /* 尺寸未变且不是强制 → 保留用户当前视角（不 reset zoom、不重新摆相机） */
     const key = box.isEmpty() ? null : (() => {
@@ -1333,6 +896,7 @@ export class Scene3D {
     }
     this._fitKey = key;
     if (box.isEmpty()) {
+      this._fitFrame = null;
       const size = 8e-7;
       this.camera.zoom = 1;                    /* 见下：复位必须清掉滚轮缩放 */
       this.camera.left = -size * aspect; this.camera.right = size * aspect;
@@ -1365,8 +929,9 @@ export class Scene3D {
       halfW = Math.max(halfW, Math.abs(c.dot(right)));
       halfH = Math.max(halfH, Math.abs(c.dot(up)));
     }
-    const MARGIN = 1.2;                        /* 旋转余量 + 端牌不贴边被裁 */
-    const halfHFit = Math.max(halfH, halfW / Math.max(aspect, 1e-6)) * MARGIN;
+    // 记住投影到默认取景方向后的两个半跨度。改面板宽度时只改视锥，保留手调的视角。
+    this._fitFrame = { halfW: halfW * 1.2, halfH: halfH * 1.2 };
+    const halfHFit = this._fitHeight(aspect);
     const maxDim = Math.max(size.x, size.y, size.z, 1e-9);
     if (this.camera.isPerspectiveCamera) {
       /* 透视：可见高度 = 2·d·tan(fov/2) → 反解相机距离 */
@@ -1466,13 +1031,8 @@ export class Scene3D {
     this._clipPlane.normal.set(0, 0, 0);
     this._clipPlane.normal.setComponent(a, -1);   /* 保留 坐标 < at 的一侧 */
     this._clipPlane.constant = at;
-    // 截面盖板跟着平面走（盖板物体本身不动，只沿法轴平移 + 层间抬升）
-    if (this._capUnits) {
-      for (const u of this._capUnits) {
-        const cap = u && u.userData && u.userData.cap;
-        if (cap) cap.position.setComponent(a, at + (cap.userData.lift || 0));
-      }
-    }
+    // 各材料按绘制次序覆盖，盖板始终位于真实剖切位置。
+    for (const u of this._capUnits) u.userData.cap.position.setComponent(a, at);
   }
   _applyClipping() {
     const planes = this.showClip && this._clipPlane ? [this._clipPlane] : null;
@@ -1491,9 +1051,16 @@ export class Scene3D {
   }
 
   _rebuildSectionCaps() {
-    this._capUnits = this._capUnits || [];
+    // 模板共享主体几何，只释放自己的实例缓冲、材质和盖板平面。
+    for (const group of this._capUnits) {
+      const materials = new Set();
+      for (const child of group.children) {
+        if (child.isInstancedMesh) child.dispose();
+        materials.add(child.material);
+      }
+      for (const material of materials) material.dispose();
+    }
     this._capUnits.length = 0;
-    // 只释放自己建的平面几何：模板件用的是结构体**共享**的 geometry，
     if (this._capPlaneGeo) { this._capPlaneGeo.dispose(); this._capPlaneGeo = null; }
     if (!this.showClip || !this._clipPlane) return;
     const d = this._domRanges;
@@ -1503,40 +1070,33 @@ export class Scene3D {
     const size = span * 1.6;
     const planeGeo = new THREE.PlaneGeometry(size, size);
     this._capPlaneGeo = planeGeo;
-    /* 对象 → 盖板单元（>40 个时按颜色合并，模板件 3 件/对象会拖帧率；
-     * 排序按 priority 升序：低优先级垫后、高优先级贴前——与求解器语义
-     * 一致，嵌套体共面时高 priority 盖在上面）。 */
-    const CAP_PER_OBJECT_MAX = 40;
-    let units = [];
-    const meshes = this.structureMeshes.filter(
-      (m) => m && m.material && m.material.color);
-    if (meshes.length <= CAP_PER_OBJECT_MAX) {
-      for (const m of meshes) {
-        units.push({
-          hex: m.material.color.getHexString(),
-          prio: (m.userData && m.userData.prio) || 0,
-          meshes: [m],
-        });
+    // 合批打散了 priority 和同优先级的录入次序。恢复后只合并连续的同色项，
+    // 避免低优先级的同色基底越过中间的材料，覆盖整个剖面。
+    const parts = [];
+    for (const m of this.structureMeshes) {
+      if (!m.isInstancedMesh) {
+        parts.push({m, order:m.userData.order, color:m.material.color});
+        continue;
       }
-    } else {
-      const byColor = new Map();
-      for (const m of meshes) {
-        const hex = m.material.color.getHexString();
-        if (!byColor.has(hex)) byColor.set(hex, { meshes: [], prio: 0 });
-        const u = byColor.get(hex);
-        u.meshes.push(m);
-        u.prio = Math.max(u.prio, (m.userData && m.userData.prio) || 0);
-      }
-      for (const [hex, u] of byColor) {
-        units.push({ hex, prio: u.prio, meshes: u.meshes });
-      }
+      m.userData.orders.forEach((order, i) => {
+        const color = new THREE.Color();
+        m.getColorAt(i, color);
+        parts.push({m, order, color, i});
+      });
     }
-    units.sort((x, y) => x.prio - y.prio);
-    const liftStep = span * 0.0022;      /* 每层盖板沿法向抬一点，避免共面打架 */
-    let level = 0;
+    parts.sort((a,b) => a.order - b.order);
+    const units = [];
+    let unit;
+    for (const {m, color, i} of parts) {
+      if (!unit || !unit.color.equals(color)) {
+        unit = { color, meshes: new Map() };
+        units.push(unit);
+      }
+      if (!unit.meshes.has(m)) unit.meshes.set(m, []);
+      if (m.isInstancedMesh) unit.meshes.get(m).push(i);
+    }
+    const transform = new THREE.Matrix4();
     for (const unit of units) {
-      const lift = level * liftStep;
-      level += 1;
       const sc = new THREE.Scene();      /* 单元独立 pass：零共享 */
       const mkStencil = (side, op) => new THREE.MeshBasicMaterial({
         colorWrite: false, depthWrite: false, depthTest: false,
@@ -1549,10 +1109,16 @@ export class Scene3D {
       });
       const backMat = mkStencil(THREE.BackSide, THREE.IncrementWrapStencilOp);
       const frontMat = mkStencil(THREE.FrontSide, THREE.DecrementWrapStencilOp);
-      for (const m of unit.meshes) {
+      for (const [m, indices] of unit.meshes) {
         m.updateWorldMatrix(true, false);
         for (const mat of [backMat, frontMat]) {
-          const sm = new THREE.Mesh(m.geometry, mat);
+          const sm = m.isInstancedMesh
+            ? new THREE.InstancedMesh(m.geometry, mat, indices.length)
+            : new THREE.Mesh(m.geometry, mat);
+          indices.forEach((index, j) => {
+            m.getMatrixAt(index, transform);
+            sm.setMatrixAt(j, transform);
+          });
           sm.userData.capHelper = true;
           sm.matrixAutoUpdate = false;
           sm.matrix.copy(m.matrixWorld);
@@ -1563,7 +1129,7 @@ export class Scene3D {
       }
       const capMat = new THREE.MeshBasicMaterial({
         /* 平涂：截面 = 材料色（无光照），读作"切开的一层料"*/
-        color: new THREE.Color("#" + unit.hex),
+        color: unit.color, depthFunc: THREE.LessEqualDepth,
         side: THREE.DoubleSide,
         stencilWrite: true, stencilRef: 0,
         stencilFunc: THREE.NotEqualStencilFunc,
@@ -1574,7 +1140,6 @@ export class Scene3D {
       const cap = new THREE.Mesh(planeGeo, capMat);
       cap.userData.capHelper = true;
       cap.userData.isCap = true;
-      cap.userData.lift = lift;        /* 沿法向的层间抬升量 */
       cap.renderOrder = 2;             /* 模板建好后再上色 */
       if (a === 0) cap.rotation.y = Math.PI / 2;
       else if (a === 1) cap.rotation.x = Math.PI / 2;
@@ -1597,21 +1162,6 @@ export class Scene3D {
     box.renderOrder = 3;                  /* 压在盖板/结构之上（同 source 光晕语言） */
     box.userData.meshMarker = true;
     return box;
-  }
-
-  _edgesOf(geo, threshold) {
-    if (!geo || !geo.attributes || !geo.attributes.position) return new THREE.BufferGeometry();
-    const bb = new THREE.Box3().setFromBufferAttribute(geo.attributes.position);
-    const size = new THREE.Vector3();
-    bb.getSize(size);
-    const m = Math.max(size.x, size.y, size.z) || 1;
-    const k = 1 / m;
-    const g2 = geo.clone();
-    g2.scale(k, k, k);
-    const edges = new THREE.EdgesGeometry(g2, threshold == null ? 28 : threshold);
-    g2.dispose();
-    edges.scale(m, m, m);
-    return edges;
   }
 
   // 屏幕坐标 → 拾取：结构体 → 源 → 监视器（就近优先）；命中即调 selectObj
@@ -1837,13 +1387,13 @@ export class Scene3D {
       if (!Array.isArray(out[k])) continue;
       out[k] = out[k].map((x, i) => {
         if (x == null && k === "size") return null;
-        const n = this.resolveNum(x, kind + "." + k + "[" + i + "]");
+        const n = resolveNum(x, kind + "." + k + "[" + i + "]");
         return n === null ? 0 : n;
       });
     }
     for (const k of scalars) {
       if (out[k] == null) continue;
-      const n = this.resolveNum(out[k], kind + "." + k);
+      const n = resolveNum(out[k], kind + "." + k);
       out[k] = n === null ? 0 : n;
     }
     return out;
@@ -2052,16 +1602,24 @@ export class Scene3D {
     this._dirty = false;
   }
 
+  _fitHeight(aspect) {
+    const { halfW, halfH } = this._fitFrame;
+    return Math.max(halfH, halfW / Math.max(aspect, 1e-6));
+  }
+
   onResize() {
     const w = this.container.clientWidth, h = this.container.clientHeight;
     if (!w || !h) return;
     const aspect = w / h;
     if (this.camera.isPerspectiveCamera) {
+      if (this._fitFrame) this.camera.zoom *= this._fitHeight(this.camera.aspect) / this._fitHeight(aspect);
       this.camera.aspect = aspect;
     } else {
-      const topVal = this.camera.top;
-      this.camera.left = -topVal * aspect;
-      this.camera.right = topVal * aspect;
+      const top = this._fitFrame ? this._fitHeight(aspect) : this.camera.top;
+      this.camera.top = top;
+      this.camera.bottom = -top;
+      this.camera.left = -top * aspect;
+      this.camera.right = top * aspect;
     }
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);

@@ -1,304 +1,188 @@
-import { $, py } from "./util.js";
-import { exec } from "../core/bus.js";
-import { cfg, toast } from "./state.js";
+import { $, el, py } from "./util.js";
+import { runAfterEdits } from "../core/ring.js";
+import { edit } from "../views/kit.js";
+import { cfg, selection, toast } from "./state.js";
 import { getSweeps } from "./app.js";
 import { FormPanel } from "../views/form.js";
-"use strict";
 
-export const sweepState = {
-  sel: "",              // 当前编辑的扫参名（面板态，不落档）
-  status: "",
-  values: {},           // {name: "输入框里的值文本"} —— 录入即更，Run 的真相
-  ghost: { param: "", text: "" },   // 表底新建行的两格草稿
-  _statusEl: null,
-};
+const valuesHint = "Enter a comma-separated list or start:stop:count.";
+// Only the unfinished insertion row survives a repaint of the same card.
+// Existing values come from the current definition and its visible fields.
+let draft = null;
 
-export function sweepUpdateControls() {
-  const st = sweepState._statusEl;
-  if (st) st.textContent = sweepState.status || "";
-}
-
-export function parseSweepValues(text) {
-  const t = String(text == null ? "" : text).trim();
-  if (!t) return { err: "empty" };
-  if (t.split(":").length === 3) {
-    const p = t.split(":").map((s) => Number(String(s).trim()));
-    if (p.some((x) => !isFinite(x))) return { err: "range needs 3 numbers" };
-    const [a, b, n0] = p;
-    const n = Math.round(n0);
-    if (!(n >= 1)) return { err: "point count must be >= 1" };
-    const out = [];
-    for (let i = 0; i < n; i++) out.push(n === 1 ? a : a + (b - a) * i / (n - 1));
-    return { values: out };
+function parseSweepValues(text) {
+  const t = String(text ?? "").trim();
+  const range = t.includes(":");
+  const tokens = t.split(range ? ":" : ",").map((v) => v.trim());
+  if (tokens.some((v) => !v || !Number.isFinite(Number(v)))) return { err: valuesHint };
+  if (!range) {
+    if (tokens.length > cfg.sweep_point_limit)
+      return { err: "Use at most " + cfg.sweep_point_limit + " values." };
+    return { values: tokens.map(Number) };
   }
-  const parts = t.split(",").map((s) => Number(s.trim()));
-  if (!parts.length || parts.some((x) => !isFinite(x)))
-    return { err: "comma-separated numbers" };
-  return { values: parts };
+  if (tokens.length !== 3) return { err: valuesHint };
+  const [a, b, n] = tokens.map(Number);
+  if (!Number.isInteger(n) || n < 1 || n > cfg.sweep_point_limit)
+    return { err: "Use a whole number of points from 1 to " + cfg.sweep_point_limit + "." };
+  const values = Array.from({ length: n }, (_, i) =>
+    i === 0 ? a : i === n - 1 ? b : a + (b - a) * i / (n - 1));
+  return values.every(Number.isFinite) ? { values } : { err: "Use a smaller range." };
 }
 
-function fmtValues(v) {
-  return (v || []).join(", ");
-}
-
-function sweepDefs() {
-  return (cfg && cfg.sweeps) || {};
-}
-
-// 写一条扫参定义；失败只报 toast。
-function commit(name, def) {
-  return exec("genie.set(" + py("sweep." + name) + ", parameters="
-    + py(def.parameters) + ", mode=" + py(def.mode)
-    + ", on_failure=" + py(def.on_failure) + ")", { echo: false })
-    .catch((e) => toast(String(e.message || e), "err"));
-}
-
-function currentDef() {
-  const defs = sweepDefs();
-  const d = defs[sweepState.sel];
-  if (!d) return null;
-  const parameters = {};
-  for (const k of Object.keys(d.parameters || {})) {
-    const raw = sweepState.values[k];
-    if (raw != null) {
-      const p = parseSweepValues(raw);
-      if (p.err) return null;          /* 表里有非法值：Run 响亮拒（下面）
-                                          ——这里只回 null 让调用方说 */
-      parameters[k] = p.values;
-    } else {
-      parameters[k] = d.parameters[k];
-    }
-  }
-  return { parameters,
-           mode: d.mode || "product",
-           on_failure: d.on_failure || "continue" };
-}
-
-export function renderSweepPane() {
+export function renderSweepPane(name) {
   const c = $("config-content");
   if (!c) return;
-  c.textContent = "";
-  const body = document.createElement("div");
-  body.className = "pane-body";
-  const defs = sweepDefs();
-  const names = Object.keys(defs);
-  if (!sweepState.sel || !Object.prototype.hasOwnProperty
-      .call(defs, sweepState.sel)) {
-    sweepState.sel = names[0] || "";
-    sweepState.values = {};
-    sweepState.ghost = { param: "", text: "" };
-  }
-  const params = Object.keys((cfg && cfg.parameters) || {});
-  const sections = [];
-  const cur = defs[sweepState.sel] || null;
-
-  /* 卡头 = 选中的定义名（选择在树里：Study ▸ Sweep ▸ <名>） */
-  const head = document.createElement("div");
-  head.className = "sec-head";
-  head.textContent = cur ? "Sweep · " + sweepState.sel : "Sweep";
-  if (cur) head.appendChild(FormPanel._plotBtn(
-    "sweep", "sweep." + sweepState.sel, sweepState.sel));
-  body.appendChild(head);
-
-  if (!cur) {
-    const note = document.createElement("div");
-    note.className = "pane-empty";
-    note.textContent = names.length
-      ? "在左边的 Study ▸ Sweep 里选一个定义"
-      : "还没有扫参定义——工具栏 Study ▸ Sweep 建一个，名字在树上双击可改";
-    body.appendChild(note);
-    c.appendChild(body);
-    _renderSweepAccounts(body, sweepState.sel);
+  c.replaceChildren();
+  const current = cfg?.sweeps?.[name];
+  if (!current) {
+    c.appendChild(el("div", "pane-empty", "Select a sweep in Study."));
     return;
   }
 
-  // 2) 轴表（已有轴 + 表底一行空行；空行两格都填好即建轴）
-  const axes = (defs[sweepState.sel] || {}).parameters || {};
-  const axisKeys = Object.keys(axes);
-  const rows = axisKeys.map((k) => ({
+  const body = el("div", "pane-body");
+  const head = el("div", "sec-head", "Sweep · " + name);
+  head.appendChild(FormPanel._plotBtn("sweep", "sweep." + name, name));
+  body.appendChild(head);
+  if (draft?.owner !== selection || draft.name !== name || draft.path !== cfg.doc?.path)
+    draft = { owner: selection, name, path: cfg.doc?.path, param: "", text: "" };
+  const ghost = draft;
+  const params = Object.keys(cfg.parameters || {});
+  let axes = { ...current.parameters };
+  const keys = Object.keys(axes);
+  const available = params.filter((p) => !keys.includes(p));
+  const addr = py("sweep." + name);
+  const commit = (field, value) => edit("genie.set(" + addr + ", " + field + "=" + py(value) + ")");
+  function valuesCell(k) {
+    const cell = { kind: "str", path: "sweep.values." + k, aria: "Values of " + k };
+    // A vector or string is a single point. Joining then parsing it as
+    // comma-separated numbers changes both the data and the job count.
+    if (!axes[k].every(Number.isFinite))
+      return { ...cell, value: py(axes[k]), hint: "Edit vector or text values in the script." };
+    return { ...cell, value: axes[k].join(", "), hint: valuesHint,
+      validate: (t) => parseSweepValues(t).err,
+      onSet: (t) => {
+        axes[k] = parseSweepValues(t).values;
+        commit("parameters", axes);
+      } };
+  }
+  const rows = keys.map((k) => ({
     cells: [
-      { kind: "select", value: k, options: params, aria: "Axis parameter " + k,
+      { kind: "select", path: "sweep.axis." + k, value: k,
+        options: [k, ...available], aria: "Axis parameter " + k,
         onPick: (v) => {
-          const defs2 = sweepDefs()[sweepState.sel];
-          const cur = (defs2 && defs2.parameters) || {};
           if (!v || v === k) return;
-          if (Object.prototype.hasOwnProperty.call(cur, v)) {
-            toast("参数 " + v + " 已经是另一条轴", "err");
-            return;
-          }
-          const next = {};
-          for (const kk of Object.keys(cur))
-            next[kk === k ? v : kk] = cur[kk];
-          commit(sweepState.sel, {
-            parameters: next,
-            mode: defs2.mode || "product",
-            on_failure: defs2.on_failure || "continue",
-          });
+          axes = Object.fromEntries(Object.entries(axes).map(([key, values]) =>
+            [key === k ? v : key, values]));
+          commit("parameters", axes);
         } },
-      { kind: "str", value: fmtValues(axes[k]),
-        hint: "逗号列表，或 起始:结束:点数",
-        aria: "Values of " + k,
-        validate: (t) => parseSweepValues(t).err || null,
-        onSet: (t) => {
-          const p = parseSweepValues(t);
-          if (p.err) return;
-          const defs2 = sweepDefs()[sweepState.sel];
-          const cur = Object.assign({}, (defs2 && defs2.parameters) || {});
-          cur[k] = p.values;
-          sweepState.values[k] = t;
-          commit(sweepState.sel, {
-            parameters: cur,
-            mode: defs2.mode || "product",
-            on_failure: defs2.on_failure || "continue",
-          });
-        } },
+      valuesCell(k),
     ],
   }));
-  rows.push({
-    cells: [
-      { kind: "select", value: sweepState.ghost.param,
-        options: [""].concat(params), aria: "New axis parameter",
-        onPick: (v) => {
-          sweepState.ghost.param = v || "";
-          maybeAddAxis();
-        } },
-      { kind: "str", value: sweepState.ghost.text,
-        hint: "逗号列表，或 起始:结束:点数",
-        aria: "New axis values",
-        validate: (t) => (String(t || "").trim()
-          ? parseSweepValues(t).err || null : null),
-        onSet: (t) => {
-          sweepState.ghost.text = String(t || "");
-          maybeAddAxis();
-        } },
-    ],
-  });
-  function maybeAddAxis() {
-    const g = sweepState.ghost;
-    if (!g.param) return;
-    const p = parseSweepValues(g.text);
+
+  function addAxis() {
+    if (!ghost.param || !ghost.text) return;
+    const p = parseSweepValues(ghost.text);
     if (p.err) return;
-    const defs2 = sweepDefs()[sweepState.sel];
-    if (!defs2) return;
-    const cur = Object.assign({}, defs2.parameters || {});
-    if (Object.prototype.hasOwnProperty.call(cur, g.param)) {
-      toast("参数 " + g.param + " 已经是另一条轴", "err");
-      return;
-    }
-    cur[g.param] = p.values;
-    sweepState.ghost = { param: "", text: "" };
-    commit(sweepState.sel, {
-      parameters: cur,
-      mode: defs2.mode || "product",
-      on_failure: defs2.on_failure || "continue",
-    });
-  }
-  if (sweepState.sel) {
-    sections.push({ type: "section", key: "sweep-axes", title: "Axes",
-      open: true, items: [{
-        type: "table",
-        caption: "Parameters swept · values: comma list, or start:stop:count",
-        cols: [{ label: "Parameter" }, { label: "Values" }],
-        rows,
-        min: 90,
-        deleteRow: {
-          max: axisKeys.length - 1,     /* 最后一条轴不给 ✕（空定义非法） */
-          title: "Remove this axis",
-          onClick: (i) => {
-            const k = axisKeys[i];
-            if (!k) return;
-            const defs2 = sweepDefs()[sweepState.sel];
-            const cur = Object.assign({}, (defs2 && defs2.parameters) || {});
-            delete cur[k];
-            delete sweepState.values[k];
-            commit(sweepState.sel, {
-              parameters: cur,
-              mode: defs2.mode || "product",
-              on_failure: defs2.on_failure || "continue",
-            });
-          },
-        },
-      }] });
-    const d = defs[sweepState.sel];
-    sections.push({ type: "section", key: "sweep-mode", title: "Definition",
-      open: true, items: [
-        { type: "row", label: "Mode",
-          controls: [{ kind: "select", value: d.mode || "product",
-            options: ["product", "zip"],
-            onPick: (v) => commit(sweepState.sel, {
-              parameters: d.parameters || {}, mode: v,
-              on_failure: d.on_failure || "continue" }) }] },
-        { type: "row", label: "On failure",
-          controls: [{ kind: "select", value: d.on_failure || "continue",
-            options: ["continue", "abort"],
-            onPick: (v) => commit(sweepState.sel, {
-              parameters: d.parameters || {}, mode: d.mode || "product",
-              on_failure: v }) }] },
-      ] });
+    axes[ghost.param] = p.values;
+    ghost.param = ghost.text = "";
+    commit("parameters", axes);
   }
 
-  /* 3) Run（新建归工具栏 Study ▸ Sweep；删除归树上 ✕ ——一个动作一个入口） */
-  sections.push({ type: "section", key: "sweep-run", title: "Run",
-    open: true, items: [{ type: "row",
-      controls: [
-        { kind: "button", text: "▶ Run sweep", cls: "mini",
-          onClick: () => runSelected() },
-      ] }] });
+  if (available.length) rows.push({ cells: [
+    { kind: "select", path: "sweep.new.param", value: ghost.param,
+      options: [""].concat(available), unsetLabel: "Add parameter…", aria: "New axis parameter",
+      onPick: (v) => { ghost.param = v; addAxis(); } },
+    { kind: "str", path: "sweep.new.values", value: ghost.text,
+      hint: valuesHint, aria: "New axis values",
+      validate: (t) => t.trim() ? parseSweepValues(t).err : null,
+      onSet: (t) => { ghost.text = t.trim(); addAxis(); } },
+  ] });
+
+  const table = {
+    type: "table", caption: "Values can be a list or start:stop:count.",
+    cols: [{ label: "Parameter" }, { label: "Values" }], rows, min: 90,
+    deleteRow: keys.length > 1 ? {
+      max: keys.length, title: "Remove this axis",
+      onClick: (i) => {
+        delete axes[keys[i]];
+        commit("parameters", axes);
+      },
+    } : null,
+  };
+  const sections = [
+    { type: "section", key: "sweep-axes", title: "Axes", open: true,
+      items: [rows.length ? table : { type: "note", text: "Add a parameter under Models → Parameters to create an axis." }] },
+    { type: "section", key: "sweep-mode", title: "Definition", open: true, items: [
+      { type: "row", label: "Mode", controls: [{
+        kind: "select", path: "sweep.mode", value: current.mode, options: ["product", "zip"],
+        onPick: (v) => commit("mode", v) }] },
+      { type: "row", label: "On failure", controls: [{
+        kind: "select", path: "sweep.on_failure", value: current.on_failure, options: ["continue", "abort"],
+        onPick: (v) => commit("on_failure", v) }] },
+    ] },
+    { type: "section", key: "sweep-run", title: "Run", open: true, items: [
+      { type: "row", controls: [{ kind: "button", text: "Run sweep", cls: "mini",
+        onClick: runSelected }] },
+    ] },
+  ];
 
   FormPanel.renderPage({ sections }, body);
   c.appendChild(body);
+  _renderSweepAccounts(body, name);
 
-  const status = document.createElement("div");
-  status.className = "note";
-  status.style.marginTop = "8px";
-  body.appendChild(status);
-  sweepState._statusEl = status;
-  sweepUpdateControls();
-
-  _renderSweepAccounts(body, sweepState.sel);
+  // Capture this card before blur acknowledgements can repaint it. Set and
+  // run still share one exec. A draft for another sweep is never consulted.
+  function runSelected() {
+    const invalid = body.querySelector('[aria-invalid="true"]');
+    if (invalid) {
+      invalid.focus();
+      toast("Correct the highlighted value before running.", "err");
+      return;
+    }
+    if (ghost.param || ghost.text) {
+      toast("Complete the new axis or clear both cells.", "warn");
+      return;
+    }
+    if (!Object.keys(axes).length) {
+      toast("Add at least one axis to run this sweep.", "warn");
+      return;
+    }
+    const fields = Object.fromEntries([...body.querySelectorAll("[data-path]")]
+      .map((f) => [f.dataset.path, f]));
+    const parameters = { ...axes };
+    for (const k of keys) {
+      const parameter = fields["sweep.axis." + k].value;
+      if (!Object.hasOwn(parameters, parameter)) continue;
+      const input = fields["sweep.values." + k];
+      if (input.readOnly) continue;
+      const parsed = parseSweepValues(input.value);
+      if (parsed.err) {
+        FormPanel._reject(input, parsed.err);
+        input.focus();
+        return;
+      }
+      parameters[parameter] = parsed.values;
+    }
+    const code = "genie.set(" + addr + ", parameters=" + py(parameters)
+      + ", mode=" + py(fields["sweep.mode"].value)
+      + ", on_failure=" + py(fields["sweep.on_failure"].value) + ")\n"
+      + "genie.run_sweep(" + py(name) + ")";
+    runAfterEdits(code, { echo: true }).catch((e) => toast(e.message, "err"));
+  }
 }
 
-// Run：表里的值 + 定义合成一条 exec（只 set + run——定义不存在就拒，
-function runSelected() {
-  const name = sweepState.sel;
-  if (!name) { toast("先选一个扫参", "err"); return; }
-  if (!Object.prototype.hasOwnProperty.call(sweepDefs(), name)) {
-    toast("扫参定义不存在——先在工具栏 Study ▸ Sweep 建一个", "err");
-    return;
-  }
-  const def = currentDef();
-  if (!def) { toast("轴值有非法项（逗号列表 / 起始:结束:点数）", "err"); return; }
-  if (!Object.keys(def.parameters).length) {
-    toast("至少一条轴", "err");
-    return;
-  }
-  const code = "genie.set(" + py("sweep." + name) + ", parameters="
-    + py(def.parameters) + ", mode=" + py(def.mode)
-    + ", on_failure=" + py(def.on_failure) + ")\n"
-    + "genie.run_sweep(" + py(name) + ")";
-  sweepState.status = "已提交…";
-  sweepUpdateControls();
-  exec(code, { echo: true }).catch((e) => {
-    sweepState.status = "✗ " + String(e.message || e);
-    sweepUpdateControls();
-  });
-}
-
-export function _renderSweepAccounts(body, name) {
+function _renderSweepAccounts(body, name) {
   const wrap = document.createElement("div");
   wrap.className = "sweep-accounts";
   const head = document.createElement("div");
   head.className = "sec-head";
   head.textContent = "Runs on disk";
   wrap.appendChild(head);
-  const bar = document.createElement("div");
-  bar.className = "tbl-actions";
   const refresh = document.createElement("button");
   refresh.className = "mini";
   refresh.type = "button";
-  refresh.textContent = "刷新";
-  bar.appendChild(refresh);
-  wrap.appendChild(bar);
+  refresh.textContent = "Refresh";
+  head.appendChild(refresh);
   const list = document.createElement("div");
   list.className = "sweep-acc-list";
   wrap.appendChild(list);
@@ -309,12 +193,10 @@ export function _renderSweepAccounts(body, name) {
     try {
       const r = await getSweeps();
       const sweeps = ((r && r.sweeps) || []).filter(
-        (sw) => !name || sw.name === name);
+        (sw) => sw.name === name);
       if (!sweeps.length) {
         list.className = "pane-empty";
-        list.textContent = name
-          ? "这个扫参还没有跑过——parameter_sweep_" + name + "/ 跑完才出现"
-          : "还没有扫参账——跑一次扫参后 parameter_sweep_<名>/ 出现在这里";
+        list.textContent = "No saved runs for this sweep.";
         return;
       }
       list.className = "sweep-acc-list";
@@ -326,23 +208,25 @@ export function _renderSweepAccounts(body, name) {
         nm.textContent = sw.name;
         const cnt = document.createElement("span");
         cnt.className = "sweep-acc-cnt";
-        cnt.textContent = sw.total + " 点 · ✓" + sw.done
-          + (sw.failed ? " · ✗" + sw.failed : "");
+        cnt.textContent = sw.done + " of " + sw.total + " finished"
+          + (sw.failed ? " · " + sw.failed + " failed" : "");
         const pts = document.createElement("span");
         pts.className = "sweep-acc-pts";
         const jobs = (sw.jobs || []).slice().sort((a, b) => (a.i || 0) - (b.i || 0));
         for (const j of jobs) {
-          const cell = document.createElement(j.state === "done" ? "span" : "button");
+          const retry = ["none", "failed", "killed", "canceled"].includes(j.state || "none");
+          const cell = document.createElement(retry ? "button" : "span");
           cell.className = "sweep-pt st-" + (j.state || "none");
           cell.textContent = j.state === "done" ? "✓"
             : (j.state === "failed" || j.state === "killed" || j.state === "canceled") ? "✗" : "–";
-          cell.title = "point " + j.i + " · " + (j.state || "not run")
-            + (j.state !== "done" ? "\nclick to re-run this point" : "");
+          cell.title = "Point " + j.i + " · " + (j.state || "not run")
+            + (retry ? " · Run this point" : "");
+          cell.setAttribute("aria-label", cell.title);
           if (cell.tagName === "BUTTON") {
             cell.type = "button";
             cell.addEventListener("click", () => {
               const code = "genie.run_sweep(" + py(sw.name) + ", points=[" + (j.i) + "])";
-              exec(code, { echo: true }).catch((e) =>
+              runAfterEdits(code, { echo: true }).catch((e) =>
                 toast("✗ " + String(e.message || e), "err"));
             });
           }
@@ -355,7 +239,7 @@ export function _renderSweepAccounts(body, name) {
       }
     } catch (e) {
       list.className = "pane-empty";
-      list.textContent = "读扫参账失败：" + (e && e.message ? e.message : e);
+      list.textContent = "Could not load saved runs. " + (e && e.message ? e.message : e);
     }
   }
   refresh.addEventListener("click", load);

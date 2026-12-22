@@ -11,6 +11,7 @@ import numpy as np
 
 from .. import archive
 from .. import results as core_results
+from ..results.dataset import _DerivedFields, _field_source
 
 __all__ = ["Sweep", "read_index", "write_index", "doc_name", "rcwa_name"]
 
@@ -220,7 +221,11 @@ class Sweep:
                 for a, v in zip(self.axis_names, self.axis_values)}
 
     def _cube(self, first, ok) -> "core_results.Dataset":
-        fields = {key: self._stack(first, ok, key) for key in first.fields}
+        src = first.fields
+        keys = src.arrays if isinstance(src, _DerivedFields) else src
+        fields = {key: self._stack(first, ok, key) for key in keys}
+        if isinstance(src, _DerivedFields):
+            fields = _DerivedFields(fields, src.derived)
         sweep = self._sweep_coords()
         labels = getattr(first, "labels", {}) or {}
         dims: dict = {}
@@ -253,12 +258,14 @@ class Sweep:
         if (getattr(first, "labels", {}) or {}) != (getattr(c, "labels", {}) or {}):
             raise RuntimeError(
                 f"point {i} axis labels disagree with the first point")
-        for key, arr in c.fields.items():
-            if arr.shape != first.fields[key].shape:
+        for key in c.fields:
+            current = _field_source(c.fields, key).shape
+            expected = _field_source(first.fields, key).shape
+            if current != expected:
                 raise RuntimeError(
-                    f"point {i} field {key!r} shape {arr.shape} differs "
+                    f"point {i} field {key!r} shape {current} differs "
                     f"from the first point "
-                    f"({first.fields[key].shape})")
+                    f"({expected})")
         for key in first.fields:
             a, b = core_results.axes_of(first, key), core_results.axes_of(c, key)
             if set(a) != set(b) or any(

@@ -115,12 +115,29 @@ for _cls in _ordered():
     DRAFT_OF[_cls] = create_model(_name, __base__=_DraftBase, **fields)
 
 class RcwaDraft(_DraftBase):
-    """Keep the user's truncation and z tolerance together until point evaluation."""
+    """Keep truncation and z partition inputs until point evaluation."""
     domain: DRAFT_OF[_wire.RcwaDomainSpec] = Field(default_factory=DRAFT_OF[_wire.RcwaDomainSpec])
     wavelength: _draftify(_wire.RcwaConfigSpec.model_fields["wavelength"].annotation) = None
-    incidence: Optional[list[DRAFT_OF[_wire.RcwaIncidenceSpec]]] = None
+    incidence_theta: _draftify(_wire.RcwaConfigSpec.model_fields["incidence_theta"].annotation) = None
+    incidence_phi: _draftify(_wire.RcwaConfigSpec.model_fields["incidence_phi"].annotation) = None
     truncation: Optional[dict[str, Union[int, str]]] = None
+    z_range: _draftify(_wire.Range2) = None
     z_slice_tolerance: Optional[Union[float, str]] = None
+
+    @field_validator("wavelength", "incidence_theta", "incidence_phi", "z_range", mode="before")
+    @classmethod
+    def _axis(cls, value):
+        # Convert arrays before the scalar branch can coerce a size-one vector.
+        if hasattr(value, "tolist"):
+            value = value.tolist()
+        return _wire._rcwa_axis_input(value)
+
+    @field_validator("z_range")
+    @classmethod
+    def _range(cls, v):
+        if v is None or any(isinstance(z, str) for z in v):
+            return v  # expressions are checked after per-point resolution
+        return _wire._check_range(v)
 
     @field_validator("truncation", mode="before")
     @classmethod

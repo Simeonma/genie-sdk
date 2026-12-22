@@ -2,7 +2,6 @@ import "./icons.js";
 import "./views/previews.js";
 import "./views/scene_palette.js";
 import "./views/scene3d.js";
-import "./views/scene2d.js";
 import "./views/form.js";
 import "./modules/util.js";
 import "./modules/app.js";

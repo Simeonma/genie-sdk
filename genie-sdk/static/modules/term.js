@@ -1,30 +1,26 @@
 import { $, el, guiViewOf } from "./util.js";
-import { exec } from "../core/bus.js";
-import { pollOnce } from "../core/ring.js";
+import { pollOnce, runAfterEdits } from "../core/ring.js";
 import { cancel, restart } from "./app.js";
+import { modal, btn } from "../core/modal.js";
 import { FormPanel } from "../views/form.js";
 import { renderInspector } from "./inspector.js";
 import { updateScene } from "./scene.js";
 import { cfg, setCfg, setDisplayCfg, toast } from "./state.js";
 import { runBtnRefresh } from "./toolbar.js";
 import { renderTree } from "./tree.js";
-/* modules/term.js — Terminal + 模型同步器（SessionSync/termExec/空闲订阅/busy 排队）。ES module：依赖经 import。 */
-/* ══ Terminal（terminal 战役）：worker 命令面 ═══════════════════
- * 三条命令腿同汇 /api/exec：①输入行逐条指令 ②脚本「运行」整体 exec
- * ③工具栏 Run = genie.run()。输出唯一滚在这里；cfg 快照驱动
- * 表单/树/3D 刷新。SDK/agent 与 terminal 同一执行层（一步到位）。 */
-export let termBusy = false;
-export let termPollTimer = null;
-export const termHistory = [];
-export let termHistIdx = -1, termDraft = "";
-/* 停止钮（A2「长任务必须能掐」）：busy 期可见，点击 = POST /api/exec/stop
- * （服务端向 worker 发 SIGINT）——⏹/done 经输出环自然滚出，本地零状态。 */
+// Script, terminal input and solver actions share the same worker.
+// Keep the entered text until the worker accepts that exact command.
+// The host decides when execution ends. Another view may already have
+// received the output before the next fast poll in this panel.
+let submitting = false;
+let pollTimer = null;
+const termHistory = [];
+let termHistIdx = -1, termDraft = "";
+// Cancel targets submitted jobs. Restart terminates the Python session.
 export const termStopBtn = $("term-stop");
 export const termResetBtn = $("term-reset");
 export function setStopVisible(v) {
   if (termStopBtn) termStopBtn.hidden = !v;
-  /* R31：清理重启钮与停止钮同显同隐（busy 期可见）——死循环卡 exec
-   * 时 busy 恒 true，两钮都在场；先试 ⏹，投不进（无控制台）再 ↻。 */
   if (termResetBtn) termResetBtn.hidden = !v;
   const b = $("submit");
   if (b) b.disabled = v;
@@ -90,74 +86,51 @@ export function termQueueScroll() {
 
 export let _termScrollQueued = false;
 
-/* ── 长输出折叠（G45）──
- * 终端是 append-only 的流；跑一次仿真会灌几百行 stdout，把上面的
- * 命令/报错顶出视野。策略：把**连续的无着色 stdout 行**攒成一块
- * `.term-block`；块内超过 FOLD_AT 行时，只留头 FOLD_HEAD 行可见，
- * 其余塞进 `.term-block-body`（默认收起），并插一个「展开 N 行」按钮。
- * 非 stdout（note/job/err/input）一律先把当前块封口——折叠块不跨语义。 */
-export const FOLD_AT = 40;
-export const FOLD_HEAD = 3;      /* 终端面板常常只有 ~6 行高：留 3 行就够看出上下文，
-                           * 再多会把「展开」按钮顶到可视区外 */
-export let _termBlock = null;      /* {el, body, btn, lines} 当前 stdout 块 */
+// A worker event may contain many stdout lines. Keep one DOM fragment
+// per event and split the text only once, when the block first folds.
+const FOLD_AT = 40;
+const FOLD_HEAD = 3;
+let _termBlock = null;
 
-export function termCloseBlock() {
+function termCloseBlock() {
   _termBlock = null;
 }
 
-export function termAppendFoldable(text) {
+function termAppendFoldable(text) {
   const out = $("term-out");
-  if (!out) return;
   if (!_termBlock) {
-    const el = document.createElement("div");
-    el.className = "term-block";
-    const body = document.createElement("div");
-    body.className = "term-block-body";
-    el.appendChild(body);
-    out.appendChild(el);
-    _termBlock = { el, body, btn: null, fold: null, lines: 0 };
+    const body = el("div", "term-block");
+    out.appendChild(body);
+    _termBlock = { body, lines: 0, fold: null };
   }
-  const b = _termBlock;
-  const line = document.createElement("span");
-  line.textContent = text;
-  b.lines += 1;
-  if (b.fold) {
-    /* 已折叠：新行直接进折叠体（展开时能看到全部），收着时刷新计数 */
-    b.fold.appendChild(line);
-    if (b.fold.classList.contains("hidden")) {
-      b.btn.textContent = "▸ 展开其余 " + b.fold.children.length + " 行";
+  const block = _termBlock;
+  const chunk = text.replace(/\r\n?/g, "\n");
+  for (let at = chunk.indexOf("\n"); at !== -1; at = chunk.indexOf("\n", at + 1))
+    block.lines++;
+  if (!chunk.endsWith("\n")) block.lines++;
+  (block.fold || block.body).appendChild(el("span", null, chunk));
+  if (!block.fold && block.lines >= FOLD_AT) {
+    const all = block.body.textContent;
+    let cut = 0;
+    for (let i = 0; i < FOLD_HEAD; i++) cut = all.indexOf("\n", cut) + 1;
+    const fold = el("div", "term-fold hidden", all.slice(cut));
+    const button = el("button", "term-fold-btn");
+    button.type = "button";
+    function label() {
+      const open = !fold.classList.contains("hidden");
+      button.textContent = open ? "▾ Collapse output"
+        : "▸ Show " + (block.lines - FOLD_HEAD) + " more lines";
+      button.setAttribute("aria-expanded", String(open));
     }
-    termQueueScroll();
-    return;
-  }
-  b.body.appendChild(line);
-  if (b.lines === FOLD_AT) {
-    /* 到阈值：第 FOLD_HEAD 行之后的全收进折叠体，并给一个开关 */
-    const fold = document.createElement("div");
-    fold.className = "term-fold hidden";
-    while (b.body.children.length > FOLD_HEAD) {
-      fold.appendChild(b.body.children[FOLD_HEAD]);
-    }
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "term-fold-btn";
-    const setLabel = (open) => {
-      btn.textContent = open
-        ? "▾ 收起输出"
-        : "▸ 展开其余 " + fold.children.length + " 行";
-      btn.setAttribute("aria-expanded", String(open));
-    };
-    setLabel(false);
-    btn.addEventListener("click", () => {
-      const open = fold.classList.toggle("hidden") === false;
-      setLabel(open);
-      termQueueScroll();
+    button.addEventListener("click", () => {
+      fold.classList.toggle("hidden");
+      label();
     });
-    b.body.appendChild(fold);
-    b.body.appendChild(btn);
-    b.btn = btn;
-    b.fold = fold;
+    block.body.replaceChildren(el("span", null, all.slice(0, cut)), button, fold);
+    block.fold = fold;
+    block.label = label;
   }
+  if (block.fold) block.label();
   termQueueScroll();
 }
 
@@ -188,85 +161,53 @@ export function termAppend(text, cls) {
   termQueueScroll();
 }
 
-let _pendingExec = null;
-function setPendingExec(v) { _pendingExec = v; }
-
-export async function _execFlow(label, submit) {
-  if (termBusy) {
-    setPendingExec({ label, submit });
-    termAppend("… 上一段还在执行——已排队，跑完自动运行\n", "term-note");
-    return;
+async function submitCode(code, { fresh = false, showInput = false, label = "" } = {}) {
+  if (!code?.trim()) return false;
+  if (submitting) {
+    toast("Studio is busy. Try again when the current command finishes.", "warn");
+    return false;
   }
-  termBusy = true;   /* 同步置位（防连点竞态）：置位前不得有任何 await */
+  submitting = true;
   try {
-    await submit();
+    await runAfterEdits(code, { fresh, echo: true });
+    if (showInput) renderTermInput({ text: code, mark: label });
+    if (pollTimer === null) pollTimer = setTimeout(pollTerminal, 350);
+    return true;
   } catch (e) {
-    termAppend("✗ " + (e && e.message ? e.message : e) + "\n", "term-err");
-    termBusy = false;
-    setStopVisible(false);
-    return;
+    toast(e.message || String(e), "err");
+    return false;
+  } finally {
+    submitting = false;
   }
-  _startPolling();
 }
 
 export function termExec(code, opts = {}) {
-  code = code || "";
-  if (!code.trim()) { setStopVisible(false); return; }
-  // 用户代码腿（终端输入行 / 脚本编辑器 Run）：mode=build = fresh 整份
-  const fresh = (opts.mode || "run") === "build";
-  const send = () => exec(code, { fresh, echo: true });
-  return _execFlow("exec", async () => {
-    renderTermInput({ text: code, mark: opts.label || "" });
-    const r = await send();
-    // 宿主忙（刷新过页面后本地 termBusy 已丢）：不丢这一次点击——
-    if (r && r.busy) {
-      setPendingExec({ label: "exec", submit: send });
-      termAppend("… 上一段还在执行——已排队，跑完自动运行\n", "term-note");
-    }
-  });
+  return submitCode(code, { fresh: opts.mode === "build", showInput: true, label: opts.label });
 }
-
-// 一条作业腿（Run / Build / MODE Run）：回显进终端，由轮询收尾。
-const _job = (label, code) =>
-  _execFlow(label, () => exec(code, { fresh: false, echo: true }));
 
 // FDTD 页 Run：提交当前 fdtd 模型（不改模型）。
-export function runModel() { return _job("run", "genie.run_fdtd()"); }
+export function runModel() { return submitCode("genie.run_fdtd()"); }
 
 // FDTD 页 Build：本地预演（网格/步数，不提交云端）。
-export function runBuild() { return _job("build", "genie.build_fdtd()"); }
+export function runBuild() { return submitCode("genie.build_fdtd()"); }
 
-// MODE 页 Run：mode 求解（缺省实例名 mode；多实例走脚本）。
-export function runMode() { return _job("run", "genie.run_mode()"); }
-
-export function runRcwa(name) {
-  return _job("run", "genie.run_rcwa(name=" + JSON.stringify(name) + ")");
+export function runMode(name) {
+  return submitCode("genie.run_mode(name=" + JSON.stringify(name) + ")");
 }
 
-export function _startPolling() {
-  if (termPollTimer) clearInterval(termPollTimer);
-  termPollTimer = setInterval(async () => {
-    let busy;
-    try {
-      busy = await pollOnce();   /* v2 环投影一拍（/events?since=） */
-    } catch (e) {
-      /* 输出通道断了：显性报错并停轮。绝不静默。 */
-      termAppend("✗ 输出通道 " + (e && e.message ? e.message : e) + "\n", "term-err");
-      clearInterval(termPollTimer); termPollTimer = null; termBusy = false;
-      setStopVisible(false);
-      return;
-    }
-    setStopVisible(!!busy);         /* 停止钮可见性 = worker 忙闲 */
-    if (!busy) {
-      clearInterval(termPollTimer);
-      termPollTimer = null;
-      termBusy = false;
-      if (_pendingExec) {                            /* 排队命令自动续跑 */
-        const p = _pendingExec; setPendingExec(null);
-        _execFlow(p.label, p.submit);
-      }
-    }
-  }, 350);
+export function runRcwa(name) {
+  return submitCode("genie.run_rcwa(name=" + JSON.stringify(name) + ")");
+}
+
+async function pollTerminal() {
+  pollTimer = null;
+  try {
+    if (await pollOnce() && pollTimer === null)
+      pollTimer = setTimeout(pollTerminal, 350);
+  } catch (e) {
+    termAppend("Output interrupted. " + (e.message || e) + "\n", "term-err");
+    setStopVisible(false);
+  }
 }
 
 // cfg 快照 → 全视图刷新（表单是 f 的只读投影；不重置用户选中位）
@@ -308,7 +249,7 @@ export function syncSolverTabs(c) {
  * 接力——同一 since 增量机制，两种节奏。外部键盘（另一窗口）
  * 的编辑与输出由此流进本页（含输入 echo）。────────────────────── */
 setInterval(async () => {
-  if (termBusy || termPollTimer) return;   /* exec 轮询在管，不抢线 */
+  if (submitting || pollTimer !== null) return;
   try {
     await pollOnce();               /* v2 环投影：空闲 2s 接力 */
   } catch { /* 网络抖动：下个节拍再试 */ }
@@ -317,53 +258,84 @@ setInterval(async () => {
 (() => {   /* 输入行：Enter 执行 · ↑↓ 历史 · 点面即聚焦（VS Code 手感） */
   const inp = $("term-in");
   if (!inp) return;
-  const dock = $("term-dock");
-  if (dock) dock.addEventListener("click", () => {
-    if (!window.getSelection().toString()) inp.focus();
+  const out = $("term-out");
+  let atEnd = true;
+  out.addEventListener("scroll", () => {
+    if (out.clientHeight) atEnd = out.scrollHeight - out.scrollTop - out.clientHeight < 2;
   });
-  const submit = () => {
+  new ResizeObserver(() => {
+    if (atEnd && out.clientHeight) termQueueScroll();
+  }).observe(out);
+  const dock = $("term-dock");
+  if (dock) dock.addEventListener("click", (e) => {
+    if (!e.target.closest("button, a, textarea") && !window.getSelection().toString()) inp.focus();
+  });
+  let revision = 0;
+  inp.addEventListener("input", () => { revision += 1; termHistIdx = -1; });
+  const submit = async () => {
     const code = inp.value;
-    if (!code.trim()) return;
+    const sent = revision;
+    if (!await termExec(code)) return;
+    if (termHistory.at(-1) !== code) termHistory.push(code);
+    if (sent !== revision || inp.value !== code) return;
     inp.value = "";
-    termHistIdx = -1; termDraft = "";
-    if (termHistory[termHistory.length - 1] !== code) termHistory.push(code);
-    termExec(code);
-    inp.focus();
+    termHistIdx = -1;
+    termDraft = "";
   };
   inp.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
-    else if (e.key === "ArrowUp") {
-      if (!termHistory.length) return;
-      if (termHistIdx === -1) { termDraft = inp.value; termHistIdx = termHistory.length - 1; }
-      else if (termHistIdx > 0) termHistIdx -= 1;
-      inp.value = termHistory[termHistIdx];
-    } else if (e.key === "ArrowDown") {
-      if (termHistIdx === -1) return;
-      termHistIdx += 1;
-      if (termHistIdx >= termHistory.length) { termHistIdx = -1; inp.value = termDraft; }
-      else inp.value = termHistory[termHistIdx];
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submit();
+      return;
     }
+    if (e.shiftKey || e.altKey || e.ctrlKey || e.metaKey ||
+        inp.selectionStart !== inp.selectionEnd) return;
+    if (e.key === "ArrowUp") {
+      if (!termHistory.length || inp.value.slice(0, inp.selectionStart).includes("\n")) return;
+      if (termHistIdx === -1) {
+        termDraft = inp.value;
+        termHistIdx = termHistory.length - 1;
+      } else if (termHistIdx > 0) termHistIdx -= 1;
+    } else if (e.key === "ArrowDown") {
+      if (termHistIdx === -1 || inp.value.slice(inp.selectionEnd).includes("\n")) return;
+      if (++termHistIdx >= termHistory.length) termHistIdx = -1;
+    } else return;
+    e.preventDefault();
+    inp.value = termHistIdx === -1 ? termDraft : termHistory[termHistIdx];
+    inp.setSelectionRange(inp.value.length, inp.value.length);
   });
 })();
 
-/* 停止当前执行（A2）：即时动作、无本地状态变更——worker 的 ⏹ 提示与
- * done 由输出环自然滚出并收尾（busy 翻 false 后停止钮随轮询自隐）。
- * stopPropagation：dock 点击有聚焦逻辑，点停止钮不把焦点抢回输入行。 */
-$("term-stop").addEventListener("click", (e) => {
-  e.stopPropagation();
-  cancel().catch(() => {});   /* 取消在飞作业（genie.cancel 同门） */
+termStopBtn.addEventListener("click", async () => {
+  try {
+    const { canceled } = await cancel();
+    if (!canceled?.length) toast("No jobs were canceled. Local Python code may still be running.", "warn");
+  } catch (e) { toast(e.message, "err"); }
 });
 
-if (termResetBtn) termResetBtn.addEventListener("click", (e) => {
-  e.stopPropagation();
-  restart().catch(() => {});   /* 重启 worker */
+termResetBtn.addEventListener("click", () => {
+  const dialog = modal("Restart Python session?");
+  dialog.body.textContent = "Running code will stop. Unsaved model changes and Python variables will be lost.";
+  const keep = btn("Cancel", false, dialog.close);
+  const reset = btn("Restart session", false, async () => {
+    dialog.close();
+    if (termResetBtn.hidden || termResetBtn.disabled) {
+      toast("The session state changed. No restart was requested.", "warn");
+      return;
+    }
+    try { await restart(); }
+    catch (e) { toast(e.message, "err"); }
+  });
+  reset.classList.add("danger");
+  dialog.acts.append(keep, reset);
+  keep.focus();
 });
 
-const termClearBtn = $("term-clear");
-if (termClearBtn) termClearBtn.addEventListener("click", (e) => {
-  e.stopPropagation();
-  const out = $("term-out");
-  if (out) out.textContent = "";
+export function clearTerminal() {
+  $("term-out").replaceChildren();
   termCloseBlock();
   _termLast = null;
-});
+}
+
+$("term-clear").addEventListener("click", clearTerminal);

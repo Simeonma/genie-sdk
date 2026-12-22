@@ -2,9 +2,11 @@ import { exec } from "../core/bus.js";
 import { Dock } from "./dock.js";
 import { el, py } from "./util.js";
 import { FormPanel } from "../views/form.js";
+import { modeCaption, modeControls, newRcwaPlot, plotSelect as _mtxSelect,
+         rcwaCaption, rcwaControls, rcwaQuantity, rcwaSelection } from "../views/solver_plot.js";
 
 const COMPONENTS = [["abs", "|value|"], ["real", "real"],
-                    ["imag", "imag"], ["angle", "phase"]];
+                    ["imag", "imag"], ["angle", "phase (rad)"]];
 const WIN_MIN = 0.002;          // 显示窗口的最小宽 / 高（占全轴的比例）
 
 let _seq = 0;
@@ -30,6 +32,12 @@ export function openPlot(src) {
               slices: {}, win: { x0: 0, x1: 1, y0: 0, y1: 1 },
               color: { map: "turbo", fixed: false, lo: null, hi: null },
               pending: false, queued: false, timer: 0, queueTimer: 0 };
+  if (src.kind === "rcwa") {
+    p.rcwa = newRcwaPlot();
+    p.sel.field = "T";
+  } else if (src.kind === "mode") {
+    p.mode = { wavelength: 0, index: 0, plane: "cross-section" };
+  }
   _plots.push(p);
   _active = id;
   Dock.activatePanel("visualize-panel");
@@ -63,6 +71,7 @@ function queueRequest(p, delay) {
 }
 
 function request(p) {
+  if (p.queueTimer) { clearTimeout(p.queueTimer); p.queueTimer = 0; }
   if (p.pending) { p.queued = true; return; }
   p.pending = true;
   p.loading = true;
@@ -72,6 +81,8 @@ function request(p) {
   _pending.set(rid, p);
   const args = ["rid=" + py(rid)];
   if (p.output) args.push("output=" + py(p.output));
+  if (p.rcwa) args.push("rcwa=" + py(rcwaSelection(p)));
+  if (p.mode) args.push("mode=" + py(p.mode));
   if (p.sel.field) args.push("field=" + py(p.sel.field));
   if (p.sel.x) {
     const axes = [p.sel.x];
@@ -114,6 +125,13 @@ export function ingestDatasets(list) {
     if (p.timer) clearTimeout(p.timer);
     p.pending = false;
     p.loading = false;
+    if (p.queued && p.view) {
+      // A later choice supersedes this response. Do not overwrite its axes.
+      p.queued = false;
+      p.loading = true;
+      queueRequest(p, 80);
+      continue;
+    }
     if (!d.ok) {
       p.error = d.error || "plot data failed";
     } else if (d.needs_output) {
@@ -134,7 +152,7 @@ export function ingestDatasets(list) {
 function applyView(p, v) {
   p.view = v;
   p.error = "";
-  if (!p.sel.field || !v.fields.some((f) => f.name === p.sel.field))
+  if (!p.rcwa && (!p.sel.field || !v.fields.some((f) => f.name === p.sel.field)))
     p.sel.field = v.field;
   p.sel.x = v.axes[0] || null;
   p.sel.y = v.axes[1] || null;
@@ -143,6 +161,19 @@ function applyView(p, v) {
 
 function _actions() {
   const box = el("div", "viz-actions");
+  const controls = el("button", "mini viz-toggle", activePlot()?.collapsed ? "Show controls" : "Hide controls");
+  controls.type = "button";
+  controls.title = "Show or hide plot controls";
+  controls.setAttribute("aria-expanded", String(!activePlot()?.collapsed));
+  controls.addEventListener("click", () => {
+    const p = activePlot();
+    if (!p) return;
+    p.collapsed = !p.collapsed;
+    controls.textContent = p.collapsed ? "Show controls" : "Hide controls";
+    controls.setAttribute("aria-expanded", String(!p.collapsed));
+    renderBody();
+  });
+  box.appendChild(controls);
   const refresh = el("button", "mini viz-refresh", "Refresh");
   refresh.type = "button";
   refresh.title = "Re-read this result from the .gensim";
@@ -189,40 +220,29 @@ function _table(caption, cols, rows, min) {
   return wrap;
 }
 
-function _mtxSelect(opts, val, onchange, aria) {
-  const s = el("select", "mtx-sel");
-  if (aria) s.setAttribute("aria-label", aria);
-  for (const o of opts) {
-    const op = document.createElement("option");
-    op.value = o[0];
-    op.textContent = o[1];
-    s.appendChild(op);
-  }
-  s.value = val == null ? "" : String(val);
-  s.addEventListener("change", () => onchange(s.value));
-  return s;
-}
-
 function _mtxText(text) {
   return el("span", "mtx-txt", text);
 }
 
 function _resetWin(p) { p.win = { x0: 0, x1: 1, y0: 0, y1: 1 }; }
 
+// 入射角按给定次序采样，可非等距、逆序、重复。显示取原坐标，不在两角之间造值。
+const isIncidenceAngle = (axis) => axis === "incidence_theta" || axis === "incidence_phi";
+
 function _rangeValues(p, v) {
-  const xa = v.axes[0];
-  const xs = (v.coords && v.coords[xa]) || [];
-  const [kx] = _axisScale(v, xa);
-  const out = {
-    xmin: xs.length ? _coordAt(xs, p.win.x0) * kx : 0,
-    xmax: xs.length ? _coordAt(xs, p.win.x1) * kx : 0,
-  };
-  if (v.axes.length === 2) {
-    const ya = v.axes[1];
-    const ys = (v.coords && v.coords[ya]) || [];
-    const [ky] = _axisScale(v, ya);
-    out.ymin = ys.length ? _coordAt(ys, p.win.y0) * ky : 0;
-    out.ymax = ys.length ? _coordAt(ys, p.win.y1) * ky : 0;
+  const out = {};
+  for (const [i, dim] of v.axes.entries()) {
+    const axis = i ? "y" : "x";
+    const xs = _plotCoords(v, dim);
+    const [k] = _axisScale(v, dim);
+    const at = (f) => {
+      if (!xs.length) return 0;
+      if (!isIncidenceAngle(dim)) return _coordAt(xs, f) * k;
+      const j = v.axes.length === 2 ? Math.floor(xs.length * f) : Math.round((xs.length - 1) * f);
+      return xs[Math.min(j, xs.length - 1)] * k;
+    };
+    out[axis + "min"] = at(p.win[axis + "0"]);
+    out[axis + "max"] = at(p.win[axis + "1"]);
   }
   return out;
 }
@@ -248,7 +268,7 @@ function _dualRange(p, v, axis) {
   const set = (a, b) => {
     if (axis === "x") { p.win.x0 = a; p.win.x1 = b; }
     else { p.win.y0 = a; p.win.y1 = b; }
-    _clampWin(p);
+    _clampWin(p.win);
   };
   const apply = (which) => {
     let a = parseFloat(loIn.value), b = parseFloat(hiIn.value);
@@ -473,7 +493,24 @@ function _roleCell(p, v, a) {
     (r) => _setRole(p, v, a, r), "Role of " + a);
 }
 
+function _scaleSelect(p, v) {
+  return _mtxSelect([["linear", "Linear"], ["log", "Log₁₀"]],
+    p.sel.log ? "log" : "linear", (s) => {
+      p.sel.log = s === "log";
+      _resetWin(p);
+      drawActive();
+      _drawColorbar(p);
+    }, "Value scale");
+}
+
 function _displayTable(p, v) {
+  if (p.rcwa || p.mode) {
+    const controls = p.rcwa ? rcwaControls : modeControls;
+    return controls(p, v, COMPONENTS, () => {
+      _resetWin(p);
+      request(p);
+    }, _scaleSelect(p, v));
+  }
   const cols = [{ label: "result" }];
   const cells = [_resultSelect(p, v)];
   if (v.complex) {
@@ -485,23 +522,25 @@ function _displayTable(p, v) {
     }, "Complex component"));
   }
   cols.push({ label: "scale" });
-  cells.push(_mtxSelect([["linear", "linear"], ["log", "log10"]],
-    p.sel.log ? "log" : "linear", (s) => {
-      p.sel.log = s === "log";
-      _resetWin(p);
-      drawActive();
-      _drawColorbar(p);
-    }, "Value scale"));
+  cells.push(_scaleSelect(p, v));
   return _table("Display", cols, [{ cells }]);
+}
+
+function _axisName(a, v) {
+  if (v.modes?.rotated) return a + "′";
+  return ({incidence_theta: "Incident θ", incidence_phi: "Incident φ",
+    wavelength: "Wavelength", xy_in: "XY in", xy_out: "XY out",
+    pol_in: "Pol. in", pol_out: "Pol. out", order: "Order"})[a] || a;
 }
 
 function _axisTable(p, v) {
   const rows = (v.dims || []).map((a) => {
+    const label = _axisName(a, v);
     const cells = [_roleCell(p, v, a)];
     if (a === p.sel.x || a === p.sel.y) {
       const axis = a === p.sel.x ? "x" : "y";
       cells.push(_dualRange(p, v, axis), _rangeTextFor(p, v, axis));
-      return { label: a, cells };
+      return { label, cells };
     }
     const n = v.sizes[a] || 1;
     const cur = p.slices[a] != null ? p.slices[a] : (v.slices[a] || 0);
@@ -509,7 +548,7 @@ function _axisTable(p, v) {
     val.title = val.textContent;
     if (n <= 1) {
       cells.push(_mtxText("—"), val);
-      return { label: a, cells };
+      return { label, cells };
     }
     const r = el("input", "mtx-range");
     r.type = "range";
@@ -528,7 +567,7 @@ function _axisTable(p, v) {
       request(p);
     });
     cells.push(r, val);
-    return { label: a, cells };
+    return { label, cells };
   });
   const cols = [{ label: "role", w: 64 }, { label: "position" },
                 { label: "value" }];
@@ -538,10 +577,13 @@ function _axisTable(p, v) {
 function renderBody() {
   const host = document.getElementById("viz-body");
   if (!host) return;
+  const focused = host.contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
+  const scroll = host.querySelector(".viz-tables")?.scrollTop || 0;
   host.textContent = "";
   const p = activePlot();
   if (!p) return;
   const wrap = el("div", "viz-plot");
+  wrap.setAttribute("aria-busy", String(p.loading));
   host.appendChild(wrap);
 
   if (p.error) wrap.appendChild(el("div", "viz-error", p.error));
@@ -553,15 +595,24 @@ function renderBody() {
   const foot = el("div", "viz-foot");
   const zoomable = !!(v && v.dims.length);
   const mount = () => {
-    if (tables.children.length) wrap.appendChild(tables);
+    if (tables.children.length && !p.collapsed) {
+      wrap.appendChild(tables);
+      tables.scrollTop = scroll;
+      if (focused) tables.querySelector('[aria-label="' + CSS.escape(focused) + '"]')?.focus({preventScroll:true});
+    }
+    if (p.error) return;
+    if (p.collapsed) {
+      const parts = p.rcwa ? rcwaCaption(p) : p.mode ? modeCaption(v) : [];
+      for (const [axis, i] of Object.entries(v.slices || {}))
+        parts.push(_axisName(axis, v) + " " + _sliceText(v, axis, i, v.sizes[axis]));
+      if (parts.length) wrap.appendChild(el("div", "viz-hint", parts.join("  ·  ")));
+    }
     cwrap.appendChild(cv);
-    if (zoomable) cwrap.appendChild(_zoomBar(p, cv));
     const row = el("div", "viz-plotrow");
     row.appendChild(cwrap);
     if (v.axes.length === 2) row.appendChild(_colorRail(p, v));
     wrap.appendChild(row);
-    foot.appendChild(el("span", null, "result " + v.field
-      + (v.complex ? " · " + _compLabel(p.sel.comp) : "")));
+    foot.appendChild(el("span", null, _valueName(p, v)));
     const stride = Object.entries(v.stride || {});
     if (stride.length)
       foot.appendChild(el("span", null, "stride "
@@ -571,6 +622,7 @@ function renderBody() {
     if (v.values.some((x) => x == null))
       foot.appendChild(el("span", null, "gray = no data"));
     foot.appendChild(el("span", null, _shapeText(v)));
+    if (zoomable) foot.appendChild(_zoomBar(p, cv));
     wrap.appendChild(foot);
     if (zoomable) wireZoom(p, cv);
     window.requestAnimationFrame(() => draw(p, cv));
@@ -615,14 +667,19 @@ function renderBody() {
   mount();
 }
 
+function _valueName(p, v) {
+  const base = p.rcwa ? rcwaQuantity(v.field) : v.field + (v.modes?.rotated ? "′" : "");
+  return base + (v.complex ? " · " + _compLabel(p.sel.comp) : "");
+}
+
 function _compLabel(c) {
-  return ({ abs: "|value|", real: "real", imag: "imag", angle: "phase" })[c]
+  return ({ abs: "|value|", real: "real", imag: "imag", angle: "phase (rad)" })[c]
     || c;
 }
 
 function _shapeText(v) {
   if (!v.dims.length) return "scalar";
-  return v.axes.join(" × ")
+  return v.axes.map((a) => _axisName(a, v)).join(" × ")
     + (v.axes.length === 2 ? " map" : " line");
 }
 
@@ -715,9 +772,10 @@ function wireZoom(p, cv) {
   cv.addEventListener("wheel", (e) => {
     e.preventDefault();
     const r = cv.getBoundingClientRect();
-    if (!r.width || !r.height) return;
-    const fx = (e.clientX - r.left) / r.width;
-    const fy = 1 - (e.clientY - r.top) / r.height;
+    const a = p.plotArea;
+    if (!a) return;
+    const fx = Math.max(0, Math.min(1, (e.clientX - r.left - a.left) / a.width));
+    const fy = 1 - Math.max(0, Math.min(1, (e.clientY - r.top - a.top) / a.height));
     _zoomAt(p, e.deltaY < 0 ? 0.82 : 1.22, fx, fy);
     draw(p, cv);
   }, { passive: false });
@@ -734,11 +792,10 @@ function wireZoom(p, cv) {
   });
   cv.addEventListener("pointermove", (e) => {
     if (!drag) return;
-    const r = cv.getBoundingClientRect();
-    if (!r.width || !r.height) return;
+    const a = p.plotArea;
+    if (!a) return;
     p.win = Object.assign({}, drag.win);
-    _panWin(p, (e.clientX - drag.x) / r.width,
-            (e.clientY - drag.y) / r.height);
+    _panWin(p, (e.clientX - drag.x) / a.width, (e.clientY - drag.y) / a.height);
     draw(p, cv);
   });
   const end = () => { drag = null; cv.style.cursor = "grab"; };
@@ -795,8 +852,19 @@ function draw(p, canvas) {
 
   /* 页边距 = 绘图区几何；左 66 留给 11px 刻度 + 竖排轴名。 */
   const M = { l: 66, r: 16, t: 14, b: 40 };
-  const pw = W - M.l - M.r, ph = H - M.t - M.b;
+  let pw = W - M.l - M.r, ph = H - M.t - M.b;
   if (pw < 20 || ph < 20) return;
+  if (v.cells) {
+    const [x, y] = v.axes.map((a) => v.cells[a]);
+    const dx = (x.at(-1) - x[0]) * (p.win.x1 - p.win.x0);
+    const dy = (y.at(-1) - y[0]) * (p.win.y1 - p.win.y0);
+    const scale = Math.min(pw / dx, ph / dy);
+    M.l += (pw - dx * scale) / 2;
+    M.t += (ph - dy * scale) / 2;
+    pw = dx * scale;
+    ph = dy * scale;
+  }
+  p.plotArea = { left: M.l, top: M.t, width: pw, height: ph };
 
   if (!v.dims.length) {
     ctx.fillStyle = T.ink;
@@ -862,6 +930,26 @@ function _niceTicks(lo, hi, n) {
   return out.length >= 2 ? out : _linTicks(lo, hi, 2);
 }
 
+// A MODE map has explicit spatial cell boundaries. Its axes and window
+// use distances. A line uses the positions of its first and last samples.
+function _plotCoords(v, axis) {
+  const xs = v.cells?.[axis] || v.coords[axis] || [];
+  return v.modes && xs.length > 1 ? [xs[0], xs.at(-1)] : xs;
+}
+
+function _mapIndices(edges, start, end, count) {
+  const out = new Uint32Array(count);
+  const length = edges.at(-1) - edges[0];
+  const a = edges[0] + length * start;
+  const step = length * (end - start) / count;
+  for (let i = 0, j = 0; i < count; i++) {
+    const coordinate = a + (i + 0.5) * step;
+    while (j + 2 < edges.length && edges[j + 1] <= coordinate) j++;
+    out[i] = j;
+  }
+  return out;
+}
+
 function _coordAt(xs, f) {
   const n = xs.length;
   if (n <= 1) return Number(xs[0]);
@@ -883,19 +971,19 @@ function _coordFrac(xs, value) {
 }
 
 function _coordTicks(v, axis, f0, f1, n) {
-  const xs = v.coords[axis] || [];
+  const xs = _plotCoords(v, axis);
   if (!xs.length) return [];
   const labels = v.labels?.[axis];
   if (xs.length === 1)
     return [{raw: xs[0], f: (f0 + f1) / 2, label: labels?.[0]}];
-  if (labels) {
-    // Never interpolate between diffraction orders or polarization labels.
+  if (labels || isIncidenceAngle(axis)) {
+    // Each tick belongs to one sampled coordinate, at its actual data index.
     const ticks = [];
     const step = Math.max(1, Math.ceil((f1 - f0) * xs.length / n));
     const stride = v.stride?.[axis] || 1;
     for (let i = 0; i < xs.length; i += step) {
       const f = v.axes.length === 2 ? (i + 0.5) / xs.length : i / (xs.length - 1);
-      if (f >= f0 && f <= f1) ticks.push({f, label: labels[i * stride]});
+      if (f >= f0 && f <= f1) ticks.push({f, label: labels?.[i * stride] ?? String(xs[i])});
     }
     return ticks;
   }
@@ -930,7 +1018,9 @@ function _drawLine(ctx, v, p, M, pw, ph) {
   const y1 = full0 + (full1 - full0) * w.y1;
   const n = vals.length;
   const xw = Math.max(1e-9, w.x1 - w.x0);
-  const X = (i) => M.l + (n <= 1 ? pw / 2 : ((i / (n - 1)) - w.x0) / xw * pw);
+  const xs = v.coords[v.axes[0]];
+  const position = (i) => v.modes ? (xs[i] - xs[0]) / (xs.at(-1) - xs[0]) : i / (n - 1);
+  const X = (i) => M.l + (n <= 1 ? pw / 2 : (position(i) - w.x0) / xw * pw);
   const Y = (y) => M.t + ph - (y - y0) / (y1 - y0) * ph;
   const yTicks = p.sel.log
     ? _linTicks(y0, y1, 4)
@@ -980,10 +1070,6 @@ function _drawMap(ctx, v, p, M, pw, ph) {
     return;
   }
   const w = p.win;
-  const sx = Math.max(0, Math.min(nx - 1, Math.floor(w.x0 * nx)));
-  const sy = Math.max(0, Math.min(ny - 1, Math.floor(w.y0 * ny)));
-  const sw = Math.max(1, Math.min(nx - sx, Math.ceil((w.x1 - w.x0) * nx)));
-  const sh = Math.max(1, Math.min(ny - sy, Math.ceil((w.y1 - w.y0) * ny)));
   const [lo, hi] = _colorRange(p, vals);
   const [nr, ng, nb] = _rgb(T.nodata);
   const off = document.createElement("canvas");
@@ -1003,13 +1089,35 @@ function _drawMap(ctx, v, p, M, pw, ph) {
     img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2];
     img.data[o + 3] = 255;
   }
-  ictx.putImageData(img, 0, 0);
+  // Remap only the colour pixels. The solver samples stay unchanged.
+  // The lookup costs O(width + height) even on nonuniform meshes.
+  if (v.cells) {
+    const dpr = window.devicePixelRatio || 1;
+    const width = Math.max(1, Math.round(pw * dpr));
+    const height = Math.max(1, Math.round(ph * dpr));
+    const x = _mapIndices(v.cells[v.axes[0]], w.x0, w.x1, width);
+    const y = _mapIndices(v.cells[v.axes[1]], w.y0, w.y1, height);
+    off.width = width;
+    off.height = height;
+    const mapped = ictx.createImageData(width, height);
+    const source = new Uint32Array(img.data.buffer);
+    const dest = new Uint32Array(mapped.data.buffer);
+    for (let j = 0; j < height; j++) {
+      const offset = y[j] * nx;
+      for (let i = 0; i < width; i++) dest[j * width + i] = source[offset + x[i]];
+    }
+    ictx.putImageData(mapped, 0, 0);
+  } else {
+    ictx.putImageData(img, 0, 0);
+  }
   /* y 轴第 0 行画在底部（坐标从小到大自下而上） */
   ctx.save();
   ctx.translate(M.l, M.t + ph);
   ctx.scale(1, -1);
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(off, sx, sy, sw, sh, 0, 0, pw, ph);
+  if (v.cells) ctx.drawImage(off, 0, 0, pw, ph);
+  else ctx.drawImage(off, w.x0 * nx, w.y0 * ny, (w.x1 - w.x0) * nx, (w.y1 - w.y0) * ny,
+                     0, 0, pw, ph);
   ctx.restore();
   const xt = _coordTicks(v, v.axes[0], w.x0, w.x1,
                          _tickCount(pw, 130, 3, 5));
@@ -1041,7 +1149,7 @@ function _ticksCoords(ctx, v, axis, M, pw, ph, dir, win, ticks, T) {
     ctx.textBaseline = "top";
     for (const t of ticks) {
       const txt = t.label ?? _fmtNum(t.raw * k);
-      if (txt === last) continue;
+      if (txt === last && !isIncidenceAngle(axis)) continue;
       last = txt;
       ctx.fillText(txt, M.l + (t.f - win.x0) / xw * pw, M.t + ph + 6);
     }
@@ -1051,7 +1159,7 @@ function _ticksCoords(ctx, v, axis, M, pw, ph, dir, win, ticks, T) {
     ctx.textBaseline = "middle";
     for (const t of ticks) {
       const txt = t.label ?? _fmtNum(t.raw * k);
-      if (txt === last) continue;
+      if (txt === last && !isIncidenceAngle(axis)) continue;
       last = txt;
       ctx.fillText(txt, M.l - 6, M.t + ph - (t.f - win.y0) / yw * ph);
     }
@@ -1070,26 +1178,25 @@ function _drawAxes(ctx, v, p, M, pw, ph) {
   ctx.textBaseline = "bottom";
   const xa = v.axes[0];
   const xu = _axisScale(v, xa)[1];
-  ctx.fillText(xa + (xu ? " (" + xu + ")" : ""), M.l + pw / 2, M.t + ph + 32);
+  ctx.fillText(_axisName(xa, v) + (xu ? " (" + xu + ")" : ""), M.l + pw / 2, M.t + ph + 32);
 
   ctx.save();
-  ctx.translate(12, M.t + ph / 2);
+  ctx.translate(M.l - 54, M.t + ph / 2);
   ctx.rotate(-Math.PI / 2);
   ctx.textBaseline = "top";
   if (v.axes.length === 2) {
     const ya = v.axes[1];
     const yu = _axisScale(v, ya)[1];
-    ctx.fillText(ya + (yu ? " (" + yu + ")" : ""), 0, 0);
+    ctx.fillText(_axisName(ya, v) + (yu ? " (" + yu + ")" : ""), 0, 0);
   } else {
-    ctx.fillText(v.field
-      + (v.complex ? " · " + _compLabel(p.sel.comp) : ""), 0, 0);
+    ctx.fillText(_valueName(p, v), 0, 0, ph);
   }
   ctx.restore();
 }
 
 function _axisScale(v, axis) {
   const unit = v.units[axis] || "";
-  const xs = v.coords[axis] || [];
+  const xs = _plotCoords(v, axis);
   let maxAbs = 0;
   for (const x of xs) if (isFinite(x)) maxAbs = Math.max(maxAbs, Math.abs(x));
   return _unitScale(unit, maxAbs);
@@ -1126,6 +1233,7 @@ function _unitScale(unit, maxAbs) {
 
 function _fmtNum(v) {
   if (v == null || !isFinite(v)) return "—";
+  if (typeof v === "boolean") return v ? "1" : "0";
   const a = Math.abs(v);
   if (a === 0) return "0";
   if (a >= 1e4 || a < 1e-3) {
@@ -1189,7 +1297,7 @@ function _init() {
   const panel = document.getElementById("visualize-panel");
   if (!panel) return;
   const fit = () => {
-    panel.classList.toggle("viz-narrow", panel.clientWidth < 520);
+    panel.classList.toggle("viz-narrow", panel.clientWidth < 440);
   };
   const redraw = () => {
     const p = activePlot();
@@ -1199,7 +1307,12 @@ function _init() {
   };
   fit();
   if (typeof ResizeObserver !== "undefined") {
-    _ro = new ResizeObserver(() => { fit(); redraw(); });
+    let pending = false;
+    _ro = new ResizeObserver(() => {
+      if (pending) return;
+      pending = true;
+      window.requestAnimationFrame(() => { pending = false; fit(); redraw(); });
+    });
     _ro.observe(panel);
   }
   window.addEventListener("resize", () => { fit(); redraw(); });

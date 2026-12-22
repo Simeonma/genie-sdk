@@ -35,7 +35,7 @@ _FAMILIES = ("parameter", "material", "geometry", "attribute", "analysis",
 
 _MODEL_KINDS = frozenset({"parameter", "material", "geometry", "attribute",
                            "solver", "source", "monitor", "port", "mesh",
-                           "global_source", "global_monitor"})
+                           "global_source", "global_monitor", "structure"})
 
 #: material types accepted by ``add_material`` (wire type in parentheses)
 _MAT_TYPES = {"const": "const", "lorentz": "lorentz", "library": "lorentz"}
@@ -293,7 +293,7 @@ class Surface:
     # ══════════════════════════════════════════════════════════════
 
     def _ensure_free(self, name, family):
-        if family not in ("analysis", "sweep", "structure"):
+        if family in _MODEL_KINDS:
             self._guard_result_bound()
         self._check_name(name)
         if name in self._family_members(family):
@@ -541,9 +541,12 @@ class Surface:
             if k in getattr(type(env.domain), "model_fields", {}):
                 setattr(env.domain, k, v)
                 continue
+            allowed = _SOLVER_FIELDS
+            if isinstance(env, RcwaEnvelope):
+                allowed = (*env._FIELDS, *type(env.domain).model_fields)
             raise ValueError(
                 f"unknown field {k!r} on solver {t.addr()!r} — fields: "
-                f"{', '.join(sorted(_SOLVER_FIELDS))} (or a dotted path)")
+                f"{', '.join(sorted(allowed))} (or a dotted path)")
 
     @staticmethod
     def _set_path(t, node, k, v):
@@ -790,15 +793,17 @@ class Surface:
             return self._read_current(pick)
         if t.kind == "solver":
             from ..core.model.handle import ModeEnvelope
-            if isinstance(t.obj, RcwaEnvelope) and field == "result":
-                report = self._rcwa_report(include_voided=True)
-                owner = report.get("solver")
-                if owner and report["solver_id"] != t.obj.id:
-                    raise ValueError(f"the saved RCWA result belongs to {owner!r}")
-                return self._read_current(lambda d: d.get_rcwa())
-            if isinstance(t.obj, ModeEnvelope) and field == "modes":
-                return self._read_current(lambda d: d.get_modes())
-            raise ValueError(self._miss_msg(t, field))
+            mode = isinstance(t.obj, ModeEnvelope) and field == "modes"
+            rcwa = isinstance(t.obj, RcwaEnvelope) and field == "result"
+            if not mode and not rcwa:
+                raise ValueError(self._miss_msg(t, field))
+            report = self._solver_report(include_voided=True)
+            owner = report.get("solver_id")
+            if owner is not None and owner != t.obj.id:
+                raise ValueError(f"the saved result belongs to {report['solver']!r}")
+            if owner is None and sum(s.kind == t.obj.kind for s in self._model._solvers.values()) > 1:
+                raise ValueError("The result does not identify its solver. Run the selected solver first.")
+            return self._read_current(lambda d: d.get_modes() if mode else d.get_rcwa())
         _TOGGLEABLE = ("geometry", "materials", "source", "monitor", "port", "mesh")
         if field == "enabled" and t.kind in _TOGGLEABLE:
             return snap.get("enabled") is not False
@@ -853,7 +858,7 @@ class Surface:
         return {"freq": d.get_freq, "time": d.get_time,
                 "index": d.get_index}[typ]
 
-    def _rcwa_report(self, *, include_voided=False):
+    def _solver_report(self, *, include_voided=False):
         runs = chain.current_runs(self._env.doc_path)
         if not include_voided and not archive.binds_result(runs):
             return {}
@@ -879,18 +884,27 @@ class Surface:
             return core_results.read_dataset(h5, t.name)
 
     def _plot_data(self, addr, *, rid=None, field=None, axes=None,
-                   slices=None, component="abs", output=None):
+                   slices=None, component="abs", output=None, rcwa=None, mode=None):
         payload = {"rid": rid, "addr": addr}
         try:
-            ds, info = self._plot_dataset(addr, output=output)
-            if info is not None:
-                payload.update(info)
-            else:
-                view = core_results.dataset_view(
-                    ds, field=field, axes=axes, slices=slices,
-                    component=component,
-                    leading=addr.startswith("sweep."))
+            if rcwa is not None or mode is not None:
+                from .solver_views import mode_view, rcwa_view
+                if mode is not None:
+                    project, result, selection = mode_view, self.get(addr, "modes"), mode
+                else:
+                    project, result, selection = rcwa_view, self.get(addr, "result"), rcwa
+                view = project(result, selection, field=field, axes=axes,
+                               slices=slices, component=component)
                 payload.update({"ok": True, "view": view})
+            else:
+                ds, info = self._plot_dataset(addr, output=output)
+                if info is not None:
+                    payload.update(info)
+                else:
+                    view = core_results.dataset_view(
+                        ds, field=field, axes=axes, slices=slices,
+                        component=component, leading=addr.startswith("sweep."))
+                    payload.update({"ok": True, "view": view})
         except Exception as e:                  # noqa: BLE001 — the event is the error channel
             payload.update({"ok": False,
                             "error": f"{type(e).__name__}: {e}"})
@@ -1226,12 +1240,12 @@ class Surface:
             else:
                 env.emit(ipc.out(ROW_DONE.format(id=jid)))
                 # 落档即分析（chain.store_result = 唯一一处）
-                if got == "rcwa":
-                    report = {"solver": solver, "solver_id": self._model.envelope(solver).id,
-                              "harmonics": outcome.get("harmonics") or {}}
-                    errors = chain.store_result(env, env.doc_path, jid, report=report)
-                else:
-                    errors = chain.store_result(env, env.doc_path, jid)
+                report = None
+                if got in ("mode", "rcwa"):
+                    report = {"solver": solver, "solver_id": self._model.envelope(solver).id}
+                    if got == "rcwa":
+                        report["harmonics"] = outcome.get("harmonics") or {}
+                errors = chain.store_result(env, env.doc_path, jid, report=report)
                 # a successful run just bound the model: drop the cache so
                 # the next write re-reads the document (真链路抓出：缓存停在
                 # run 开头的 False，跨 exec 的第一次写没被锁)
@@ -1279,6 +1293,7 @@ class Surface:
             raise ValueError(
                 f"build_structure({name!r}): no such structure (existing: "
                 f"{self._names_hint(getattr(self._env, 'structures', {}))})")
+        self._guard_result_bound()
         return structure_mod.build(self._env, name)
 
     # ══════════════════════════════════════════════════════════════
@@ -1396,7 +1411,7 @@ class _SolverHandle:
 
     def _free(self, name):
         if isinstance(self._s._model.envelope(self._name), RcwaEnvelope):
-            raise ValueError("RCWA uses incidence and z_slice_tolerance on the solver")
+            raise ValueError("RCWA uses incidence_theta, incidence_phi and z_slice_tolerance on the solver")
         Surface._check_name(name)
         if name in self._s._solver_children(self._name):
             raise ValueError(f"{self._name}.{name} already exists")

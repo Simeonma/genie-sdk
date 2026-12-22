@@ -126,7 +126,7 @@ def _eval_slot(expr: str, path, env, expr_at) -> float:
 
 def resolve_parameters_detailed(raw: dict, *, for_view=False) -> tuple[dict, dict]:
     'The internal form of resolve_parameters: additionally returns {path-segment tuple: original expression text} (used by the second stage of the two-stage …'
-    from genie_protocol._wire import _CONFIG_OF
+    from genie_protocol._wire import Range2, _CONFIG_OF
 
     out = copy.deepcopy(raw)
     expr_at: dict = {}
@@ -159,13 +159,16 @@ def resolve_parameters_detailed(raw: dict, *, for_view=False) -> tuple[dict, dic
                                 ["config", "truncation"], table, expr_at)
         tol = _resolve_value(float, conf["z_slice_tolerance"],
                              ["config", "z_slice_tolerance"], table, expr_at)
+        if "z_range" in conf:
+            conf["z_range"] = _resolve_value(Range2, conf["z_range"],
+                                             ["config", "z_range"], table, expr_at)
         if for_view:
             conf.update(truncation=orders, z_slice_tolerance=tol)
         else:
             from ..model.rcwa import z_cuts
             del conf["truncation"], conf["z_slice_tolerance"]
             conf.update(orders)
-            conf["z_cuts"] = z_cuts(model.get("geometry"), tol)
+            conf["z_cuts"] = z_cuts(model.get("geometry"), tol, conf.pop("z_range", None))
     if solver == "fdtd" and expr_at and isinstance(out.get("config"), dict):
         from ..model.defaults import resolve_bands
         resolve_bands(out["config"], expr_at)

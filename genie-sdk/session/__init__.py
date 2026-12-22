@@ -15,7 +15,7 @@ from genie.net.states import TERMINAL_BAD, TERMINAL_OK
 
 _TERMINAL = TERMINAL_OK | TERMINAL_BAD     # any terminal state (the vocabulary stays in net/states)
 
-__all__ = ["Session",
+__all__ = ["Session", "StaleSnapshot",
            "ENV_GW_BASE_URL", "ENV_WORKER_TOKEN", "ENV_DOC_PATH",
            "CANCEL_COMMAND", "ROW_BUSY",
            "ROW_CANCELED_ONE", "ROW_CANCELED_MANY",
@@ -40,6 +40,10 @@ ROW_RESTART_MANY = "worker restarted; canceled {n} jobs"
 
 _RING_MAX = 1000            # ring cap; past it, drop oldest lines (never on disk)
 _READY_DEADLINE_S = 10.0    # deadline for the spawn wait-for-ready (the spawn criterion, not a job timeout)
+
+class StaleSnapshot(RuntimeError):
+    """A conditional GUI action no longer describes this session."""
+
 
 class Session:
     'A worker session inside the host process.'
@@ -104,12 +108,14 @@ class Session:
         with self._lock:
             return tuple(sorted(self._inflight))
 
-    def submit_exec(self, code, *, fresh=False, echo=True):
+    def submit_exec(self, code, *, fresh=False, echo=True, if_current=None):
         'The one and only downstream exec channel (REPL line / fresh full run; form delta = ``echo=False``).'
         if str(code).strip() == CANCEL_COMMAND:
             self.cancel_inflight()
             return None
         with self._lock:
+            if if_current is not None and if_current != [self.epoch, self._seq]:
+                raise StaleSnapshot("The workspace changed. Check the current document and try again.")
             exec_id = None if self._busy else self._next_exec_id
             if exec_id is not None:
                 self._next_exec_id += 1

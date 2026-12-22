@@ -715,8 +715,9 @@ gateway (offline users: hand-fill `dx` or the tables). fdtd only.
 ### 4.9 RCWA for periodic structures
 
 Start in a new document. Define the unit cell with two in-plane vectors
-in metres. The structure repeats in both directions, with vacuum above
-and below it. Light enters from the top.
+in metres. The structure repeats in both directions. Light enters from
+the top (+z). By default the stack spans all enabled geometry, with
+vacuum beyond its two outer faces.
 
 ```python
 genie.add_solver(name="rcwa", type="rcwa")
@@ -728,16 +729,43 @@ genie.set("geometry.rod", material="si", center=(0, 0, 0),
 genie.set("rcwa", center=(0, 0, 0), l1=(1e-6, 0), l2=(0, 1e-6),
           truncation={"n": 10}, z_slice_tolerance=5e-9,
           wavelength=[1.5e-6, 1.55e-6, 1.6e-6],
-          incidence=[{"theta": 0, "phi": 0, "pol": "s"},
-                     {"theta": 30, "phi": 0, "pol": "p"}])
+          incidence_theta=[0, 20], incidence_phi=[0, 45, 90])
 jid = genie.run_rcwa()
 r = genie.get("rcwa", "result")
-print(r.R[:, 0], r.T[:, 0], r.A[:, 0])
-first = r.order(1, 0)
-print(first.propagating, first.T)
-print(first.transmission.jones[..., 1, 0])  # s input to p output
+print(r.T.shape)                    # (3, 2, 3, 2)
+print(r.T[:, 1, 1, 0])              # theta=20°, phi=45°, s input
+zero = r.order(0, 0)
+print(zero.transmission.propagating, zero.T)
+print(zero.reflection.theta, zero.transmission.theta)
+print(zero.transmission.jones_sp[..., 1, 0])  # s input to p output
+print(zero.transmission.jones_xy[..., 1, 0])  # X input to Y output
 ```
 
+For a semi-infinite glass substrate, add the following before the run.
+The rod above ends at −250 nm. The glass starts there and continues
+below the lower calculation plane at −500 nm.
+
+```python
+genie.add_material(name="glass", type="const")
+genie.set("material.glass", eps=2.25)
+genie.add_geometry(name="base", type="box")
+genie.set("geometry.base", material="glass", center=(0, 0, -750e-9),
+          size=(1e-6, 1e-6, 1e-6))
+genie.set("rcwa", z_range=(-500e-9, 500e-9), wavelength=[2.1e-6, 2.2e-6, 2.3e-6])
+```
+
+- `z_range=(z_min, z_max)` gives the two reference planes in metres.
+  Set `z_range=None` to restore the automatic range. The Studio field
+  uses µm and accepts a pair such as `-0.5, 0.5`. Clear it for Auto.
+- The solver extends the medium immediately **outside** each plane to
+  infinity. A solid ending at the plane from inside stays finite.
+  An uncovered face gives vacuum. At an overlap the highest priority
+  wins, with the later structure winning ties. Each exterior must be
+  uniform over the whole cell, isotropic, lossless and nonmagnetic,
+  with positive permittivity at every wavelength. If the solver cannot
+  establish this, move the plane into a uniform region.
+- Moving a plane within its uniform medium changes the propagation
+  phase. Use the same reference planes when comparing Jones matrices.
 - `center` sets the cell centre, with z fixed at zero. The vectors can
   be oblique. The default is a 1 µm square centred at the origin.
   Higher `priority` wins in an overlap.
@@ -756,22 +784,96 @@ print(first.transmission.jones[..., 1, 0])  # s input to p output
   is in metres (default 5 nm). Inspect `r.z_cuts` to see the actual
   partition. Check convergence by changing the tolerance and the
   truncation separately.
-- `wavelength` accepts a positive length or an increasing list in metres
-  (default 1.55 µm). Each `incidence` row uses angles in degrees.
-  `theta` goes from normal incidence up to, but excluding, 90°.
-  `phi` starts at +x. `pol` accepts `s`, `p`, `x`, `y` or `unpolarized`.
-  The default is one unpolarized row at normal incidence.
-- `R`, `T` and `A` use wavelength × incidence, including singleton axes.
-  `R_orders` and `T_orders` add the order axis. `order(m, n)` selects by
-  integer indices. Evanescent orders have zero normal power and undefined
-  angles. Each side exposes `jones` and `efficiency` with output then
-  input axes in s,p order. `amplitude`, `phase` (radians) and `power`
-  describe the chosen input. Unpolarized light has no single complex
-  amplitude or phase. Field phases use exp(−iωt), the cell centre in xy,
-  the top face for reflection and the bottom face for transmission.
+- `wavelength`, `incidence_theta` and `incidence_phi` each accept a scalar
+  or a nonempty one-dimensional array. Every combination is evaluated,
+  even for arrays of equal length. A single value keeps a length-one axis.
+  Vacuum wavelengths are positive, strictly increasing and in metres (default 1.55 µm).
+  Angles are in degrees and keep their input order. Both default to zero.
+  The polar angle in the upper medium runs from normal incidence up to, but excluding, 90°.
+  Azimuth starts at +x towards +y and can be negative. At normal incidence
+  it sets the s,p reference axes for that direction.
+- `R`, `T` and `A` use wavelength × incidence_theta × incidence_phi ×
+  pol_in, with s then p in the last axis. `R_orders` and `T_orders` insert
+  the diffraction order before pol_in. `order(m, n)` selects one order by
+  integer indices. Both sides share `kx` and `ky`. Read `kz`, `theta`,
+  `phi` and `propagating` on `reflection` or `transmission`. The same
+  order can propagate on only one side. Each `kz` points outward, along
+  +z in reflection and −z in transmission. Rerun older RCWA jobs to
+  obtain separate directions for each side.
+- `reflection` and `transmission` each expose complex `jones_sp` and
+  `jones_xy` matrices, indexed by output then input. Each ray has its
+  own s,p frame. The s axis is normal to the plane of incidence, and
+  the tangential p component points along the in-plane wavevector on
+  both sides. X,Y rotate from the sample axes into each ray's transverse
+  plane, preserving the polarization ellipse. These axes coincide with
+  the sample axes at normal incidence. Evanescent orders retain `jones_sp`
+  and have zero normal power, undefined outgoing angles and undefined
+  `jones_xy`. Phases use exp(−iωt), the cell centre in xy, the top face
+  for reflection and the bottom face for transmission.
 
-Select the solver in Studio and use **Plot**. An analysis can return
-`r` or `r.order(0, 0)` directly to store the spectra with labelled axes.
+To scan the two angles independently, you can also pass NumPy arrays.
+For example, before running, use `genie.set("rcwa", incidence_theta=np.linspace(0, 20, 11), incidence_phi=np.arange(0, 91, 15))`
+after importing `numpy as np`. This gives 77 angular combinations per wavelength.
+
+Select the incident polarization **after** the run. The same result supports
+any normalized superposition, including a relative phase between components.
+
+```python
+print(r.polarization("s").T)                # wavelength × theta × phi
+print(r.polarization("unpolarized").R)      # equal s,p power average
+q = r.polarization([1, 1j], basis="xy")
+zero = q.order(0, 0)
+print(zero.transmission.amplitude, zero.transmission.phase)
+```
+
+Use `"s"`, `"p"`, `"x"`, `"y"` or `"unpolarized"`, or supply two complex
+components in `basis="sp"` (default) or `basis="xy"`. The SDK normalizes
+the vector and combines the complex fields before computing power.
+`amplitude`, `phase` (radians) and `power` resolve outgoing s,p components.
+Unpolarized light has no single field amplitude or phase.
+
+Use `analyzer` to select the outgoing polarization on both sides. The
+selection applies separately to each outgoing ray in its own frame.
+
+```python
+cross = r.polarization("x", analyzer="y")
+print(cross.R, cross.T)               # sum over all orders
+zero = cross.order(0, 0)
+print(zero.T, zero.transmission.amplitude, zero.transmission.phase)
+
+q = r.order(0, 0).polarization([1, 1j], basis="xy", analyzer=[1, -1j])
+print(q.R, q.T)
+print(r.polarization("unpolarized", analyzer="x").T)
+```
+
+The analyzer accepts `"s"`, `"p"`, `"x"`, `"y"` or a complex pair. Named
+states select their own frame. A pair uses `basis` by default. Set
+`analyzer_basis="xy"` to analyze in X,Y while supplying the input in s,p.
+For normalized input a and analyzer b, the detected field is b† J a.
+Each order has one amplitude, phase and power. An evanescent order has
+zero power and an undefined X,Y amplitude. For unpolarized input the SDK
+averages the two detected powers and reports NaN for amplitude and phase.
+
+`R` and `T` are fractions of total incident power. The analyzer can block
+part of the outgoing light, so the channel has no `A`. For absorption,
+select the input alone, for example `r.polarization("x").A`.
+
+Select the solver in Studio and choose **Plot**. The first plot shows
+total transmittance for unpolarized light. Sweep the wavelength or an
+angle on the x axis. Set a second axis to y for a map. Other axes start
+at the first sample you supplied.
+
+To measure cross-polarized transmission, choose **X** under **Incident**
+and **Y** under **Analyzer**. Choose an individual order or **By order**
+to compare orders. **Custom** takes two relative amplitudes and the
+phase of the second component relative to the first in degrees. Changing
+these settings reads the stored result without running the solver again.
+For the phase of a coherent channel, choose a transmission or reflection
+amplitude and select **phase** under **Component**.
+
+An analysis can return
+`r`, a single order or a polarization channel directly to store the spectra
+with labelled axes.
 For a sweep, `sw.get("rcwa")` stacks matching spectra. If the retained
 orders differ, select a common order in an analysis before stacking.
 For a named instance use the same name in `run_rcwa("probe")` and
@@ -835,7 +937,7 @@ Config fields answer first; a miss on both tables lists both menus.
 | freq result (`get(mon, "result")`) | `.freqs`, `.fields {component: **true dims** `(n_f, *spatial)`}`, `.dims {component: [axis, ...]}`, `.coords(comp) {axis: exact Yee values}`, `.units`, `.x/.y/.z` (nominal, first component), `.shape` ("point"/"line"/"surface"/"volume"), `.n_freqs`, `.n_positions`. For a measured plane, `.flux` and `.plane_attrs`. With one face source, `.source_flux`, masked `.transmission` and `.valid` |
 | time result | `.time` (electric reference in s), `.fields` (true dims `(n_t, *spatial)`), `.dims`, `.coords(comp)`, `.units`, `.n_samples`, `.x/.y/.z`, `.shape` |
 | index result | `.eps`, `.mu` (per-cell), `.x/.y/.z` per-cell coordinates, `.comps()` |
-| `RcwaResult` (`get("rcwa", "result")`) | `.wavelengths`, `.incidences`, `.domain`, `.z_cuts`, `.layer_thickness`, `.orders`, `.R`, `.T`, `.A`, `.R_orders`, `.T_orders`, `.order(m, n)`, `.reflection`, `.transmission` (§4.9) |
+| `RcwaResult` (`get("rcwa", "result")`) | `.wavelengths`, `.incidence_theta`, `.incidence_phi`, `.domain`, `.z_cuts`, `.layer_thickness`, `.orders`, `.R`, `.T`, `.A`, `.R_orders`, `.T_orders`, `.order(m, n)`, `.polarization(...)`, `.reflection`, `.transmission` (§4.9) |
 | `ModeSweepResult` (`get(mode, "modes")`) | `.wavelengths`, `.n_lambdas`, `.sorted_by`, `len`/`[i]`/iterate → per-λ entries |
 | per-λ mode entry | `.neff (n,)`, `.fields {component: (n, N1, N2)}` (delivery frame, unit-power), `.coords`, `.wavelength`, `.modes[i]` (one mode: `.neff` scalar, `.fields`), `.delivery` / `.cross_section` (frames with edges + transform) |
 | `ModeExpansionResult` (`get(mon, "expansion")`) | `.freqs`, `.wavelengths`, `.neff`, `.amplitudes`, `.powers`, `.fractions`, `.residual`, `.flux`, `.source_norm`, `.attrs` |

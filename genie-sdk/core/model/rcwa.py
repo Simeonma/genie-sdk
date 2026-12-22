@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from genie_protocol._wire import GeometrySpec
+from genie_protocol._wire import GeometrySpec, _check_range
 from pydantic import TypeAdapter
 
 
@@ -17,12 +17,16 @@ def _z_row(rotation):
     return tuple(0. if abs(x) < 1e-15 else x for x in components)
 
 
-def _distinct(heights, scale=0.):
+def _apart(lo, hi, scale=0.):
     # Trigonometric symmetry and adjoining solids can produce two floating
     # representations of one face. Never use the slicing tolerance to merge.
+    return hi - lo > 4*math.ulp(max(scale, abs(lo), abs(hi)))
+
+
+def _distinct(heights, scale=0.):
     levels = []
     for z in sorted(heights):
-        if not levels or z - levels[-1] > 4*math.ulp(max(scale, abs(z), abs(levels[-1]))):
+        if not levels or _apart(levels[-1], z, scale):
             levels.append(z)
     return levels
 
@@ -60,11 +64,16 @@ def _projected_faces(g, u, v, w):
     return _distinct(projected, max(map(abs, projected)))
 
 
-def _sphere(cuts, center, radius, tol):
+def _sphere(cuts, center, radius, tol, bottom, top):
     # A midpoint disk swept to each endpoint has a known radial error.
     # On a hemisphere the endpoints bound the error throughout the interval.
-    pending = [(0., radius)]
-    cuts.add(center)
+    lo, hi = max(-radius, bottom-center), min(radius, top-center)
+    if lo >= hi:
+        return
+    # Emit only geometric boundaries and subdivision midpoints. Mapping
+    # a clipped endpoint back via center + (top-center) loses precision.
+    cuts.update((center-radius, center, center+radius))
+    pending = [(lo, 0.), (0., hi)] if lo < 0 < hi else [(lo, hi)]
     while pending:
         lo, hi = pending.pop()
         mid = (lo + hi)/2
@@ -73,21 +82,27 @@ def _sphere(cuts, center, radius, tol):
         if err > tol:
             if not lo < mid < hi:
                 raise ValueError("z_slice_tolerance is below floating-point resolution")
+            cuts.add(center+mid)
             pending.extend(((lo, mid), (mid, hi)))
-        else:
-            cuts.update((center - hi, center + hi))
 
 
-def z_cuts(geometry, tolerance):
-    """Bound the staircase error without subdividing constant sections."""
+def z_cuts(geometry, tolerance, z_range=None):
+    """Clip the partition only. The solver needs full solids at both planes."""
     if not math.isfinite(tolerance) or tolerance <= 0:
         raise ValueError("z_slice_tolerance must be a finite positive length")
-    if not geometry:
-        raise ValueError("RCWA requires enabled geometry to define the z range")
+    if z_range is None:
+        if not geometry:
+            raise ValueError("RCWA requires enabled geometry or an explicit z_range")
+        bottom, top = -math.inf, math.inf
+    else:
+        try:
+            bottom, top = _check_range(z_range)
+        except ValueError as exc:
+            raise ValueError(f"z_range: {exc}") from exc
     cuts = set()
-    for g in _GEOMETRY.validate_python(geometry):
+    for g in _GEOMETRY.validate_python(geometry or []):
         if g.type == "sphere":
-            _sphere(cuts, g.center[2], g.radius, tolerance)
+            _sphere(cuts, g.center[2], g.radius, tolerance, bottom, top)
             continue
         u, v, w = _z_row(g.rotation)
         if u == v == 0 and g.type == "polygon_z":
@@ -100,6 +115,13 @@ def z_cuts(geometry, tolerance):
         # Where occupancy changes, a vertical line crosses the true interface
         # between the sample and the query, at most half a slab away.
         for lo, hi in zip(faces, faces[1:]):
+            lo, hi = max(lo, bottom), min(hi, top)
+            if lo >= hi:
+                continue
             count = math.ceil((hi-lo)/(2*tolerance))
             cuts.update(lo + (hi-lo)*i/count for i in range(1, count))
-    return _distinct(cuts)
+    if z_range is None:
+        return _distinct(cuts)
+    # A nearby geometry face must not move a Jones phase reference plane.
+    inner = _distinct(z for z in cuts if _apart(bottom, z) and _apart(z, top))
+    return [bottom, *inner, top]

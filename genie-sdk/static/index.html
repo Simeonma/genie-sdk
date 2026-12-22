@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -32,12 +32,12 @@
       <div class="topbar-actions">
       <!-- status-badge 已删（M1）：静态「未连接」纯误导——登录态由
            #login-toggle 按钮回显（=用户名）。 -->
-      <a href="/manual/" target="_blank" class="helplink">手册</a>
+      <a href="/manual/" target="_blank" rel="noopener" class="helplink">Manual</a>
       <button id="login-toggle" class="hdr-btn" aria-haspopup="dialog" aria-expanded="false">Connect</button>
     </div>
   </header>
 
-  <nav id="tab-bar" role="tablist" aria-label="功能区">
+  <nav id="tab-bar" role="tablist" aria-label="Workspace tools">
     <button class="app-tab" id="tab-file" type="button" role="tab" data-page="file"
       aria-selected="false" aria-controls="page-file" tabindex="-1">File</button>
     <button class="app-tab" id="tab-view" type="button" role="tab" data-page="view"
@@ -61,19 +61,19 @@
           <span class="tb-box-title">Project</span>
           <div class="tb-box-btns">
             <button id="file-new-btn" class="tb-btn" type="button" data-preview="file_new"
-              title="新建空白项目；有未保存改动先自动保存 (Ctrl+N)">
+              title="Save changes and create a new project (Ctrl+N)">
               <span>New</span></button>
             <button id="file-open-btn" class="tb-btn" type="button" data-preview="file_open"
-              title="打开仿真文件 (.gensim) — 系统文件对话框 (Ctrl+O)">
+              title="Open a .gensim project (Ctrl+O)">
               <span>Open…</span></button>
             <button id="file-save-btn" class="tb-btn" type="button" data-preview="file_save"
-              title="保存到当前文档；无当前档时先选保存位置 (Ctrl+S)">
+              title="Save the current project (Ctrl+S)">
               <span>Save</span></button>
             <button id="file-saveas-btn" class="tb-btn" type="button" data-preview="file_save_as"
-              title="另存为 .gensim (Ctrl+Shift+S)">
+              title="Save the project as a new .gensim file (Ctrl+Shift+S)">
               <span>Save As…</span></button>
             <button id="file-setdir-btn" class="tb-btn" type="button" data-preview="file_workspace"
-              title="切换工作目录（原生选文件夹对话框）——脚本与扫参账的落点跟随">
+              title="Choose the working directory">
               <span>Set directory</span></button>
           </div>
         </div>
@@ -85,14 +85,10 @@
         <div class="tb-box" id="tb-layout-box">
           <span class="tb-box-title">Layout</span>
           <div class="tb-box-btns">
-            <div class="tb-menu-wrap">
-              <button id="dock-layout-btn" class="tb-btn tb-menu-btn" type="button" data-preview="layout"
-                aria-haspopup="menu" aria-expanded="false" aria-label="工作台布局">
-                <span id="dock-layout-label">Default</span>
-              </button>
-              <div id="dock-layout-menu" class="tb-menu hidden" role="menu"
-                aria-label="布局预设"></div>
-            </div>
+            <button id="dock-layout-btn" class="tb-btn tb-menu-btn" type="button" data-preview="layout"
+              aria-label="Workspace layout">
+              <span id="dock-layout-label">Default</span>
+            </button>
           </div>
         </div>
         <div class="tb-box" id="tb-view-box">
@@ -174,33 +170,30 @@
     </div>
 
     <div id="scene-panel">
+      <div id="scene-tools" class="scene-tools" role="group" aria-label="Scene controls">
+        <button class="tool-btn" id="btn-fitcam" title="Fit model to view" aria-label="Fit model to view" data-preview="view_fit"><span>Fit</span></button>
+        <button class="tool-btn" id="btn-proj" title="Perspective projection" aria-label="Perspective projection" aria-pressed="false" data-preview="view_proj"></button>
+        <div class="tool-sep" aria-hidden="true"></div>
+        <button class="tool-btn" id="btn-wire" title="Structure shading" aria-label="Structure shading" aria-pressed="true" data-preview="view_wire"></button>
+        <button class="tool-btn" id="btn-ruler" title="Show coordinate rulers" aria-label="Show coordinate rulers" aria-pressed="true" data-preview="view_ruler"></button>
+        <button class="tool-btn" id="btn-xray" title="X-ray view" aria-label="X-ray view" aria-pressed="false" data-preview="view_xray"></button>
+        <div class="tool-sep" aria-hidden="true"></div>
+        <button class="tool-btn" id="btn-sec" title="Section cut" aria-label="Section cut" aria-pressed="false" aria-controls="sec-panel" data-preview="view_section"><span>Section</span></button>
+        <div id="sec-panel" class="sec-panel hidden" role="group" aria-label="Section controls">
+          <div class="sec-axes">
+            <button type="button" class="sec-ax" data-axis="x" aria-pressed="false">X</button>
+            <button type="button" class="sec-ax" data-axis="y" aria-pressed="false">Y</button>
+            <button type="button" class="sec-ax is-on" data-axis="z" aria-pressed="true">Z</button>
+          </div>
+          <input type="range" id="sec-pos" class="sec-pos" min="0" max="100" value="50"
+                 aria-label="Section position" aria-valuetext="50%">
+          <output for="sec-pos">50%</output>
+        </div>
+        <button class="tool-btn" id="btn-shot" title="Export scene as PNG" aria-label="Export scene as PNG" data-preview="view_shot"><span>PNG</span></button>
+      </div>
       <div id="scene-stage">
         <div id="three-container"></div>
-      <!-- 场景内浮条：视角 / 图层 / 剖面 / 截图（无页签容器；文件面板已随
-           v1 遗产删除，.py 编辑归 col4） -->
-      <div id="scene-tools" class="scene-tools">
-        <button class="tool-btn" id="btn-fitcam" title="复位视角" aria-label="复位视角" data-preview="view_fit"></button>
-        <button class="tool-btn" id="btn-proj" title="透视 / 正交" aria-label="透视 / 正交" aria-pressed="false" data-preview="view_proj"></button>
-        <div class="tool-sep" aria-hidden="true"></div>
-        <button class="tool-btn active" id="btn-wire" title="结构线框" aria-label="结构线框" aria-pressed="true" data-preview="view_wire"></button>
-        <button class="tool-btn active" id="btn-ruler" title="边框坐标" aria-label="边框坐标" aria-pressed="true" data-preview="view_ruler"></button>
-        <button class="tool-btn" id="btn-xray" title="X 光（结构半透明）" aria-label="X 光" aria-pressed="false" data-preview="view_xray"></button>
-        <div class="tool-sep" aria-hidden="true"></div>
-        <button class="tool-btn" id="btn-sec" title="剖面切片" aria-label="剖面切片" aria-pressed="false" data-preview="view_section"></button>
-        <div class="tool-sep" aria-hidden="true"></div>
-        <button class="tool-btn" id="btn-shot" title="截图" aria-label="截图" data-preview="view_shot"></button>
       </div>
-      <!-- 剖面控制板：贴浮条左侧弹出（top 由 JS 对齐到"剖面"按钮） -->
-      <div id="sec-panel" class="sec-panel hidden" role="group" aria-label="剖面控制">
-        <div class="sec-axes">
-          <button type="button" class="sec-ax" data-axis="x" aria-pressed="false">X</button>
-          <button type="button" class="sec-ax" data-axis="y" aria-pressed="false">Y</button>
-          <button type="button" class="sec-ax is-on" data-axis="z" aria-pressed="true">Z</button>
-        </div>
-        <input type="range" id="sec-pos" class="sec-pos" min="0" max="100" value="50"
-               aria-label="剖面位置">
-      </div>
-      </div><!-- /scene-stage -->
     </div><!-- /scene-panel -->
 
     <div id="visualize-panel">
@@ -209,7 +202,7 @@
       <div id="viz-body" class="viz-body"></div>
     </div>
 
-    <div id="agent-panel">
+    <div id="agent-panel" lang="zh-CN">
       <div id="agent-body"></div>
     </div>
 
@@ -218,7 +211,7 @@
     <div id="panel-actions-staging" hidden>
       <span id="script-path" class="dock-head-path" title=""></span>
       <button id="run-py" class="mini icon-btn primary" type="button" data-icon="run"
-        title="Run — executes in the Terminal session (f.run submits)"
+        title="Run this script in the current Python session"
         aria-label="Run script"></button>
       <button id="script-open-btn" class="mini icon-btn" type="button" data-preview="file_open"
         title="Open a .py file (switches the edit target)" aria-label="Open script file"></button>
@@ -228,15 +221,13 @@
       <button id="script-saveas-btn" class="mini icon-btn" type="button" data-preview="file_save_as"
         title="Save the script to a new .py file (edit target follows)" aria-label="Save script as"></button>
       <button id="term-stop" class="mini" type="button" data-icon="stop"
-        title="停止当前执行" aria-label="停止当前执行" hidden></button>
-      <!-- R31：清理重启（进程级兜底）——停止投不进（死循环/无控制台）
-           时杀 worker 重起：只清执行态，模型与终端历史保留 -->
+        title="Cancel all running jobs" aria-label="Cancel running jobs" hidden></button>
       <button id="term-reset" class="mini" type="button" data-icon="refresh"
-        title="清理重启会话（停止无效时使用；模型与历史保留）"
-        aria-label="清理重启会话" hidden></button>
+        title="Restart Python and discard unsaved model changes"
+        aria-label="Restart Python session" hidden></button>
       <!-- 清屏：只清可见输出，不碰会话环与 since 游标（刷新后按环回放恢复） -->
       <button id="term-clear" class="mini" type="button"
-        title="清屏（只清可见输出；会话历史保留）" aria-label="清屏">Clear</button>
+        title="Clear visible output and keep session history" aria-label="Clear terminal output">Clear</button>
     </div>
     <div id="json-panel">
       <div id="py-view">
@@ -248,8 +239,12 @@
           </div>
         </div>
       </div>
-      <div id="term-split" aria-orientation="horizontal" role="separator"
-           aria-label="拖拽调整脚本/终端高度"></div>
+      <div id="term-split" aria-orientation="horizontal" role="separator" tabindex="0"
+           aria-controls="term-dock" aria-label="Resize terminal"
+           title="Drag or use the up and down arrow keys to resize"></div>
+      <button id="term-toggle" type="button" aria-expanded="true" aria-controls="term-dock">
+        Terminal <span>Hide</span>
+      </button>
       <div id="term-dock">
         <!-- 内嵌代码卡：与脚本面板 #code-wrap 同构（白纸面板 + 卡面代码） -->
         <div id="term-card" class="code-card">
@@ -257,7 +252,7 @@
           <div id="term-in-row">
             <span id="term-prompt" aria-hidden="true">❯</span>
             <textarea id="term-in" rows="2" spellcheck="false" autocomplete="off"
-              aria-label="Terminal 指令输入（Python，直接操作会话 f）"></textarea>
+              aria-label="Python command"></textarea>
           </div>
         </div>
       </div><!-- /term-dock -->

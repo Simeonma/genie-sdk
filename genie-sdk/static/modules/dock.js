@@ -3,9 +3,7 @@ import { el } from "./util.js";
 "use strict";
 
 export const Dock = (function () {
-  const STORAGE_KEY = "genie.dock.layout.v7";  /* v7（2026-12-03）：四面板
-                                               * （+Visualize，Q68）；旧三面板
-                                               * 存档作废，回默认布局 */
+  const STORAGE_KEY = "genie.dock.layout.v7";
   const SAVED_KEY = "genie.dock.saved.v1";   /* 用户命名布局：{name: tree} */
   const PANEL_IDS = ["struct-panel", "scene-panel", "json-panel",
                      "visualize-panel", "agent-panel"];
@@ -17,14 +15,7 @@ export const Dock = (function () {
                         "json-panel": 200, "visualize-panel": 320,
                         "agent-panel": 340 };
   const MIN = DESKTOP_MIN;
-  const OBJECTS_SHARE = 0.55;   /* 宽屏按比例 */
-  const OBJECTS_MIN = 700;      /* 窄屏按内容：700 让属性栏装得下六面边界表 */
-
-  function defaultTree() {
-    const w = window.innerWidth;
-    const left = Math.min(
-      Math.max(OBJECTS_MIN, Math.round(w * OBJECTS_SHARE)),
-      Math.max(DESKTOP_MIN["struct-panel"], w - DESKTOP_MIN["scene-panel"] - 8));
+  function defaultTree(left = 0.55) {
     return norm({ dir: "row", sizes: [left, null], children: [
       { stack: ["struct-panel", "json-panel", "agent-panel"], active: 0 },
       { stack: ["scene-panel", "visualize-panel"], active: 0 },
@@ -57,7 +48,7 @@ export const Dock = (function () {
       return norm(t);
     } catch { return null; }
   }
-  // 存档必须恰好含当前面板集合（2026-11-25：Visualize 摘除后，旧存档里的
+  // Reject layouts that would hide a panel after a reload.
   function treeIsCurrent(t) {
     if (!t) return false;
     const s = leafSet(t);
@@ -113,13 +104,15 @@ export const Dock = (function () {
   function childStyle(dir, size, isSpring, node) {
     const axis = dir === "row" ? "width" : "height";
     const floor = minExtent(node, axis);
-    if (isSpring) return `flex: 1 1 auto; min-${axis}: ${floor}px;`;
-    return `flex: 0 0 ${size}px; min-${axis}: ${floor}px;`;
+    // Presets and splitter drags store fractions. Saved pixel widths can
+    // shrink to fit a smaller window without rewriting the user's layout.
+    const basis = size > 0 && size < 1 ? size * 100 + "%" : size + "px";
+    return `flex: ${isSpring ? "1 1 0" : "0 1 " + basis}; min-${axis}: ${floor}px;`;
   }
   const CROSS_MIN = 120;
   function minExtent(node, axis = "height") {
     if (isLeaf(node)) {
-      const m = MIN[node.stack[0]] ?? 80;
+      const m = Math.max(...node.stack.map((id) => MIN[id] ?? 80));
       return axis === "width" ? m : CROSS_MIN;
     }
     const same = (node.dir === "row") === (axis === "width");
@@ -340,12 +333,8 @@ export const Dock = (function () {
       dst = findByStack(t, remain);
       if (!dst) return;
     }
-    const dir = hit.zone === "west" || hit.zone === "east" ? "row" : "col";
-    const domLeaf = document.querySelector(`.dock-leaf[data-uid="${hit.uid}"]`);
-    const full = domLeaf ? (dir === "row" ? domLeaf.offsetWidth
-                                          : domLeaf.offsetHeight) : 300;
-    const half = Math.max(120, Math.round(full / 2));   /* 弹性子由 min-floor 兜底 */
-    t = insert(t, dst, panelId, hit.zone, half);
+    t = insert(t, dst, panelId, hit.zone, 0.5);
+    t.layout = tree.layout;
     tree = t;
     save();
     renderAll();
@@ -364,48 +353,35 @@ export const Dock = (function () {
       const start = horizontal ? e.clientX : e.clientY;
       const b0 = (horizontal ? before.offsetWidth : before.offsetHeight);
       const a0 = (horizontal ? after.offsetWidth : after.offsetHeight);
-      const leafIds = cells.map(panelIdOf);
+      const axis = horizontal ? "width" : "height";
+      const bMin = minExtent(node.children[idx - 1], axis);
+      const aMin = minExtent(node.children[idx], axis);
       const move = (ev) => {
         let d = (horizontal ? ev.clientX : ev.clientY) - start;
-        const bMin = MIN[leafIds[idx - 1]] ?? 80, aMin = MIN[leafIds[idx]] ?? 80;
-        d = Math.max(d, bMin - b0, -(a0 - aMin));
-        applySize(before, node.dir, b0 + d);
-        applySize(after, node.dir, a0 - d);
+        d = Math.min(a0 - aMin, Math.max(d, bMin - b0));
+        before.style.flex = "0 0 " + (b0 + d) + "px";
+        after.style.flex = "0 0 " + (a0 - d) + "px";
       };
       const up = () => {
         sp.removeEventListener("pointermove", move);
-        sp.removeEventListener("pointerup", up);
+        sp.removeEventListener("lostpointercapture", up);
         document.body.classList.remove("dock-dragging");
-        saveFromDom(node);
+        const extent = horizontal ? sp.parentNode.clientWidth : sp.parentNode.clientHeight;
+        if (!extent) return;
+        const spring = node.sizes.indexOf(null);
+        for (const i of [idx - 1, idx]) {
+          const size = horizontal ? cells[i].offsetWidth : cells[i].offsetHeight;
+          node.sizes[i] = i === spring ? null : size / extent;
+          cells[i].style.cssText = childStyle(node.dir, node.sizes[i], i === spring, node.children[i]);
+        }
+        save();
         notifyScene();
       };
       document.body.classList.add("dock-dragging");
       sp.addEventListener("pointermove", move);
-      sp.addEventListener("pointerup", up);
+      sp.addEventListener("lostpointercapture", up);
     });
     return sp;
-  }
-
-  function panelIdOf(cell) {
-    const l = cell.querySelector(":scope > .dock-leaf");
-    return l ? (leafByUid.get(l.dataset.uid)?.stack[0] ?? null) : null;
-  }
-  function applySize(cell, dir, px) {
-    cell.style.flex = "0 0 " + Math.round(px) + "px";
-    cell.style.minWidth = "0"; cell.style.minHeight = "0";
-  }
-
-  // 拖拽后把 DOM 实测尺寸写回树的 sizes（弹性子保持 null）
-  function saveFromDom(node) {
-    (function walk(n, host) {
-      if (isLeaf(n)) return;
-      const box = host.querySelector(":scope > .dock-node") || host;
-      const cells = [...box.children].filter((c) => c.classList.contains("dock-cell"));
-      const spring = n.sizes.indexOf(null);
-      n.sizes = cells.map((c, i) => i === spring ? null
-        : Math.round(n.dir === "row" ? c.offsetWidth : c.offsetHeight));
-      n.children.forEach((c, i) => walk(c, cells[i]));
-    })(tree, document.getElementById("main-layout"));
   }
 
   function notifyScene() {
@@ -482,79 +458,70 @@ export const Dock = (function () {
     });
   })();
 
-  const YIELD = ["json-panel", "scene-panel"];
-  function leafIdOfChild(c) { return isLeaf(c) ? c.stack[0] : null; }
-  function fitSizes() {
-    if (!tree || isLeaf(tree)) return;
-    const walk = (node, box) => {
-      if (isLeaf(node) || !box) return;
-      const nodeEl = box.querySelector(":scope > .dock-node");
-      if (!nodeEl) return;
-      const avail = node.dir === "row" ? nodeEl.clientWidth : nodeEl.clientHeight;
-      const cells = [...nodeEl.children].filter((c) => c.classList.contains("dock-cell"));
-      const fixed = node.sizes.reduce((a, s) => a + (s || 0), 0);
-      if (avail > 0 && fixed > avail) {
-        let deficit = fixed - avail;
-        const order = node.children.map((c, i) => i)
-          .filter((i) => node.sizes[i] != null)
-          .sort((a, b) => {
-            const ra = YIELD.indexOf(leafIdOfChild(node.children[a]));
-            const rb = YIELD.indexOf(leafIdOfChild(node.children[b]));
-            return (ra < 0 ? 99 : ra) - (rb < 0 ? 99 : rb);
-          });
-        for (const i of order) {
-          if (deficit <= 0) break;
-          const floor = minExtent(node.children[i], node.dir === "row" ? "width" : "height");
-          const take = Math.min(deficit, Math.max(0, node.sizes[i] - floor));
-          node.sizes[i] -= take;
-          deficit -= take;
-        }
-        cells.forEach((c, i) => {           /* 同步 DOM，深层测量不失真 */
-          if (node.sizes[i] != null) applySize(c, node.dir, node.sizes[i]);
-        });
-      }
-      node.children.forEach((c, i) => walk(c, cells[i]));
-    };
-    walk(tree, document.getElementById("main-layout"));
-  }
-  let fitRaf = 0;
-  window.addEventListener("resize", () => {
-    clearTimeout(fitRaf);
-    fitRaf = setTimeout(fitSizes, 250);
-  });
-
   // ── #term-split：Script 卡内「编辑器 / 终端」高度比例（2026-11-25 站长拍）
   function wireTermSplit() {
     const panel = document.getElementById("json-panel");
     const term = document.getElementById("term-dock");
     const split = document.getElementById("term-split");
-    if (!panel || !term || !split) return;
-    const KEY = "genie.script.termFrac.v1";
-    let frac = parseFloat(localStorage.getItem(KEY));
-    if (!isFinite(frac) || frac <= 0.1 || frac >= 0.9) frac = 0.32;
-    const apply = (f) => {
-      const total = panel.clientHeight;
-      frac = Math.min(0.8, Math.max(0.15, f));
-      if (total <= 0) return;
-      const px = Math.max(80, Math.min(total - 120, Math.round(total * frac)));
+    const toggle = document.getElementById("term-toggle");
+    const key = "genie.script.termFrac.v1";
+    let frac = 0.32;
+    try {
+      const saved = Number(localStorage.getItem(key));
+      if (saved > 0 && saved < 1) frac = saved;
+    } catch { /* private window */ }
+    function apply(pixels) {
+      if (term.hidden || !panel.clientHeight) return;
+      const height = panel.clientHeight - toggle.offsetHeight - split.offsetHeight - 8;
+      const min = Math.min(80, Math.max(0, Math.round(height / 2)));
+      const max = Math.max(min, height - 120);
+      const px = Math.round(Math.max(min, Math.min(pixels ?? frac * height, max)));
       term.style.flex = "0 0 " + px + "px";
-    };
-    apply(frac);
-    split.addEventListener("pointerdown", (e) => {
-      e.preventDefault();
-      split.classList.add("active");
-      const rect = panel.getBoundingClientRect();
-      const move = (ev) => apply((rect.bottom - ev.clientY) / rect.height);
-      const up = () => {
-        window.removeEventListener("pointermove", move);
-        window.removeEventListener("pointerup", up);
-        split.classList.remove("active");
-        try { localStorage.setItem(KEY, String(frac)); } catch { /* private */ }
-      };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", up);
+      split.setAttribute("aria-valuemin", min);
+      split.setAttribute("aria-valuemax", max);
+      split.setAttribute("aria-valuenow", px);
+      split.setAttribute("aria-valuetext", "Terminal height " + px + " pixels");
+      if (pixels != null && height > 0) frac = px / height;
+    }
+    function save() {
+      try { localStorage.setItem(key, String(frac)); } catch { /* private window */ }
+    }
+    toggle.addEventListener("click", () => {
+      term.hidden = split.hidden = !term.hidden;
+      toggle.setAttribute("aria-expanded", String(!term.hidden));
+      toggle.lastElementChild.textContent = term.hidden ? "Show" : "Hide";
+      apply();
     });
-    window.addEventListener("resize", () => apply(frac));
+    split.addEventListener("keydown", (e) => {
+      const next = { ArrowUp: term.offsetHeight + 16, ArrowDown: term.offsetHeight - 16,
+        Home: 0, End: panel.clientHeight };
+      if (!Object.hasOwn(next, e.key)) return;
+      e.preventDefault();
+      apply(next[e.key]);
+      save();
+    });
+    let drag = null;
+    split.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !e.isPrimary) return;
+      e.preventDefault();
+      drag = { id: e.pointerId, y: e.clientY, start: term.offsetHeight, frac };
+      split.setPointerCapture(e.pointerId);
+      split.classList.add("active");
+    });
+    split.addEventListener("pointermove", (e) => {
+      if (drag?.id === e.pointerId) apply(drag.start + drag.y - e.clientY);
+    });
+    split.addEventListener("pointercancel", (e) => {
+      if (drag?.id === e.pointerId) { frac = drag.frac; apply(); }
+    });
+    split.addEventListener("lostpointercapture", (e) => {
+      if (drag?.id !== e.pointerId) return;
+      drag = null;
+      split.classList.remove("active");
+      save();
+    });
+    new ResizeObserver(() => apply()).observe(panel);
+    apply();
   }
 
   function init() {
@@ -564,58 +531,46 @@ export const Dock = (function () {
     const saved = load();
     tree = saved || defaultTree();
     render(tree, host);
-    /* 首次打开 = 四面板默认布局（左 Objects+Script / 右 3D+Visualize
-     * 同叶）当场落成 v7 默认存档——不是等用户拖一下才保存。 */
     if (!saved) save();
     wireTermSplit();          /* render 之后才有真实高度 */
     window.addEventListener("beforeunload", save);
   }
-  /* 期③ 预设入口：名字 → 树；存档并重排 */
-  const PRESETS = {
-    default: defaultTree,
-    // 宽 3D：Objects 收窄（左半 42%），3D 拿剩下的；Script 仍与 Objects 合叶。
-    wide3d() {
-      const w = window.innerWidth;
-      return norm({ dir: "row", sizes: [Math.round(w * 0.42), null], children: [
-        { stack: ["struct-panel", "json-panel"], active: 0 },
-        { stack: ["scene-panel", "visualize-panel"], active: 0 }] });
-    },
-  };
-  function preset(name) {
-    if (!PRESETS[name]) return false;
-    tree = PRESETS[name]();
-    save();
-    renderAll();
-    return true;
-  }
+  const PRESETS = { default: defaultTree, wide3d: () => defaultTree(0.42) };
+
   function getSaved() {
     try { return JSON.parse(localStorage.getItem(SAVED_KEY)) || {}; }
     catch { return {}; }
   }
+
   function saveLayout(name) {
     if (!name) return false;
-    const all = getSaved();
-    all[name] = tree;
-    try { localStorage.setItem(SAVED_KEY, JSON.stringify(all)); } catch {}
+    const all = { ...getSaved(), [name]: tree };
+    try { localStorage.setItem(SAVED_KEY, JSON.stringify(all)); }
+    catch { return false; }
+    tree.layout = "user:" + name;
+    save();
     return true;
   }
+
   function deleteLayout(name) {
     const all = getSaved();
-    if (!all[name]) return false;
+    if (!Object.hasOwn(all, name)) return false;
     delete all[name];
-    localStorage.setItem(SAVED_KEY, JSON.stringify(all));
+    try { localStorage.setItem(SAVED_KEY, JSON.stringify(all)); }
+    catch { return false; }
     return true;
   }
-  function loadLayout(name) {
-    if (PRESETS[name]) return preset(name);
-    const saved = getSaved()[name];
-    if (!treeIsCurrent(saved)) return false;
-    tree = norm(saved);
+
+  function loadLayout(key) {
+    const selected = key.startsWith("user:") ? getSaved()[key.slice(5)] : PRESETS[key]?.();
+    if (!treeIsCurrent(selected)) return false;
+    tree = norm(selected);
+    tree.layout = key;
     save();
     renderAll();
     return true;
   }
 
-  return { init, preset, PRESETS, saveLayout, deleteLayout, loadLayout,
-           activatePanel, getSaved, get tree() { return tree; } };
+  return { init, saveLayout, deleteLayout, loadLayout, activatePanel, getSaved,
+           get layout() { return tree.layout || "default"; }, get tree() { return tree; } };
 })();

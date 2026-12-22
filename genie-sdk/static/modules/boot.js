@@ -1,8 +1,9 @@
+import { bindMenu } from "../views/menu.js";
 import { runScript } from "./script.js";
-import { login, logout, status, getScript, saveScriptFile, refreshScriptChip } from "./app.js";
-import { SessionSync } from "./term.js";
-import { onBatch, pollOnce } from "../core/ring.js";
-import { exec, get, post } from "../core/bus.js";
+import { login, logout, status, scriptSave, switchScript } from "./app.js";
+import { SessionSync, clearTerminal } from "./term.js";
+import { currentCursor, execChecked, onBatch, pollOnce } from "../core/ring.js";
+import { finishExec, get, post } from "../core/bus.js";
 import { enterResult, exitResult, requestEdit,
          resultMode, runRows, runLocked } from "./result.js";
 import { ingestDatasets } from "./visualize.js";
@@ -16,11 +17,11 @@ import { styleOnce } from "../core/modal.js";
 import { iconEl } from "../icons.js";
 import { renderInspector } from "./inspector.js";
 import { previewEl } from "../views/previews.js";
-import { animate, initScene } from "./scene.js";
+import { initScene } from "./scene.js";
 import { attachCodeEditor } from "../views/codeedit.js";
-import { cfg, scene, toast } from "./state.js";
+import { cfg, toast } from "./state.js";
 
-import { buildToolbar, syncViewMirror } from "./toolbar.js";
+import { buildToolbar } from "./toolbar.js";
 import { renderTree } from "./tree.js";
 
 const _doc = () => (cfg && cfg.doc) || {};
@@ -33,83 +34,83 @@ const _pick = async (mode, initial, extra) => {
     const j = await post("/pick", { mode, initial, ...extra });
     return (j && j.path) || null;
   } catch (e) {
-    toast("文件对话框不可用：" + (e && e.message || e), "err");
+    toast("File dialog unavailable. " + (e && e.message || e), "err");
     return null;
   }
 };
 
-const _saveFirst = async (initial) => {
-  const d = _doc();
-  if (!d.dirty) return "";
-  if (d.path) return "genie.save()\n";
-  const sp = await _pick("save", initial);
-  return sp ? "genie.save(" + py(sp) + ")\n" : null;
-};
-
-export async function fileNew() {
-  const pre = await _saveFirst();
-  if (pre === null) return null;
-  /* 一条 exec：save 失败 REPL 即停、_new 不会执行 */
-  return exec(pre + "genie._new()", { echo: true }).catch(() => {});
-}
-
-export async function fileOpen() {
-  const p = await _pick("open");
-  if (!p) return null;
-  /* 一条 exec 里 save 失败 REPL 即停、open 不执行——未保存改动绝不静默丢 */
-  const pre = await _saveFirst();
-  if (pre === null) return null;
-  return exec(pre + "genie.open(" + py(p) + ")", { echo: true }).catch(() => {});
-}
-
-export function fileSave() {
-  if (!_doc().path) return fileSaveAs();
-  return exec("genie.save()", { echo: true }).catch(() => {});
-}
-
-export async function fileSaveAs() {
-  const p = await _pick("save", _doc().path);
-  if (!p) return null;
-  return exec("genie.save(" + py(p) + ")", { echo: true }).catch(() => {});
-}
-
-const _awaitIdle = async () => {
-  for (let i = 0; i < 200; i++) {
-    if (!(await pollOnce().catch(() => false))) return true;
-    await new Promise((r) => setTimeout(r, 100));
+// One file operation owns the picker through to the worker's completion.
+// A failed save never proceeds to a document or directory change.
+let filePending = false;
+async function fileAction(label, run) {
+  if (filePending || runLocked()) {
+    toast("Wait for the current action to finish.", "warn");
+    return;
   }
-  return false;
-};
-
-// Set directory：新建 case 的入口（2026-12-02 锚 = 档路径，"档在哪家就在哪"
-export async function setDirectory() {
-  const p = await _pick("folder");
-  if (!p) return null;
-  const pre = await _saveFirst(p + "/genie.gensim");   /* 对话框取它的目录 */
-  if (pre === null) return null;
+  filePending = true;
   try {
-    if (pre) {
-      await exec(pre, { echo: true }).catch(() => {});
-      await _awaitIdle();
-    }
-    await post("/setdir", { path: p });
-    const s = await getScript().catch(() => null);
-    const ed = $("code-editor");
-    if (ed && s && typeof s.text === "string") {
-      ed.value = s.text;                    /* 不发 input：避免把旧文本写进新缓冲 */
-    }
-    refreshScriptChip(s);
-    toast("工作目录已切换：" + p, "ok");
+    return await run();
   } catch (e) {
-    toast("切换工作目录失败：" + (e && e.message || e), "err");
+    toast(label + " failed. " + e.message, "err");
+  } finally {
+    filePending = false;
   }
-  return null;
+}
+
+async function saveFirst(initial) {
+  const ifCurrent = await currentCursor();
+  const d = _doc();
+  if (!d.dirty) return { code: "", ifCurrent };
+  if (d.path) return { code: "genie.save()\n", ifCurrent };
+  const path = await _pick("save", initial);
+  return path ? { code: "genie.save(" + py(path) + ")\n", ifCurrent } : null;
+}
+
+export function fileNew() {
+  return fileAction("New", async () => {
+    const pre = await saveFirst();
+    if (pre) await execChecked(pre.code + "genie._new()", { ifCurrent: pre.ifCurrent });
+  });
+}
+
+export function fileOpen() {
+  return fileAction("Open", async () => {
+    const p = await _pick("open");
+    if (!p) return;
+    const pre = await saveFirst();
+    if (pre) await execChecked(pre.code + "genie.open(" + py(p) + ")", { ifCurrent: pre.ifCurrent });
+  });
+}
+
+export function fileSave(as = false) {
+  return fileAction("Save", async () => {
+    const ifCurrent = await currentCursor();
+    const path = _doc().path;
+    if (as || !path) {
+      const p = await _pick("save", path);
+      if (p) await execChecked("genie.save(" + py(p) + ")", { ifCurrent });
+    } else {
+      await execChecked("genie.save()", { ifCurrent });
+    }
+  });
+}
+
+export function setDirectory() {
+  return fileAction("Set directory", async () => {
+    const p = await _pick("folder");
+    if (!p) return;
+    const pre = await saveFirst(p + "/genie.gensim");
+    if (!pre) return;
+    if (pre.code) await execChecked(pre.code, { ifCurrent: pre.ifCurrent });
+    await switchScript(() => post("/setdir", { path: p }));
+    toast("Working directory changed to " + p, "ok");
+  });
 }
 
 $("file-new-btn")?.addEventListener("click", () => fileNew());
 $("file-open-btn")?.addEventListener("click", () => fileOpen());
 $("file-save-btn")?.addEventListener("click", () => fileSave());
-$("file-saveas-btn")?.addEventListener("click", () => fileSaveAs());
+$("file-saveas-btn")?.addEventListener("click", () => fileSave(true));
 $("file-setdir-btn")?.addEventListener("click", () => setDirectory());
 
 /* ══ 接线（显示链路 + 表单编辑通道；工具条等器官仍不接线） ══════ */
@@ -117,116 +118,49 @@ $("file-setdir-btn")?.addEventListener("click", () => setDirectory());
  * 「模型已改」徽标提示与脚本分叉（重跑脚本即整体重建，语义如此）。 */
 FormPanel.init("config-content");
 
-buildToolbar();
 initScene();
+buildToolbar();
 Dock.init();
-(() => {
-  const btn = document.getElementById("dock-layout-btn");
-  const menu = document.getElementById("dock-layout-menu");
-  const label = document.getElementById("dock-layout-label");
-  if (!btn || !menu || !label) return;   /* 旧 DOM/移动兜底：无声退出 */
-  const BUILTIN = { default: "Default", wide3d: "Wide 3D" };
-  let current = "default";
-  let open = false;
-
-  const nameOf = (v) => v.startsWith("user:") ? v.slice(5) : (BUILTIN[v] || v);
-  const setLabel = () => {
-    label.textContent = nameOf(current);
-    btn.title = "Layout: " + nameOf(current) + " (switch / save / delete)";
-  };
-  const setOpen = (v) => {
-    open = v;
-    menu.classList.toggle("hidden", !v);
-    btn.setAttribute("aria-expanded", String(v));
-  };
-  const close = (focusBtn) => { setOpen(false); if (focusBtn) btn.focus(); };
-  const choose = (v) => {
-    if (Dock.loadLayout(v.startsWith("user:") ? v.slice(5) : v)) {
-      current = v; setLabel();
-    }
-    close(true);
-  };
-  const saveAs = () => {
-    const name = window.prompt("Save current layout as…", "My layout");
-    if (!name || !name.trim()) { close(true); return; }
-    Dock.saveLayout(name.trim());
-    current = "user:" + name.trim(); setLabel();
-    close(true);
-  };
-  const del = () => {
-    if (!current.startsWith("user:")) return;   /* 内置预设不可删 */
-    const name = current.slice(5);
+function bindLayoutMenu() {
+  const btn = $("dock-layout-btn");
+  const label = $("dock-layout-label");
+  const builtin = { default: "Default", wide3d: "Wide 3D" };
+  function refresh() {
+    const key = Dock.layout;
+    label.textContent = builtin[key] || key.slice(5);
+    btn.title = "Layout · " + label.textContent;
+  }
+  function load(key) {
+    if (Dock.loadLayout(key)) refresh();
+    else toast("This layout could not be loaded.", "err");
+  }
+  function save() {
+    const name = window.prompt("Save current layout as…", "My layout")?.trim();
+    if (!name) return;
+    if (Object.hasOwn(Dock.getSaved(), name) && !window.confirm('Replace layout "' + name + '"?')) return;
+    if (Dock.saveLayout(name)) refresh();
+    else toast("Could not save this layout in the browser.", "err");
+  }
+  function remove() {
+    const name = Dock.layout.slice(5);
     if (!window.confirm('Delete layout "' + name + '"?')) return;
-    Dock.deleteLayout(name);
-    Dock.loadLayout("default");               /* 删掉当前布局 → 回默认，不留空壳 */
-    current = "default"; setLabel();
-    close(true);
-  };
-  const mkItem = (text, { checked = false, disabled = false, onPick }) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "tb-menu-item";
-    b.setAttribute("role", "menuitem");
-    b.textContent = text;
-    if (checked) b.setAttribute("aria-checked", "true");
-    b.disabled = disabled;
-    b.addEventListener("click", (e) => { e.stopPropagation(); onPick(); });
-    return b;
-  };
-  const mkSep = () => {
-    const d = document.createElement("div");
-    d.className = "tb-menu-sep"; d.setAttribute("role", "separator");
-    return d;
-  };
-  const build = () => {
-    menu.textContent = "";
-    for (const name of Object.keys(BUILTIN)) {
-      menu.appendChild(mkItem(nameOf(name), {
-        checked: current === name, onPick: () => choose(name) }));
-    }
+    if (Dock.deleteLayout(name)) load("default");
+    else toast("Could not delete this layout.", "err");
+  }
+  const item = (key, label) => ({ label, checked: Dock.layout === key, pick: () => load(key) });
+  bindMenu(btn, "dock-layout-menu", () => {
     const saved = Object.keys(Dock.getSaved());
-    if (saved.length) {
-      menu.appendChild(mkSep());
-      for (const name of saved) {
-        menu.appendChild(mkItem(name, {
-          checked: current === "user:" + name, onPick: () => choose("user:" + name) }));
-      }
-    }
-    menu.appendChild(mkSep());
-    menu.appendChild(mkItem("Save layout…", { onPick: saveAs }));
-    menu.appendChild(mkItem("Delete layout", {
-      disabled: !current.startsWith("user:"), onPick: del }));
-  };
-
-  btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (!open) build();
-    setOpen(!open);
+    return [
+      ...Object.entries(builtin).map(([key, label]) => item(key, label)),
+      ...(saved.length ? [null, ...saved.map((name) => item("user:" + name, name))] : []),
+      null,
+      { label: "Save layout…", pick: save },
+      { label: "Delete layout", disabled: !Dock.layout.startsWith("user:"), pick: remove },
+    ];
   });
-  btn.addEventListener("keydown", (e) => {
-    if (e.key !== "ArrowDown") return;
-    e.preventDefault();
-    if (!open) { build(); setOpen(true); }
-    menu.querySelector(".tb-menu-item:not(:disabled)")?.focus();
-  });
-  menu.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") { e.stopPropagation(); close(true); return; }
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    e.preventDefault();
-    const items = [...menu.querySelectorAll(".tb-menu-item:not(:disabled)")];
-    const i = items.indexOf(document.activeElement);
-    const step = e.key === "ArrowDown" ? 1 : -1;
-    items[(i + step + items.length) % items.length]?.focus();
-  });
-  document.addEventListener("click", (e) => {
-    if (open && !e.target.closest("#tb-layout-box")) close(false);
-  });
-  document.addEventListener("keydown", (e) => {
-    if (open && e.key === "Escape") close(true);
-  });
-  build();
-  setLabel();
-})();
+  refresh();
+}
+bindLayoutMenu();
 (() => {
   const KEY = "genie.tab.v1";
   const tabs = [...document.querySelectorAll(".app-tab")];
@@ -243,8 +177,6 @@ Dock.init();
     }
     for (const [k, p] of pages) if (p) p.hidden = k !== name;
     try { localStorage.setItem(KEY, name); } catch {}
-    /* VIEW 页的 3D 开关镜像以真身 aria-pressed 为准，切页时回填 */
-    if (name === "view") syncViewMirror();
     if (focus) document.getElementById("tab-" + name)?.focus();
   };
   for (const t of tabs) t.addEventListener("click", () => activate(t.dataset.page));
@@ -261,10 +193,8 @@ Dock.init();
   activate(TABS.includes(saved) ? saved : "design");
 })();
 
-setTimeout(() => { maybeShowAgentPanel(); }, 600);
-
-requestAnimationFrame(animate);
-window.addEventListener("resize", () => scene && scene.onResize());
+// Build the composer as soon as its dock tab is usable. Reading chat history can finish later.
+maybeShowAgentPanel();
 
 /* 全站 [data-icon] / [data-preview] 注入（两批元素互不嵌套）：已有 svg 跳过防二次注入；
  * 纯图标钮的 a11y 语义由 aria-label 承担（svg 自身 aria-hidden）。 */
@@ -286,33 +216,16 @@ export async function scriptOpen() {
   const p = await _pick("open", undefined, PY_PICK);
   if (!p) return null;
   try {
-    await post("/script/target", { path: p });   /* 读文件入缓冲 + 目标跟随 */
-    const s = await getScript();
-    const ed = $("code-editor");
-    if (ed && s && typeof s.text === "string") ed.value = s.text;
-    refreshScriptChip(s);
+    await switchScript(() => post("/script/target", { path: p }));
   } catch (e) {
-    toast("打开失败：" + (e && e.message || e), "err");
+    toast("Could not open script. " + (e && e.message || e), "err");
   }
   return null;
-}
-export function scriptSave() {
-  const ed = $("code-editor");
-  return saveScriptFile(ed ? ed.value : "").then((r) => {
-    refreshScriptChip(r && { path: r.path, dirty: false });
-    return r;
-  }).catch(() => {});
 }
 export async function scriptSaveAs() {
   const p = await _pick("save", undefined, PY_PICK);
   if (!p) return null;
-  try {
-    const ed = $("code-editor");
-    const r = await saveScriptFile(ed ? ed.value : "", p);
-    refreshScriptChip({ path: r.path, dirty: false });
-  } catch (e) {
-    toast("另存失败：" + (e && e.message || e), "err");
-  }
+  await scriptSave(p);
   return null;
 }
 $("script-open-btn")?.addEventListener("click", () => scriptOpen());
@@ -600,8 +513,8 @@ onBatch((snap, epochChanged) => {
     if (snap.result) enterResult(); else exitResult();
   }
   if (epochChanged) {
-    const out = document.getElementById("term-out");
-    if (out) out.textContent = "";
+    SessionSync.cfgSeq = -1;
+    clearTerminal();
   }
   if (snap.matlib) ingestMatlib(snap.matlib);
   if (snap.matfits && snap.matfits.length) {
@@ -610,6 +523,7 @@ onBatch((snap, epochChanged) => {
     ingestMatfit(snap.matfit);
   }
   SessionSync.ingest(snap);
+  finishExec(snap.done, epochChanged);
   if (snap.job_progress) runRows(snap.job_progress);
   if (snap.datasets && snap.datasets.length) ingestDatasets(snap.datasets);
 });
@@ -633,7 +547,7 @@ document.addEventListener("keydown", (e) => {
     fileOpen();
   } else if (ctrl && !e.altKey && k === "s") {
     e.preventDefault();
-    e.shiftKey ? fileSaveAs() : fileSave();
+    fileSave(e.shiftKey);
   }
 });
 

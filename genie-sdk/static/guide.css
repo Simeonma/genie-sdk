@@ -1,0 +1,78 @@
+/* Standalone help uses Studio's type, colours and shared Markdown components. */
+.guide {
+  --ag-font: var(--font);
+  --ag-mono: var(--font-mono);
+  --ag-ink: #192c42;
+  --ag-codebg: var(--bg-tertiary);
+  --ag-line1: var(--border);
+  --ag-line2: var(--border);
+  --ag-line3: var(--border);
+  --ag-secondary: var(--text-secondary);
+  --ag-blue: var(--accent);
+  --ag-caption: var(--text-muted);
+  background: var(--bg-secondary);
+}
+.guide header {
+  display: flex; align-items: stretch; gap: 28px; padding: 0 24px;
+  font-size: 14px; border-bottom: 1px solid var(--border);
+}
+.guide header strong { align-self: center; letter-spacing: .06em; color: var(--ag-ink); }
+.guide header a {
+  padding: 16px 0 14px; text-decoration: none; font-weight: 600;
+  border-bottom: 2px solid transparent; color: var(--text-secondary);
+}
+.guide header a[aria-current] { border-color: var(--accent); color: var(--accent); }
+.guide header a:hover, .guide-context:hover { color: var(--accent-2); }
+.guide-layout {
+  flex: 1; min-height: 0; display: grid;
+  grid-template-columns: clamp(268px, 24vw, 330px) minmax(0, 1fr);
+}
+.guide aside {
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--bg-tertiary); border-right: 1px solid var(--border);
+}
+.guide input {
+  margin: 18px 16px 12px; padding: 8px 12px; font: 14px var(--font);
+  border: 1px solid var(--border); border-radius: 6px; background: var(--bg-secondary);
+}
+.guide nav { overflow: auto; padding: 0 10px 20px; }
+.guide nav a:not([hidden]), .guide nav p:not([hidden]) {
+  display: block; padding: 6px 10px 6px 22px; border-radius: 5px;
+  font-size: 13px; line-height: 19px; color: var(--text-secondary); text-decoration: none;
+}
+.guide nav a.chapter:not([hidden]) { padding-left: 10px; font-weight: 600; color: var(--ag-ink); }
+.guide nav a:hover { background: var(--bg-hover); }
+.guide nav a[aria-current]:not([hidden]) { color: var(--accent-2); background: var(--bg-active); }
+.guide main {
+  min-width: 0; overflow: auto; scroll-padding-top: 26px; user-select: text;
+  overflow-anchor: none;
+}
+#guide-source { white-space: pre-wrap; overflow-wrap: anywhere; }
+.guide .md {
+  max-width: 924px; margin: 0 auto; padding: 32px clamp(26px, 5vw, 64px) 70px;
+  font-size: 15px; line-height: 1.65;
+}
+.guide .md-h1 { font-size: 28px; line-height: 36px; margin: 0 0 18px; }
+.guide .md-h2 { font-size: 22px; margin: 34px 0 14px; }
+.guide .md-h3 { font-size: 19px; }
+.guide .md-h4 { font-size: 16px; }
+.guide .md-table { display: block; max-width: 100%; overflow: auto; overflow-wrap: normal; }
+.guide .md-table :is(th, td):first-child { min-width: 9em; }
+.guide .md-table th { background: var(--bg-tertiary); font-weight: 600; }
+.guide .md-table td { vertical-align: top; }
+.guide .md-code { border-radius: 4px; background: var(--bg-tertiary); padding: 1px 4px; }
+.guide .md-codeblock { border: 1px solid var(--border); border-radius: 8px; }
+.guide .md-codebanner {
+  padding: 6px 10px 6px 16px; font: 600 13px var(--font); color: var(--text-secondary);
+  border-bottom: 1px solid var(--border); background: var(--bg-secondary);
+}
+.guide .md-codebanner .mini { color: var(--accent); font-size: 13px; }
+.guide .md-pre { font-size: 13px; line-height: 21px; word-break: normal; white-space: pre; }
+.guide-context { color: var(--accent); font-size: 14px; text-underline-offset: 3px; }
+@media (max-width: 720px) {
+  .guide header { padding: 0 14px; gap: 16px; font-size: 13px; }
+  .guide-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: min(30vh, 168px) minmax(0, 1fr); }
+  .guide aside { border: none; border-bottom: 1px solid var(--border); }
+  .guide input { margin: 10px 12px 6px; }
+  .guide .md { padding: 20px 14px 40px; }
+}

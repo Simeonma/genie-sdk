@@ -58,18 +58,24 @@ class ExecContext:
     def gui_snapshot(self) -> dict:
         "The cfg event's model snapshot: the **document shape** with effective values — ``{model, solvers: [{id,name,kind,config}]}`` — plus ``analysis`` (Q11 recipes …"
         snap = self.model.to_view()
-        rcwa = {s["id"]: s for s in snap["solvers"] if s["kind"] == "rcwa"}
-        if rcwa:
-            report = bind(self.model, self)._rcwa_report()
+        solvers = [s for s in snap["solvers"] if s["kind"] in ("mode", "rcwa")]
+        if solvers:
+            report = bind(self.model, self)._solver_report()
             owner = report.get("solver_id")
             count = (report.get("harmonics") or {}).get("count")
-            if owner in rcwa and count is not None:
-                rcwa[owner]["harmonics_count"] = count
+            for s in solvers:
+                if owner is not None:
+                    s["has_result"] = s["id"] == owner
+                if s["kind"] == "rcwa" and s["id"] == owner and count is not None:
+                    s["harmonics_count"] = count
         snap["analysis"] = [self._analysis_row(n, rec)
                             for n, rec in self.analysis.items()]
         snap["structures"] = [self._structure_row(n, rec)
                               for n, rec in self.structures.items()]
         from genie.core import structurelib as core_structurelib
+        if self.sweeps:
+            from genie.core.orchestration.expand import MAX_SWEEP_POINTS
+            snap["sweep_point_limit"] = MAX_SWEEP_POINTS
         snap["structure_library"] = core_structurelib.describe_structure_library()
         snap["sweeps"] = {n: self._sweep_row(rec)
                           for n, rec in self.sweeps.items()}

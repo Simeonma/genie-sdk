@@ -34,16 +34,49 @@ export function treePreviewKey(kind, i) {
 /* ── 状态（模型每次预览整体替换；无写门） ───────────────────── */
 export let cfg = null;                        // preview 模型（只读消费；v1 组件吃这个形状）
 export let displayCfg = null;                 // 3D 显示副本（resolved：表达式槽已解析；缺则回退 cfg）
-export let treeSel = { kind: "domain", i: null };
-export let inspectorSel = { kind: "domain", i: null };
+// 树与检查器共用一个选中项。求解器用稳定 ID，表格的行号由对象身份在新快照中重新定位。
+export let selection = { kind: null, i: null };
 export let treeGroupOpen = {};
 export let scene = null;
 
-// 2026-11-22 ESM：模块导出绑定只读——写入口收敛成 setter（写的人只有一个）
-export function setCfg(v) { cfg = v; }
+// 模型写入会影响已绑定的结果。分析与扫描定义独立，运行中同样暂停写入。
+export function canEdit(kind) {
+  const mode = document.body.classList;
+  return !mode.contains("run-lock")
+    && (!mode.contains("result-mode") || kind === "analysis" || kind === "sweep");
+}
+
+export function objectsOf(c, kind) {
+  if (!c) return [];
+  if (kind === "sweep") return Object.keys(c.sweeps || {}).map((name) => ({ name }));
+  if (kind === "structure") return c.structures || [];
+  if (["source", "monitor", "port", "mesh"].includes(kind)) return fdtdConfig(c)[kind] || [];
+  if (["domain", "mode", "rcwa"].includes(kind)) {
+    return (c.solvers || []).filter((s) => s.kind === (kind === "domain" ? "fdtd" : kind));
+  }
+  return c[kind] || [];
+}
+
+export function setSelection(kind, i = null) {
+  selection = { kind, i };
+}
+
+export function setCfg(next) {
+  const { kind, i } = selection;
+  if (kind && kind !== "params") {
+    const list = objectsOf(next, kind);
+    if (kind === "domain" || kind === "mode" || kind === "rcwa") {
+      if (!list.some((s) => kind === "domain" || s.id === i)) setSelection(null);
+    } else {
+      const old = objectsOf(cfg, kind)[i];
+      const index = old ? list.findIndex((o) => old.id != null ? o.id === old.id : o.name === old.name) : -1;
+      if (index < 0) setSelection(null);
+      else if (index !== i) setSelection(kind, index);
+    }
+  }
+  cfg = next;
+}
 export function setDisplayCfg(v) { displayCfg = v; }
-export function setTreeSel(v) { treeSel = v; }
-export function setInspectorSel(v) { inspectorSel = v; }
 export function setScene(v) { scene = v; }
 
 export function toast(msg, kind = "info") {

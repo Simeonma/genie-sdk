@@ -10,6 +10,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlparse
@@ -28,7 +29,7 @@ from genie.core import archive
 from genie import paths
 from genie.net.client import WORKER_TOKEN_HEADER
 from genie.paths import DEFAULT_PLATE, SESSION_TOKEN_HEADER
-from genie.session import Session
+from genie.session import Session, StaleSnapshot
 
 __all__ = ["App", "write_plate", "remove_plate",
            "SESSION_TOKEN_HEADER", "DEFAULT_PLATE", "pid_alive"]
@@ -140,11 +141,6 @@ def _sweeps(workspace) -> list:
             "jobs": jobs,
         })
     return out
-
-_PLACEHOLDER = {                         # content routes still awaiting their content line
-    "/manual/": "Genie Manual",
-    "/examples/": "Genie Examples",
-}
 
 #: Default cloud gateway: the sole entry point in production; switching
 #: gateways goes through env ``GENIE_BACKEND`` (read at the cli layer).
@@ -459,15 +455,33 @@ def _events(h, app, q):
 def _script_read(h, app, q):
     return h._json(200, app.script.read(focused=q.get("focus", ["0"])[0] == "1"))
 
-def _placeholder(name: str):
+def _guide(title: str):
     def route(h, app, q):
-        return h._html(200, _page(name), "text/html; charset=utf-8")
+        source = (_STATIC_ROOT.parent / "manual" / "api.md").read_text(encoding="utf-8")
+        return h._html(200, f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Genie {title}</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/guide.css">
+<script type="module" src="/static/modules/guide.js"></script></head>
+<body class="guide">
+<header><strong>GENIE-OPTICS</strong>
+<a href="/manual/">Manual</a><a href="/examples/">Examples</a></header>
+<div class="guide-layout">
+<aside><input type="search" placeholder="Find a topic or keyword" aria-label="Search topics">
+<nav aria-label="Contents"></nav></aside>
+<main><pre id="guide-source">{escape(source, quote=False)}</pre></main>
+</div></body></html>""", "text/html; charset=utf-8")
     return route
 
 def _exec(h, app, body):
-    rid = app.session.submit_exec(
-        body.get("code", ""), fresh=bool(body.get("fresh")),
-        echo=bool(body.get("echo", True)))
+    try:
+        rid = app.session.submit_exec(
+            body.get("code", ""), fresh=bool(body.get("fresh")),
+            echo=bool(body.get("echo", True)), if_current=body.get("if_current"))
+    except StaleSnapshot as exc:
+        return h._json(409, {"error": str(exc)})
     return h._json(200, {"id": rid} if rid is not None else {"busy": True})
 
 def _cancel(h, app, body):
@@ -577,7 +591,8 @@ _GET = {
     "/model": lambda h, app, q: h._json(200, _model_view(app)),         # the user's own model access
     "/chat": lambda h, app, q: h._json(200, chat(app.workspace)),       # one conversation as files on disk (the Studio panel)
     "/script": _script_read,                              # editor backfill
-    **{path: _placeholder(name) for path, name in _PLACEHOLDER.items()},
+    "/manual/": _guide("Manual"),
+    "/examples/": _guide("Examples"),
 }
 
 #: POST routes of both surfaces
@@ -605,8 +620,3 @@ _POST = {
     "/chat/say": _say,
     "/chat/stop": lambda h, app, body: h._json(200, chat_stop(app.workspace)),   # stop after the current action
 }
-
-def _page(name: str) -> str:
-    return (f"<!doctype html><html><head><meta charset='utf-8'>"
-            f"<title>{name}</title></head><body><h1>{name}</h1>"
-            f"<p>The GUI shell arrives with static/.</p></body></html>")

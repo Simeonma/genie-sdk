@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+from collections.abc import Mapping
 
 import h5py
 import numpy as np
@@ -22,8 +23,42 @@ _SHARED_AXES = {"time": "time", "freq": "freqs", "freqs": "freqs"}
 
 # ── the read-only shell (shared with Time/Freq/IndexResult) ──────────────
 
+class _DerivedFields(Mapping):
+    """A numeric field can be a same-shape transform of stored fields.
+
+    Looking up a value evaluates it. Metadata, slices of other fields and
+    sweep assembly need only the source shape and dtype. Never retain a
+    second full matrix in memory just to expose a different basis.
+    """
+    def __init__(self, arrays, derived):
+        self.arrays = arrays
+        self.derived = derived
+
+    def __len__(self):
+        return len(self.arrays) + len(self.derived)
+
+    def __iter__(self):
+        yield from self.arrays
+        yield from self.derived
+
+    def __contains__(self, key):
+        return key in self.arrays or key in self.derived
+
+    def __getitem__(self, key):
+        if key in self.arrays:
+            return self.arrays[key]
+        src, transform = self.derived[key]
+        return transform(self.arrays[src], self.arrays)
+
+
+def _field_source(fields, key):
+    if isinstance(fields, _DerivedFields) and key in fields.derived:
+        key = fields.derived[key][0]
+    return fields[key]
+
+
 class _DataBase:
-    fields: dict[str, np.ndarray]
+    fields: Mapping[str, np.ndarray]
     name: str
     shape: str
 
@@ -40,9 +75,10 @@ class _DataBase:
         return self.fields[key]
 
     def __repr__(self) -> str:
-        inner = ", ".join(
-            f"{k}: {v.shape}" + (" complex" if np.iscomplexobj(v) else "")
-            for k, v in self.fields.items())
+        def describe(k):
+            v = _field_source(self.fields, k)
+            return f"{k}: {v.shape}" + (" complex" if np.iscomplexobj(v) else "")
+        inner = ", ".join(describe(k) for k in self.fields)
         return (f"<{type(self).__name__} {self.name!r} "
                 f"{self.shape}: {inner or '(empty)'}>")
 
@@ -55,13 +91,13 @@ class Dataset(_DataBase):
     def __init__(self, fields: dict, dims: dict, coords: dict,
                  units=None, name: str = "", *, labels=None) -> None:
         self.name = name
-        self.fields = dict(fields)
+        self.fields = fields if isinstance(fields, _DerivedFields) else dict(fields)
         self.dims = {k: list(v) for k, v in dims.items()}
         self._coords = {k: dict(v) for k, v in coords.items()}
         self.units = dict(units or {})
         self.labels = {}
         for axis, names in (labels or {}).items():
-            lengths = {self.fields[k].shape[d.index(axis)]
+            lengths = {_field_source(self.fields, k).shape[d.index(axis)]
                        for k, d in self.dims.items() if axis in d}
             if (not isinstance(names, (list, tuple)) or lengths != {len(names)}
                     or not all(isinstance(x, str) for x in names)):
@@ -194,7 +230,7 @@ def to_dataset(obj, *, name: str = "") -> Dataset:
                        {k: {} for k in fields}, {}, name=name)
     fields = getattr(obj, "fields", None)
     dims = getattr(obj, "dims", None)
-    if not isinstance(fields, dict) or not isinstance(dims, dict):
+    if not isinstance(fields, Mapping) or not isinstance(dims, dict):
         raise ValueError(
             "analysis output must be a dict of values, a "
             f"genie.dataset(...), or a monitor or RCWA result; got "

@@ -1,8 +1,46 @@
 "use strict";
 
 import { el } from "../modules/util.js";
+import { selection, toast } from "../modules/state.js";
+import { submitEdit } from "../core/ring.js";
 
-const BAD_NUM = "not a number — try 0.5[um] or 500[nm]";
+// A schema callback may build a vector or write several fields. Remember the
+// initiating control only for this synchronous change, before the POST.
+let field = null;
+let errorId = 0;
+function fromField(control, send, ...args) {
+  const previous = field;
+  field = control;
+  try { return send(...args); }
+  finally { field = previous; }
+}
+
+export function edit(code, { echo = false, input = field } = {}) {
+  const owner = selection;
+  const path = input?.dataset.path;
+  const value = input?.value;
+  return submitEdit(code, { echo }).catch((err) => {
+    // A worker emits the actual snapshot before done, even for rejected edits.
+    // Reattach only to the same object and field. Never mark a new selection.
+    let target = input;
+    if (path && !target.isConnected && owner === selection) {
+      target = document.querySelector('#config-content [data-path="' + CSS.escape(path) + '"]');
+    }
+    const msg = "Not applied. " + err.message;
+    if (target?.isConnected && owner === selection && !target.disabled
+        && (target !== input || input.value === value) && KIT._errHost(target)) {
+      if (target !== input && target !== document.activeElement && target.tagName !== "SELECT")
+        target.value = value;
+      KIT._reject(target, msg);
+      if (/busy/i.test(err.message)) toast(msg, "warn");
+    } else {
+      toast(msg, "err");
+    }
+    return null;
+  });
+}
+
+const BAD_NUM = "Enter a number such as 0.5[µm] or 500[nm].";
 const SVG_X = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" '
   + 'stroke="currentColor" stroke-width="1.5" stroke-linecap="round">'
   + '<path d="M3.5 3.5 L12.5 12.5 M12.5 3.5 L3.5 12.5"/></svg>';
@@ -11,18 +49,15 @@ const SVG_PLUS = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" '
   + '<path d="M8 3 L8 13 M3 8 L13 8"/></svg>';
 
 export const KIT = {
-  _errHost(i) { return i.closest(".frow") || i.closest(".mtx-scroll"); },
+  _errHost(i) { return i.closest(".frow, .mtx-scroll"); },
 
   _clearFieldError(i) {
     i.classList.remove("field-err");
     i.removeAttribute("aria-invalid");
     i.removeAttribute("aria-describedby");
     /* 不擦 title：单位换算提示（_input 的 "x µm → cfg y m"）住在那儿 */
-    const host = this._errHost(i);
-    if (host && host._errEl) {
-      host._errEl.remove();
-      host._errEl = null;
-    }
+    i._errEl?.remove();
+    i._errEl = null;
   },
 
   _reject(inp, msg) {
@@ -31,15 +66,15 @@ export const KIT = {
     inp.setAttribute("aria-invalid", "true");
     const host = this._errHost(inp);
     if (!host) return;
-    if (!host._errEl) {
+    if (!inp._errEl) {
       const m = el("div", "field-err-msg");
-      host._errEl = m;
+      m.id = "field-error-" + (++errorId);
+      m.setAttribute("role", "alert");
+      inp._errEl = m;
+      inp.setAttribute("aria-describedby", m.id);
       host.parentNode.insertBefore(m, host.nextSibling);
     }
-    const line = "⚠ " + msg;
-    const cur = host._errEl.textContent;
-    if (!cur.includes(line))
-      host._errEl.textContent = cur ? cur + "　" + line : line;
+    inp._errEl.textContent = msg;
   },
 
   _msec(key, title, collapsedDefault) {
@@ -141,7 +176,7 @@ export const KIT = {
       const msg = c.validate ? c.validate(inp.value) : null;
       if (msg) { this._reject(inp, msg); return; }
       this._clearFieldError(inp);
-      c.onSet(inp.value, inp);
+      fromField(inp, c.onSet, inp.value, inp);
     });
   },
 
@@ -296,7 +331,8 @@ export const KIT = {
             sel.value = c.value;                 /* 取消 → 显示回当前值 */
             return;
           }
-          (c.onPick || c.onSet)(sel.value, sel);
+          this._clearFieldError(sel);
+          fromField(sel, c.onPick || c.onSet, sel.value, sel);
           if (c.rerender) this._rerender();
         });
       }
@@ -316,10 +352,11 @@ export const KIT = {
       const v = this._numFromInput(inp, this._fieldUnit(c.unit));
       if (v == null) {
         if (String(inp.value).trim()) this._reject(inp, c.badMsg || BAD_NUM);
-        else if (c.onClear) c.onClear(inp);
+        else if (c.onClear) fromField(inp, c.onClear, inp);
         return;
       }
-      c.onSet(v, inp);
+      this._clearFieldError(inp);
+      fromField(inp, c.onSet, v, inp);
     });
   },
 
@@ -329,7 +366,7 @@ export const KIT = {
     if (!ins.length) return;
     for (const i of ins) this._edit(i);   /* 行级槽由这里打开写腿 */
     const unit = this._fieldUnit(it.unit);
-    const fire = () => {
+    const fire = (event) => {
       const vals = ins.map((i) => this._numFromInput(i, unit));
       if (vals.some((v) => v == null)) {
         ins.forEach((i) => {
@@ -341,12 +378,12 @@ export const KIT = {
       /* 行级写回（多格合成一个字段/向量）要求数字；表达式只走单值格。 */
       const exprIdx = vals.findIndex((v) => typeof v === "string");
       if (exprIdx >= 0) {
-        this._reject(ins[exprIdx], "这行只接受数字；表达式请填单值参数格");
+        this._reject(ins[exprIdx], "Enter numbers in this row. Use a single value field for an expression.");
         return;
       }
       const bad = it.validate ? it.validate(vals) : null;
       if (bad) { this._reject(ins[bad.index], bad.msg); return; }
-      it.onRow(vals, ins);
+      fromField(event.currentTarget, it.onRow, vals, ins);
   };
     for (const i of ins) i.addEventListener("change", fire);
   },
@@ -365,7 +402,7 @@ export const KIT = {
           aria: "Delete row " + (i + 1), onClick: () => dr.onClick(i) })
         : (dr.onInsert ? this._mini({ html: SVG_PLUS,
           title: dr.insertTitle || "Add row", aria: dr.insertTitle || "Add row",
-          onClick: () => dr.onInsert() }) : null);
+          onClick: dr.onInsert }) : null);
       if (btn) cell.appendChild(btn);
       return cell;
     };
