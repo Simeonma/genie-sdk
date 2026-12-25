@@ -2,7 +2,8 @@ import { exec } from "../core/bus.js";
 import { Dock } from "./dock.js";
 import { el, py } from "./util.js";
 import { FormPanel } from "../views/form.js";
-import { modeCaption, modeControls, newRcwaPlot, plotSelect as _mtxSelect,
+import { eigenCaption, eigenControls, eigenQuantity,
+         modeCaption, modeControls, newRcwaPlot, plotSelect as _mtxSelect,
          rcwaCaption, rcwaControls, rcwaQuantity, rcwaSelection } from "../views/solver_plot.js";
 
 const COMPONENTS = [["abs", "|value|"], ["real", "real"],
@@ -35,6 +36,9 @@ export function openPlot(src) {
   if (src.kind === "rcwa") {
     p.rcwa = newRcwaPlot();
     p.sel.field = "T";
+  } else if (src.kind === "eigen") {
+    p.eigen = { index: 0, mode: 0 };
+    p.sel.field = "frequency";
   } else if (src.kind === "mode") {
     p.mode = { wavelength: 0, index: 0, plane: "cross-section" };
   }
@@ -82,6 +86,7 @@ function request(p) {
   const args = ["rid=" + py(rid)];
   if (p.output) args.push("output=" + py(p.output));
   if (p.rcwa) args.push("rcwa=" + py(rcwaSelection(p)));
+  if (p.eigen) args.push("eigen={}");
   if (p.mode) args.push("mode=" + py(p.mode));
   if (p.sel.field) args.push("field=" + py(p.sel.field));
   if (p.sel.x) {
@@ -150,6 +155,14 @@ export function ingestDatasets(list) {
 }
 
 function applyView(p, v) {
+  if (v.eigen) {
+    const { kx, mode_offsets: offsets } = v.eigen;
+    const index = Math.min(p.eigen.index, kx.length - 1);
+    p.eigen.index = index;
+    if (p.eigen.mode >= offsets[index + 1] - offsets[index]) p.eigen.mode = 0;
+    if (v.field !== "q_factor")
+      v.values = v.values.map(x => x == null ? null : x / 1e12);
+  }
   p.view = v;
   p.error = "";
   if (!p.rcwa && (!p.sel.field || !v.fields.some((f) => f.name === p.sel.field)))
@@ -504,6 +517,10 @@ function _scaleSelect(p, v) {
 }
 
 function _displayTable(p, v) {
+  if (p.eigen) return eigenControls(p, v, _scaleSelect(p, v), () => {
+    _resetWin(p);
+    request(p);
+  }, renderBody);
   if (p.rcwa || p.mode) {
     const controls = p.rcwa ? rcwaControls : modeControls;
     return controls(p, v, COMPONENTS, () => {
@@ -527,6 +544,7 @@ function _displayTable(p, v) {
 }
 
 function _axisName(a, v) {
+  if (v.eigen && a === "k") return "K point index";
   if (v.modes?.rotated) return a + "′";
   return ({incidence_theta: "Incident θ", incidence_phi: "Incident φ",
     wavelength: "Wavelength", xy_in: "XY in", xy_out: "XY out",
@@ -602,7 +620,8 @@ function renderBody() {
     }
     if (p.error) return;
     if (p.collapsed) {
-      const parts = p.rcwa ? rcwaCaption(p) : p.mode ? modeCaption(v) : [];
+      const parts = p.rcwa ? rcwaCaption(p) : p.mode ? modeCaption(v)
+        : p.eigen ? eigenCaption(p, v) : [];
       for (const [axis, i] of Object.entries(v.slices || {}))
         parts.push(_axisName(axis, v) + " " + _sliceText(v, axis, i, v.sizes[axis]));
       if (parts.length) wrap.appendChild(el("div", "viz-hint", parts.join("  ·  ")));
@@ -620,7 +639,7 @@ function renderBody() {
     const range = _rangeText(v);
     if (range) foot.appendChild(el("span", null, range));
     if (v.values.some((x) => x == null))
-      foot.appendChild(el("span", null, "gray = no data"));
+      foot.appendChild(el("span", null, v.eigen ? "Unavailable Q omitted" : "gray = no data"));
     foot.appendChild(el("span", null, _shapeText(v)));
     if (zoomable) foot.appendChild(_zoomBar(p, cv));
     wrap.appendChild(foot);
@@ -662,12 +681,13 @@ function renderBody() {
 
   /* 顺序：看什么（Display）→ 每个维度给角色（Axes，x/y 行带范围双滑点） */
   tables.appendChild(_displayTable(p, v));
-  tables.appendChild(_axisTable(p, v));
+  if (!v.eigen) tables.appendChild(_axisTable(p, v));
 
   mount();
 }
 
 function _valueName(p, v) {
+  if (v.eigen) return eigenQuantity(v.field);
   const base = p.rcwa ? rcwaQuantity(v.field) : v.field + (v.modes?.rotated ? "′" : "");
   return base + (v.complex ? " · " + _compLabel(p.sel.comp) : "");
 }
@@ -678,6 +698,7 @@ function _compLabel(c) {
 }
 
 function _shapeText(v) {
+  if (v.eigen) return v.eigen.kx.length + " k points · " + v.values.length + " modes";
   if (!v.dims.length) return "scalar";
   return v.axes.map((a) => _axisName(a, v)).join(" × ")
     + (v.axes.length === 2 ? " map" : " line");
@@ -896,7 +917,12 @@ function _extent(vals) {
     if (y > hi) hi = y;
   }
   if (!isFinite(lo)) { lo = 0; hi = 1; }
-  if (lo === hi) { const d = Math.abs(lo) || 1; lo -= d * 0.05; hi += d * 0.05; }
+  // Give a numerically flat spectrum the same display range as a constant one.
+  const scale = Math.max(Math.abs(lo), Math.abs(hi));
+  if (hi - lo <= 16 * Number.EPSILON * scale) {
+    const pad = (scale || 1) * 0.05;
+    lo -= pad; hi += pad;
+  }
   return [lo, hi];
 }
 
@@ -923,10 +949,17 @@ function _niceStep(span, n) {
 function _niceTicks(lo, hi, n) {
   if (!isFinite(lo) || !isFinite(hi) || hi <= lo) return [lo, hi];
   const step = _niceStep(hi - lo, n);
+  if (!(step > 0) || !isFinite(step)) return [lo, hi];
   const out = [];
   const start = Math.ceil(lo / step - 1e-9) * step;
-  for (let v = start; v <= hi + step * 1e-9; v += step)
-    out.push(+v.toPrecision(12));
+  // Adding a sub-ULP step at a large offset can leave v unchanged forever.
+  // _niceStep rounds down by at most a factor of 1.5.
+  for (let i = 0; i <= 2 * n + 1; i++) {
+    const v = start + i * step;
+    if (v > hi + step * 1e-9) break;
+    const label = +v.toPrecision(12);
+    if (label !== out.at(-1)) out.push(label);
+  }
   return out.length >= 2 ? out : _linTicks(lo, hi, 2);
 }
 
@@ -976,13 +1009,13 @@ function _coordTicks(v, axis, f0, f1, n) {
   const labels = v.labels?.[axis];
   if (xs.length === 1)
     return [{raw: xs[0], f: (f0 + f1) / 2, label: labels?.[0]}];
-  if (labels || isIncidenceAngle(axis)) {
+  if (labels || isIncidenceAngle(axis) || v.eigen) {
     // Each tick belongs to one sampled coordinate, at its actual data index.
     const ticks = [];
     const step = Math.max(1, Math.ceil((f1 - f0) * xs.length / n));
     const stride = v.stride?.[axis] || 1;
     for (let i = 0; i < xs.length; i += step) {
-      const f = v.axes.length === 2 ? (i + 0.5) / xs.length : i / (xs.length - 1);
+      const f = v.eigen || v.axes.length === 2 ? (i + 0.5) / xs.length : i / (xs.length - 1);
       if (f >= f0 && f <= f1) ticks.push({f, label: labels?.[i * stride] ?? String(xs[i])});
     }
     return ticks;
@@ -1016,13 +1049,15 @@ function _drawLine(ctx, v, p, M, pw, ph) {
   const w = p.win;
   const y0 = full0 + (full1 - full0) * w.y0;
   const y1 = full0 + (full1 - full0) * w.y1;
-  const n = vals.length;
+  const n = v.eigen ? v.eigen.kx.length : vals.length;
   const xw = Math.max(1e-9, w.x1 - w.x0);
   const xs = v.coords[v.axes[0]];
-  const position = (i) => v.modes ? (xs[i] - xs[0]) / (xs.at(-1) - xs[0]) : i / (n - 1);
+  const position = (i) => v.eigen ? (i + 0.5) / n
+    : v.modes ? (xs[i] - xs[0]) / (xs.at(-1) - xs[0]) : i / (n - 1);
   const X = (i) => M.l + (n <= 1 ? pw / 2 : (position(i) - w.x0) / xw * pw);
   const Y = (y) => M.t + ph - (y - y0) / (y1 - y0) * ph;
-  const yTicks = p.sel.log
+  // An empty window has no measured vertical extent.
+  const yTicks = v.eigen && !vals.some(Number.isFinite) ? [] : p.sel.log
     ? _linTicks(y0, y1, 4)
     : _niceTicks(y0, y1, _tickCount(ph, 80, 3, 5));
   const xt = _coordTicks(v, v.axes[0], w.x0, w.x1,
@@ -1034,6 +1069,49 @@ function _drawLine(ctx, v, p, M, pw, ph) {
   ctx.beginPath();
   ctx.rect(M.l, M.t, pw, ph);
   ctx.clip();
+  if (v.eigen) _drawEigen(ctx, v, p, M, pw, ph, vals, X, Y, T);
+  else _polyline(ctx, vals, X, Y, T);
+  ctx.restore();
+  _ticksValues(ctx, M, yTicks, Y, p.sel.log, T);
+  _ticksCoords(ctx, v, v.axes[0], M, pw, ph, "x", w, xt, T);
+}
+
+// Each mode belongs only to its sampled k. Connecting neighbours would
+// invent a band assignment at crossings, degeneracies and empty windows.
+function _drawEigen(ctx, v, p, M, pw, ph, vals, X, Y, T) {
+  const { kx, mode_offsets: offsets } = v.eigen;
+  const { index, mode } = p.eigen;
+  const active = offsets[index] + mode;
+  ctx.fillStyle = T.line;
+  let visible = false;
+  for (let i = 0; i < kx.length; i++) {
+    for (let j = offsets[i]; j < offsets[i + 1]; j++) {
+      if (!isFinite(vals[j])) continue;
+      visible = true;
+      ctx.beginPath();
+      ctx.arc(X(i), Y(vals[j]), 3, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+  }
+  if (!visible) {
+    ctx.fillStyle = T.tick;
+    ctx.font = T.fs + "px " + T.font;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const msg = !vals.length ? "No modes in this search window"
+      : p.sel.log ? "No positive values on this scale" : "No resolved Q factors";
+    ctx.fillText(msg, M.l + pw / 2, M.t + ph / 2, pw);
+  } else if (active < offsets[index + 1] && isFinite(vals[active])) {
+    ctx.beginPath();
+    ctx.strokeStyle = T.line;
+    ctx.lineWidth = 1.5;
+    ctx.arc(X(index), Y(vals[active]), 6, 0, 2 * Math.PI);
+    ctx.stroke();
+  }
+}
+
+function _polyline(ctx, vals, X, Y, T) {
+  const n = vals.length;
   ctx.strokeStyle = T.line;
   ctx.lineWidth = 1.6;
   ctx.lineJoin = "round";
@@ -1051,9 +1129,6 @@ function _drawLine(ctx, v, p, M, pw, ph) {
     else ctx.lineTo(px, py);
   }
   ctx.stroke();
-  ctx.restore();
-  _ticksValues(ctx, M, yTicks, Y, p.sel.log, T);
-  _ticksCoords(ctx, v, v.axes[0], M, pw, ph, "x", w, xt, T);
 }
 
 function _drawMap(ctx, v, p, M, pw, ph) {

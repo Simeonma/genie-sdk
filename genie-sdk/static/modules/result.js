@@ -78,6 +78,13 @@ let _runJob = "";
 let _runDone = false, _runClosed = false;
 let _rowsExpanded = false, _lastRollup = null;
 
+function _minimizeRun(root, on) {
+  root.classList.toggle("min", on);
+  const min = root.querySelector(".run-panel-min");
+  min.textContent = on ? "＋" : "–";
+  min.title = on ? "Restore" : "Minimize";
+}
+
 function _ensureRunPanel() {
   if (_runPanel) return _runPanel;
   const root = el("div", "run-panel hidden");
@@ -90,11 +97,7 @@ function _ensureRunPanel() {
   const min = el("button", "run-panel-min", "–");
   min.type = "button";
   min.title = "Minimize";
-  min.addEventListener("click", () => {
-    const on = root.classList.toggle("min");
-    min.textContent = on ? "＋" : "–";
-    min.title = on ? "Restore" : "Minimize";
-  });
+  min.addEventListener("click", () => _minimizeRun(root, !root.classList.contains("min")));
   head.appendChild(min);
   const body = el("div", "run-panel-body");
   body.appendChild(el("div", "run-panel-rows"));
@@ -128,24 +131,23 @@ function _ensureRunPanel() {
 
 export function runLocked() { return _runLock; }
 
-function _completeRun(status) {
-  if (_runClosed) return;
-  const wasCancel = _cancelPending;
+function _completeRun(data) {
+  const kind = _cancelPending ? "canceled" : Number(data.failed) > 0 ? "failed" : "done";
+  const root = _ensureRunPanel();
+  if (!_runDone && kind === "failed") _minimizeRun(root, false);
   _runDone = true;
   _cancelPending = false;
   if (_runLock) { _runLock = false; syncEditSurfaces(); }
-  const root = _ensureRunPanel();
   root.classList.remove("hidden", "is-done", "is-failed", "is-canceled");
-  const kind = wasCancel ? "canceled" : (status || "done");
   root.classList.add("is-done");
   if (kind === "failed") root.classList.add("is-failed");
   if (kind === "canceled") root.classList.add("is-canceled");
   const q = (s) => root.querySelector(s);
   q(".run-panel-title").textContent =
     kind === "failed" ? "Failed" : kind === "canceled" ? "Canceled" : "Finished";
-  q(".run-panel-note").textContent =
-    kind === "failed" ? "Result mode — check the terminal for the error"
-      : "Result mode — Press Edit to return";
+  q(".run-panel-note").textContent = kind === "failed"
+    ? Object.values(data.jobs).find(job => job.error)?.error || "Check the terminal for the error"
+    : "Result mode — Press Edit to return";
   const cb = q(".run-cancel");
   cb.classList.remove("hidden");
   cb.classList.add("is-close");
@@ -159,16 +161,8 @@ export function closeRun() {
   _runDone = false;
   if (_runPanel) {
     _runPanel.classList.add("hidden");
-    _runPanel.classList.remove("min");
-    const min = _runPanel.querySelector(".run-panel-min");
-    if (min) { min.textContent = "–"; min.title = "Minimize"; }
+    _minimizeRun(_runPanel, false);
   }
-}
-
-// 批 allTerminal：只有终态集合包含当前作业时才收窗（旧 rollup 不干扰）。
-export function finishRunForJobs(ids, failed) {
-  if (_runJob && ids && ids.length && !ids.includes(_runJob)) return;
-  _completeRun(failed ? "failed" : "done");
 }
 
 const _TERMINAL = new Set(["done", "failed", "killed", "canceled"]);
@@ -297,19 +291,23 @@ function _renderRows() {
   }
 }
 
-// 唯一入口（boot 每拍喂最新一帧 rollup）。首拍立面板 + 上锁（Q126：
+// 唯一入口。首帧可能已失败，Close 只关闭同一批作业（Q126）。
 export function runRows(data) {
   if (!data || !data.jobs) return;
   const ids = Object.keys(data.jobs);
   if (!ids.length) return;
+  const active = ids.some(id => !_TERMINAL.has(data.jobs[id].state));
+  if (!ids.includes(_runJob)) {
+    if (_runLock && !active) return;  // 旧批终态不解开在跑作业的锁。
+    _runJob = ids[0];
+    _runDone = _runClosed = _rowsExpanded = false;
+  }
+  if (_runClosed) return;
   _lastRollup = data;
-  const active = ids.filter((id) => !_TERMINAL.has(data.jobs[id].state));
-  if (!active.length && _runJob && !ids.includes(_runJob)) return;
-  if (active.length && !_runClosed) {
+  if (active) {
     const root = _ensureRunPanel();
     root.classList.remove("hidden", "is-done", "is-failed", "is-canceled");
     _runDone = false;
-    _runJob = active[0];
     const q = (s) => root.querySelector(s);
     q(".run-panel-title").textContent = "Running";
     q(".run-panel-note").textContent =
@@ -318,9 +316,8 @@ export function runRows(data) {
     cb.classList.remove("is-close", "hidden");
     if (!_cancelPending) { cb.disabled = false; cb.textContent = "Cancel job"; }
     if (!_runLock) { _runLock = true; syncEditSurfaces(); }
-  }
-  _renderRows();
-  if (!active.length) {
-    finishRunForJobs(ids, Number(data.failed) > 0);
+    _renderRows();
+  } else {
+    _completeRun(data);
   }
 }

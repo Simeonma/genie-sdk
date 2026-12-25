@@ -4,9 +4,9 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
-from typing import Any, Optional, Union, get_args, get_origin
+from typing import Annotated, Any, Optional, Union, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator
+from pydantic import BaseModel, ConfigDict, Field, Strict, create_model, field_validator
 
 from genie_protocol import _wire
 
@@ -71,20 +71,23 @@ def _ordered() -> list:
 # wire class → draft class (the single registry of mirrors; handle takes named drafts from here)
 DRAFT_OF: dict = {}
 
-def _draftify_inner(ann: Any) -> Any:
+def _draftify_inner(ann: Any, *, strict=False) -> Any:
     ann, _ = unwrap_annotation(ann)
     if ann in DRAFT_OF:
         return DRAFT_OF[ann]
     if ann in (float, int):
         # COMSOL-style substitution entry: the name lives in genie.parameters, the
         # slot holds the expression. Resolution stays in protocol.resolve.
+        # Preserve wire type strictness before the draft can turn True into 1.0.
+        if strict:
+            ann = Annotated[ann, Strict()]
         return Union[ann, str]
     origin = get_origin(ann)
     if origin is Union:
         # wire 的**元素级** Optional（如 PlaneWaveSpec.size 的 null 槽）必须
         # 保留 None：draft 是残缺态，任何位置的空槽都合法；字段级 Optional
         # 的 None 透传进来也无害（外层 _draftify 再包一层，Union 幂等）。
-        args = tuple(_draftify_inner(a) for a in get_args(ann))
+        args = tuple(_draftify_inner(a, strict=strict) for a in get_args(ann))
         return Union[args] if len(args) > 1 else args[0]
     if origin is list:
         args = get_args(ann)
@@ -99,13 +102,13 @@ def _draftify_inner(ann: Any) -> Any:
         return tuple[tuple(_draftify_inner(a) for a in args)]
     return ann
 
-def _draftify(ann: Any) -> Any:
-    return Optional[_draftify_inner(ann)]
+def _draftify(ann: Any, metadata=()) -> Any:
+    return Optional[_draftify_inner(ann, strict=Strict() in metadata)]
 
 for _cls in _ordered():
     _name = (_cls.__name__[:-4] if _cls.__name__.endswith("Spec")
              else _cls.__name__) + "Draft"
-    fields = {n: (_draftify(f.annotation), None)
+    fields = {n: (_draftify(f.annotation, f.metadata), None)
               for n, f in _cls.model_fields.items()}
     # These choices exist only while editing. Submission expands them in defaults.
     if issubclass(_cls, (_wire._TemporalMixin, _wire.FreqMonSpec)):
@@ -114,25 +117,26 @@ for _cls in _ordered():
         fields["polarization"] = (_draftify(Union[list[float], list[list[float]]]), None)
     DRAFT_OF[_cls] = create_model(_name, __base__=_DraftBase, **fields)
 
-class RcwaDraft(_DraftBase):
+def _axis_input(value):
+    # Convert arrays before the scalar branch can coerce a size-one vector.
+    if hasattr(value, "tolist"):
+        value = value.tolist()
+    elif isinstance(value, (list, tuple)):
+        # A list can also contain NumPy bools and complex scalars with lossy float().
+        value = [v.tolist() if hasattr(v, "tolist") else v for v in value]
+    return _wire._periodic_axis_input(value)
+
+
+class _PeriodicDraft(_DraftBase):
     """Keep truncation and z partition inputs until point evaluation."""
     domain: DRAFT_OF[_wire.RcwaDomainSpec] = Field(default_factory=DRAFT_OF[_wire.RcwaDomainSpec])
-    wavelength: _draftify(_wire.RcwaConfigSpec.model_fields["wavelength"].annotation) = None
-    incidence_theta: _draftify(_wire.RcwaConfigSpec.model_fields["incidence_theta"].annotation) = None
-    incidence_phi: _draftify(_wire.RcwaConfigSpec.model_fields["incidence_phi"].annotation) = None
     truncation: Optional[dict[str, Union[int, str]]] = None
     z_range: _draftify(_wire.Range2) = None
     z_slice_tolerance: Optional[Union[float, str]] = None
 
-    @field_validator("wavelength", "incidence_theta", "incidence_phi", "z_range", mode="before")
-    @classmethod
-    def _axis(cls, value):
-        # Convert arrays before the scalar branch can coerce a size-one vector.
-        if hasattr(value, "tolist"):
-            value = value.tolist()
-        return _wire._rcwa_axis_input(value)
+    _bounds = field_validator("z_range", mode="before")(_axis_input)
 
-    @field_validator("z_range")
+    @field_validator("z_range", "frequency_range", "decay_range", check_fields=False)
     @classmethod
     def _range(cls, v):
         if v is None or any(isinstance(z, str) for z in v):
@@ -159,6 +163,35 @@ class RcwaDraft(_DraftBase):
         if isinstance(v, bool):
             raise ValueError("z_slice_tolerance must be a positive length")
         return v
+
+
+class RcwaDraft(_PeriodicDraft):
+    wavelength: _draftify(_wire.RcwaConfigSpec.model_fields["wavelength"].annotation) = None
+    incidence_theta: _draftify(_wire.RcwaConfigSpec.model_fields["incidence_theta"].annotation) = None
+    incidence_phi: _draftify(_wire.RcwaConfigSpec.model_fields["incidence_phi"].annotation) = None
+
+    _axes = field_validator("wavelength", "incidence_theta", "incidence_phi",
+                            mode="before")(_axis_input)
+
+
+class EigenDraft(_PeriodicDraft):
+    kx: _draftify(_wire.EigenConfigSpec.model_fields["kx"].annotation) = None
+    ky: _draftify(_wire.EigenConfigSpec.model_fields["ky"].annotation) = None
+    frequency_range: _draftify(_wire.Range2) = None
+    decay_range: _draftify(_wire.Range2) = None
+
+    _axes = field_validator("kx", "ky", "frequency_range", "decay_range",
+                            mode="before")(_axis_input)
+
+    @field_validator("kx", "ky")
+    @classmethod
+    def _nonempty(cls, value):
+        if isinstance(value, list) and not value:
+            raise ValueError("a k path needs at least one point")
+        return value
+
+
+PERIODIC_DRAFTS = {"rcwa": RcwaDraft, "eigen": EigenDraft}
 
 
 def to_wire(value: Any) -> Any:

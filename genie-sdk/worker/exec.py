@@ -9,7 +9,7 @@ from genie import ipc
 from genie.core.model import Model
 
 from .run import bind
-from .api import Surface
+from .api import Surface, _SOLVER_RESULTS
 from .recipe import parse_entry
 
 def _json_safe(obj):
@@ -58,7 +58,7 @@ class ExecContext:
     def gui_snapshot(self) -> dict:
         "The cfg event's model snapshot: the **document shape** with effective values — ``{model, solvers: [{id,name,kind,config}]}`` — plus ``analysis`` (Q11 recipes …"
         snap = self.model.to_view()
-        solvers = [s for s in snap["solvers"] if s["kind"] in ("mode", "rcwa")]
+        solvers = [s for s in snap["solvers"] if s["kind"] in _SOLVER_RESULTS]
         if solvers:
             report = bind(self.model, self)._solver_report()
             owner = report.get("solver_id")
@@ -66,7 +66,7 @@ class ExecContext:
             for s in solvers:
                 if owner is not None:
                     s["has_result"] = s["id"] == owner
-                if s["kind"] == "rcwa" and s["id"] == owner and count is not None:
+                if s["id"] == owner and count is not None:
                     s["harmonics_count"] = count
         snap["analysis"] = [self._analysis_row(n, rec)
                             for n, rec in self.analysis.items()]

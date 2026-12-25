@@ -16,8 +16,8 @@ from genie.core import material as core_material
 from genie.core import results as core_results
 from genie.core import structurelib as core_structurelib
 from genie.core.model import Model
-from genie.core.model.draft import to_wire
-from genie.core.model.handle import RcwaEnvelope, SOLVER_KINDS
+from genie.core.model.draft import PERIODIC_DRAFTS, to_wire
+from genie.core.model.handle import PeriodicEnvelope, SOLVER_KINDS
 from genie.net import GenieJobError
 
 from . import analysis, chain, structure as structure_mod, sweep as sweep_mod
@@ -47,6 +47,13 @@ _TYPES = {
     "attribute": {"matrix_frame"},
     "source": {"plane_wave", "soft_source", "gaussian_beam", "mode"},
     "monitor": {"time", "freq", "index"},
+}
+
+# Solver-owned results are addressed by the declared instance, even after a rename.
+_SOLVER_RESULTS = {
+    "mode": ("modes", "ModeSweepResult", lambda data: data.get_modes()),
+    "rcwa": ("result", "RcwaResult", lambda data: data.get_rcwa()),
+    "eigen": ("result", "EigenSweep", lambda data: data.get_eigen()),
 }
 
 _SOLVER_FIELDS = {
@@ -523,7 +530,7 @@ class Surface:
             if k == "name":
                 self._model.rename_solver(t.name, v)
                 continue
-            if isinstance(env, RcwaEnvelope) and k.startswith("truncation."):
+            if isinstance(env, PeriodicEnvelope) and k.startswith("truncation."):
                 raise ValueError("set truncation as a whole, with n or n1 and n2")
             if "." in k:                  # nested path (GUI boundary edits)
                 self._set_path(t, env, k, v)
@@ -542,7 +549,7 @@ class Surface:
                 setattr(env.domain, k, v)
                 continue
             allowed = _SOLVER_FIELDS
-            if isinstance(env, RcwaEnvelope):
+            if isinstance(env, PeriodicEnvelope):
                 allowed = (*env._FIELDS, *type(env.domain).model_fields)
             raise ValueError(
                 f"unknown field {k!r} on solver {t.addr()!r} — fields: "
@@ -792,10 +799,8 @@ class Surface:
                 raise ValueError(self._miss_msg(t, field))
             return self._read_current(pick)
         if t.kind == "solver":
-            from ..core.model.handle import ModeEnvelope
-            mode = isinstance(t.obj, ModeEnvelope) and field == "modes"
-            rcwa = isinstance(t.obj, RcwaEnvelope) and field == "result"
-            if not mode and not rcwa:
+            access = _SOLVER_RESULTS.get(t.obj.kind)
+            if access is None or field != access[0]:
                 raise ValueError(self._miss_msg(t, field))
             report = self._solver_report(include_voided=True)
             owner = report.get("solver_id")
@@ -803,7 +808,7 @@ class Surface:
                 raise ValueError(f"the saved result belongs to {report['solver']!r}")
             if owner is None and sum(s.kind == t.obj.kind for s in self._model._solvers.values()) > 1:
                 raise ValueError("The result does not identify its solver. Run the selected solver first.")
-            return self._read_current(lambda d: d.get_modes() if mode else d.get_rcwa())
+            return self._read_current(access[2])
         _TOGGLEABLE = ("geometry", "materials", "source", "monitor", "port", "mesh")
         if field == "enabled" and t.kind in _TOGGLEABLE:
             return snap.get("enabled") is not False
@@ -845,9 +850,8 @@ class Surface:
                     "(Ex, Ey, …, freqs, time, eps, flux, source_flux, "
                     "transmission, valid, plane_attrs)")
         if t.kind == "solver":
-            if isinstance(t.obj, RcwaEnvelope):
-                return "result (RcwaResult)"
-            return "modes (a mode solver's ModeSweepResult)"
+            access = _SOLVER_RESULTS.get(t.obj.kind)
+            return f"{access[0]} ({access[1]})" if access else "none"
         if t.kind == "analysis":
             return "output (the npz produced by run_analysis)"
         return "none"
@@ -884,15 +888,17 @@ class Surface:
             return core_results.read_dataset(h5, t.name)
 
     def _plot_data(self, addr, *, rid=None, field=None, axes=None,
-                   slices=None, component="abs", output=None, rcwa=None, mode=None):
+                   slices=None, component="abs", output=None, rcwa=None, mode=None, eigen=None):
         payload = {"rid": rid, "addr": addr}
         try:
-            if rcwa is not None or mode is not None:
-                from .solver_views import mode_view, rcwa_view
+            if rcwa is not None or mode is not None or eigen is not None:
+                from . import solver_views
                 if mode is not None:
-                    project, result, selection = mode_view, self.get(addr, "modes"), mode
+                    project, result, selection = solver_views.mode_view, self.get(addr, "modes"), mode
+                elif eigen is not None:
+                    project, result, selection = solver_views.eigen_view, self.get(addr, "result"), eigen
                 else:
-                    project, result, selection = rcwa_view, self.get(addr, "result"), rcwa
+                    project, result, selection = solver_views.rcwa_view, self.get(addr, "result"), rcwa
                 view = project(result, selection, field=field, axes=axes,
                                slices=slices, component=component)
                 payload.update({"ok": True, "view": view})
@@ -942,9 +948,9 @@ class Surface:
         data = core_results.open_member(doc, row["job_id"])
         try:
             monitors = list(data.monitors)
-            if data.attrs.get("solver") == "rcwa":
-                from ..core.orchestration.sweep import rcwa_name
-                monitors.append(rcwa_name(doc))
+            if data.attrs.get("solver") in PERIODIC_DRAFTS:
+                from ..core.orchestration.sweep import solver_name
+                monitors.append(solver_name(doc))
         finally:
             data.close()
         analyses = archive.analysis_names(doc)
@@ -983,7 +989,7 @@ class Surface:
 
     def _get_solver(self, t):
         env = t.obj
-        if isinstance(env, RcwaEnvelope):
+        if isinstance(env, PeriodicEnvelope):
             cfg = to_wire(env._cfg)
             return {**cfg.pop("domain", {}), **cfg}
         out = {}
@@ -1241,9 +1247,9 @@ class Surface:
                 env.emit(ipc.out(ROW_DONE.format(id=jid)))
                 # 落档即分析（chain.store_result = 唯一一处）
                 report = None
-                if got in ("mode", "rcwa"):
+                if got in _SOLVER_RESULTS:
                     report = {"solver": solver, "solver_id": self._model.envelope(solver).id}
-                    if got == "rcwa":
+                    if got in PERIODIC_DRAFTS:
                         report["harmonics"] = outcome.get("harmonics") or {}
                 errors = chain.store_result(env, env.doc_path, jid, report=report)
                 # a successful run just bound the model: drop the cache so
@@ -1270,6 +1276,10 @@ class Surface:
     def run_rcwa(self, name="rcwa"):
         self._fit_pending()
         return self._run_solver(name, expect="rcwa")
+
+    def run_eigen(self, name="eigen"):
+        self._fit_pending()
+        return self._run_solver(name, expect="eigen")
 
     def run_sweep(self, name, points=None):
         'Run a named sweep;'
@@ -1410,8 +1420,11 @@ class _SolverHandle:
         return f"<genie.{self._name}>"
 
     def _free(self, name):
-        if isinstance(self._s._model.envelope(self._name), RcwaEnvelope):
-            raise ValueError("RCWA uses incidence_theta, incidence_phi and z_slice_tolerance on the solver")
+        env = self._s._model.envelope(self._name)
+        if isinstance(env, PeriodicEnvelope):
+            raise ValueError(
+                f"{env.kind.upper()} has no sources, monitors, ports or meshes. "
+                "Set truncation and z_slice_tolerance on the solver.")
         Surface._check_name(name)
         if name in self._s._solver_children(self._name):
             raise ValueError(f"{self._name}.{name} already exists")

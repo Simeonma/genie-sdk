@@ -4,6 +4,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from .draft import PERIODIC_DRAFTS
+
 #: speed of light (m/s) — the default band is anchored at 1.55 µm
 C0 = 299792458.0
 
@@ -255,16 +257,22 @@ def _fdtd(conf: dict) -> None:
     for m in conf["monitor"]:
         _monitor(m)
 
-def _rcwa(conf: dict) -> None:
+def _periodic(conf: dict, kind: str) -> None:
     d = conf.setdefault("domain", {})
     _set(d, "center", list(DEFAULT_CENTER))
     _set(d, "l1", [1e-6, 0.])
     _set(d, "l2", [0., 1e-6])
     _set(conf, "truncation", {"n": 10})
     _set(conf, "z_slice_tolerance", 5e-9)
-    _set(conf, "wavelength", DEFAULT_WAVELENGTH)
-    _set(conf, "incidence_theta", 0.)
-    _set(conf, "incidence_phi", 0.)
+    if kind == "eigen":
+        _set(conf, "kx", 0.)
+        _set(conf, "ky", 0.)
+        _set(conf, "frequency_range", [1.8e14, 2.2e14])
+        _set(conf, "decay_range", [0., 1e13])
+    else:
+        _set(conf, "wavelength", DEFAULT_WAVELENGTH)
+        _set(conf, "incidence_theta", 0.)
+        _set(conf, "incidence_phi", 0.)
 
 
 def _mode(conf: dict, *, strip: bool) -> None:
@@ -368,8 +376,8 @@ def effective_config(conf: dict, kind: str,
     out = copy.deepcopy(conf or {})
     if kind == "mode":
         _mode(out, strip=strip_authoring)
-    elif kind == "rcwa":
-        _rcwa(out)
+    elif kind in PERIODIC_DRAFTS:
+        _periodic(out, kind)
     else:
         _fdtd(out)
         for p in out.get("port") or []:

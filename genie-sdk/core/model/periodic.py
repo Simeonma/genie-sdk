@@ -1,4 +1,4 @@
-"""RCWA z partitions from resolved, enabled geometry in SI units."""
+"""Periodic solver z partitions from resolved, enabled geometry in SI units."""
 from __future__ import annotations
 
 import math
@@ -92,7 +92,7 @@ def z_cuts(geometry, tolerance, z_range=None):
         raise ValueError("z_slice_tolerance must be a finite positive length")
     if z_range is None:
         if not geometry:
-            raise ValueError("RCWA requires enabled geometry or an explicit z_range")
+            raise ValueError("A periodic cell requires enabled geometry or an explicit z_range")
         bottom, top = -math.inf, math.inf
     else:
         try:
@@ -122,6 +122,6 @@ def z_cuts(geometry, tolerance, z_range=None):
             cuts.update(lo + (hi-lo)*i/count for i in range(1, count))
     if z_range is None:
         return _distinct(cuts)
-    # A nearby geometry face must not move a Jones phase reference plane.
+    # A nearby geometry face must not move a reference plane.
     inner = _distinct(z for z in cuts if _apart(bottom, z) and _apart(z, top))
     return [bottom, *inner, top]

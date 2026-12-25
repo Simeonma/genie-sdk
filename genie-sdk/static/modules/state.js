@@ -3,6 +3,9 @@ import { el, fdtdConfig } from "./util.js";
  * ES module（main.js import 图的一个节点）：跨模块引用 = import，不靠加载顺序。 */
 "use strict";
 
+// Named solvers are selected by stable ID. FDTD has its own domain card.
+export const NAMED_SOLVERS = ["mode", "rcwa", "eigen"];
+
 export const TREE_META = {
   domain: ["domain", "Domain"], mesh: ["mesh", "Mesh"],
   materials: ["materials", "Materials"], geometry: ["geometry", "Structures"],
@@ -51,7 +54,7 @@ export function objectsOf(c, kind) {
   if (kind === "sweep") return Object.keys(c.sweeps || {}).map((name) => ({ name }));
   if (kind === "structure") return c.structures || [];
   if (["source", "monitor", "port", "mesh"].includes(kind)) return fdtdConfig(c)[kind] || [];
-  if (["domain", "mode", "rcwa"].includes(kind)) {
+  if (kind === "domain" || NAMED_SOLVERS.includes(kind)) {
     return (c.solvers || []).filter((s) => s.kind === (kind === "domain" ? "fdtd" : kind));
   }
   return c[kind] || [];
@@ -65,7 +68,7 @@ export function setCfg(next) {
   const { kind, i } = selection;
   if (kind && kind !== "params") {
     const list = objectsOf(next, kind);
-    if (kind === "domain" || kind === "mode" || kind === "rcwa") {
+    if (kind === "domain" || NAMED_SOLVERS.includes(kind)) {
       if (!list.some((s) => kind === "domain" || s.id === i)) setSelection(null);
     } else {
       const old = objectsOf(cfg, kind)[i];

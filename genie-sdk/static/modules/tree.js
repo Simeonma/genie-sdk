@@ -5,7 +5,7 @@ import { iconEl } from "../icons.js";
 import { selectObj } from "./inspector.js";
 import { GEO_TYPE_LABEL, ICON_SRC, PREVIEW_PATHS, previewEl } from "../views/previews.js";
 import { matAutoColor } from "../views/scene3d.js";
-import { TREE_META, canEdit, cfg, displayCfg, treeGroupOpen, treePreviewKey, selection } from "./state.js";
+import { NAMED_SOLVERS, TREE_META, canEdit, cfg, displayCfg, treeGroupOpen, treePreviewKey, selection } from "./state.js";
 
 /* 未命名对象行退回的可读类型名（几何走 previews.js 的 GEO_TYPE_LABEL，
  * 源/监视器走本表——行内只留一个词，见 mkRowEl 的命名注释）。 */
@@ -165,7 +165,7 @@ export function renderTree(reveal = false) {
     if (sp.folder && sp.folder.select === "domain") {
       return { addr: sp.addr, name: sp.addr };
     }
-    if (sp.kind === "mode" || sp.kind === "rcwa") return { addr: sp.label, name: sp.label };
+    if (NAMED_SOLVERS.includes(sp.kind)) return { addr: sp.label, name: sp.label };
     if (sp.kind === "materials")
       return { addr: "material." + at(cfg.materials, sp.i), name: at(cfg.materials, sp.i) };
     if (sp.kind === "geometry")

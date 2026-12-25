@@ -127,7 +127,7 @@ class RcwaSide(_ExitDirection):
         return self._slice_order(i, jones_sp=self.jones_sp[..., i, :, :],
                                  _incidence_phi=self._incidence_phi[:, 0])
 
-    def _project(self, vector, incoming, analyzer, analyzer_basis):
+    def _project(self, vector, incoming, analyzer, analyzer_basis, *, mu_ratio=1.):
         # Preserve the column axis until after the analyzer. For unpolarized
         # light each incident column has coherent s,p output components.
         field = self.jones_sp
@@ -145,9 +145,9 @@ class RcwaSide(_ExitDirection):
             amplitude = field[..., 0]
             intensity = _intensity(amplitude)
             phase = np.where(amplitude == 0., np.nan, np.angle(amplitude))
-        # In a lossless nonmagnetic medium the normal flux of a unit
-        # electric field is proportional to the real part of that side's kz.
-        ratio = np.where(self.propagating, self.kz.real / incoming, 0.)
+        # For unit electric field, normal flux scales as Re(kz)/mu.
+        # The incident and reflected waves share the same permeability.
+        ratio = np.where(self.propagating, self.kz.real / incoming * mu_ratio, 0.)
         if analyzer is None:
             power = intensity * ratio[..., None]
         else:
@@ -167,6 +167,7 @@ class _Spectra:
     kx: np.ndarray
     ky: np.ndarray
     _incident_kz: np.ndarray
+    _mu_ratio: np.ndarray
     reflection: RcwaSide | RcwaPolarizedSide
     transmission: RcwaSide | RcwaPolarizedSide
 
@@ -190,8 +191,10 @@ class _Spectra:
         # Both sides use incident flux. Retain the specular reflection kz
         # even when the selected diffraction order has a different direction.
         incoming = self._incident_kz[..., None] if full else self._incident_kz
+        mu_ratio = self._mu_ratio[:, None, None]
         reflection = self.reflection._project(vector, incoming, analyzer, frame)
-        transmission = self.transmission._project(vector, incoming, analyzer, frame)
+        transmission = self.transmission._project(
+            vector, incoming, analyzer, frame, mu_ratio=mu_ratio[..., None] if full else mu_ratio)
         ro, to = reflection._order_power, transmission._order_power
         if not full:
             return replace(self, reflection=reflection, transmission=transmission, R=ro, T=to)
@@ -336,23 +339,28 @@ class RcwaResult(_Spectra):
         return RcwaOrder(
             self.wavelengths, self.incidence_theta, self.incidence_phi,
             self.R_orders[:, :, :, i], self.T_orders[:, :, :, i],
-            self.kx[..., i], self.ky[..., i], self._incident_kz,
+            self.kx[..., i], self.ky[..., i], self._incident_kz, self._mu_ratio,
             self.reflection._at(i), self.transmission._at(i), int(m), int(n))
+
+
+def _attribute(group, name):
+    value = group.attrs.get(name)
+    return value.decode("utf-8") if isinstance(value, bytes) else value
 
 
 def _expect(group, **expected):
     for name, value in expected.items():
-        actual = group.attrs.get(name)
-        if isinstance(actual, bytes):
-            actual = actual.decode("utf-8")
+        actual = _attribute(group, name)
         if not isinstance(actual, str) or actual != value:
-            hint = ". Rerun the job to obtain directions for both sides." if name == "rcwa_layout" else ""
-            raise ValueError(f"RCWA result {group.name} attribute {name} must be {value!r}{hint}")
+            raise ValueError(f"RCWA result {group.name} attribute {name} must be {value!r}")
 
 
 def read_rcwa(h5) -> RcwaResult:
     """Read a complete RCWA angular grid independent of the open file."""
-    _expect(h5, solver="rcwa", format="genie-results-h5/4", rcwa_layout="angular-grid/2")
+    _expect(h5, solver="rcwa", format="genie-results-h5/4")
+    layout = _attribute(h5, "rcwa_layout")
+    if not isinstance(layout, str) or layout not in ("angular-grid/2", "angular-grid/2+mu"):
+        raise ValueError("Unsupported RCWA result rcwa_layout. Rerun the job or update the SDK.")
     diffraction = h5.get("diffraction")
     if not isinstance(diffraction, h5py.Group):
         raise ValueError("RCWA result missing diffraction data. Rerun the job.")
@@ -381,6 +389,14 @@ def read_rcwa(h5) -> RcwaResult:
     wavelengths = axis("wavelength")
     if wavelengths[0] <= 0:
         raise ValueError("RCWA result wavelength must be positive")
+    if layout == "angular-grid/2+mu":
+        mu_ratio = array("diffraction/mu_ratio", wavelengths.shape)
+        if not np.all(np.isfinite(mu_ratio) & (mu_ratio > 0.)):
+            raise ValueError("RCWA result diffraction/mu_ratio must be finite and positive")
+    else:
+        if "mu_ratio" in diffraction:
+            raise ValueError("RCWA result diffraction/mu_ratio requires rcwa_layout 'angular-grid/2+mu'")
+        mu_ratio = np.ones(wavelengths.shape)
     cuts = axis("z_cuts")
     if cuts.size < 2:
         raise ValueError("RCWA result z_cuts needs at least two boundaries")
@@ -418,4 +434,5 @@ def read_rcwa(h5) -> RcwaResult:
         _A=array("A", (*total, 2)), R_orders=array("R_orders", (*d, 2)),
         T_orders=array("T_orders", (*d, 2)),
         kx=array("diffraction/kx", d), ky=array("diffraction/ky", d),
-        _incident_kz=incoming, reflection=reflection, transmission=side("transmission"))
+        _incident_kz=incoming, _mu_ratio=mu_ratio,
+        reflection=reflection, transmission=side("transmission"))

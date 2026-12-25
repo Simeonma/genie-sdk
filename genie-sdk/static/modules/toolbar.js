@@ -2,9 +2,9 @@ import { bindMenu } from "../views/menu.js";
 import { $, el, fdtdSolver, mintName, py } from "./util.js";
 import { runAfterEdits, submitEdit } from "../core/ring.js";
 import { ICON_SRC, previewEl } from "../views/previews.js";
-import { cfg, objectsOf, selection, toast } from "./state.js";
+import { NAMED_SOLVERS, cfg, objectsOf, selection, toast } from "./state.js";
 import { requestEdit, resultMode } from "./result.js";
-import { runBuild, runMode, runModel, runRcwa } from "./term.js";
+import { runBuild, runEigen, runMode, runModel, runRcwa } from "./term.js";
 import { selectObj } from "./inspector.js";
 import { openLibraryDialog } from "../views/material.js";
 import { Dock } from "./dock.js";
@@ -23,7 +23,7 @@ async function createObject(kind, code, onError = (msg) => toast(msg, "err")) {
     const list = objectsOf(cfg, kind);
     const index = list.findIndex((o) => !before.has(o.id ?? o.name));
     if (index >= 0) {
-      const i = kind === "domain" ? null : (kind === "mode" || kind === "rcwa") ? list[index].id : index;
+      const i = kind === "domain" ? null : NAMED_SOLVERS.includes(kind) ? list[index].id : index;
       selectObj(kind, i, true);
     }
   }
@@ -34,6 +34,7 @@ const solvers = {
   fdtd: "Time-domain fields and monitor spectra",
   mode: "Waveguide modes and effective indices",
   rcwa: "Reflection and diffraction in periodic layers",
+  eigen: "Resonant modes and Q factors along a k path",
 };
 
 function addSolver(kind) {
@@ -213,7 +214,7 @@ export function buildToolbar() {
     runBtnRefresh();
   }
 
-  for (const [kind, run] of [["mode", runMode], ["rcwa", runRcwa]]) {
+  for (const [kind, run] of [["mode", runMode], ["rcwa", runRcwa], ["eigen", runEigen]]) {
     const bar = $("tb-" + kind + "-run-btns");
     if (!bar) continue;
     const target = el("select", "solver-target");
@@ -295,7 +296,7 @@ export function pruneEmptyGroups() {
 export function syncSolverTargets() {
   const fdtd = document.querySelector('#tb-solver-btns [data-solver="fdtd"]');
   if (fdtd) fdtd.title = objectsOf(cfg, "domain").length ? "Show FDTD settings" : "Add FDTD solver";
-  for (const kind of ["mode", "rcwa"]) {
+  for (const kind of NAMED_SOLVERS) {
     const target = $("tb-" + kind + "-run-btns")?.querySelector(".solver-target");
     if (!target) continue;
     const list = (cfg?.solvers || []).filter((s) => s.kind === kind);
@@ -321,7 +322,7 @@ export function runBtnRefresh() {
   if (img && ICON_SRC[want] && img.getAttribute("src") !== ICON_SRC[want]) {
     img.src = ICON_SRC[want];
   }
-  for (const kind of ["mode", "rcwa"]) {
+  for (const kind of NAMED_SOLVERS) {
     const run = $("tb-" + kind + "-run-btns")?.querySelector("button");
     if (!run) continue;
     run.title = resultMode ? "Switch to edit mode" : "Run the selected " + kind.toUpperCase() + " solver";

@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import copy
+from functools import partial
 import re
 
 from genie_protocol import _wire
 from genie_protocol._wire import _SOLVER_NAME
 
-from .draft import DRAFT_OF, RcwaDraft, to_wire
+from .draft import DRAFT_OF, PERIODIC_DRAFTS, to_wire
 from .defaults import drop_disabled, effective_config, effective_model
 
 DomainDraft = DRAFT_OF[_wire.DomainSpec]
@@ -239,14 +240,15 @@ class _ConfigEnvelope:
         return f"<solver {self.name!r} ({self.kind})>"
 
 
-class RcwaEnvelope(_ConfigEnvelope):
-    __slots__ = ()
-    _FIELDS = tuple(RcwaDraft.model_fields)
+class PeriodicEnvelope(_ConfigEnvelope):
+    __slots__ = ("_FIELDS",)
 
-    def __init__(self, owner: "Model", name: str) -> None:
+    def __init__(self, owner: "Model", name: str, *, kind: str) -> None:
+        draft = PERIODIC_DRAFTS[kind]
+        object.__setattr__(self, "_FIELDS", tuple(draft.model_fields))
+        object.__setattr__(self, "kind", kind)
         self.name = name
-        object.__setattr__(self, "kind", "rcwa")
-        self._cfg = RcwaDraft()
+        self._cfg = draft()
 
 
 class ModeEnvelope(_ConfigEnvelope):
@@ -271,7 +273,8 @@ class ModeEnvelope(_ConfigEnvelope):
                            _CollectionView(owner, "meshes", cfg.mesh,
                                            _MODE_MESH))
 
-_ENVELOPE_OF = {"mode": ModeEnvelope, "rcwa": RcwaEnvelope}
+_ENVELOPE_OF = {"mode": ModeEnvelope, **{
+    k: partial(PeriodicEnvelope, kind=k) for k in PERIODIC_DRAFTS}}
 SOLVER_KINDS = (FDTD_KIND, *_ENVELOPE_OF)
 
 class Model:
@@ -415,7 +418,7 @@ class Model:
 
     def to_config(self, solver: str | None = None) -> dict:
         cfg = self.run_template(solver)
-        if cfg.get("solver") == "rcwa":
+        if cfg.get("solver") in PERIODIC_DRAFTS:
             from ..param.resolve import resolve_parameters
             return resolve_parameters(cfg)
         return cfg
@@ -573,8 +576,8 @@ class Model:
                 all_meshes += s._mesh
                 all_src += s._source
                 all_mon += s._monitor
-            elif kind == "rcwa":
-                s._cfg = RcwaDraft.model_validate(conf)
+            elif kind in PERIODIC_DRAFTS:
+                s._cfg = PERIODIC_DRAFTS[kind].model_validate(conf)
             else:
                 s._cfg = ModeConfigDraft.model_validate(conf)
                 mesh_items = s._cfg.mesh or []

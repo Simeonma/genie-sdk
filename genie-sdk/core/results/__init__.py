@@ -14,11 +14,13 @@ from .. import archive
 from .dataset import (H5_FORMAT_PREFIX, Dataset, _DataBase,
                       axes_of, dataset_h5_bytes, make_dataset, to_dataset)
 from .rcwa import RcwaDomain, RcwaOrder, RcwaPolarizedSide, RcwaResult, RcwaSide, read_rcwa
+from .eigen import EigenResult, EigenSweep, read_eigen
 from .view import dataset_view
 
 __all__ = ["H5_FORMAT_PREFIX", "SimData", "TimeResult", "FreqResult",
            "IndexResult", "ModeResult", "ModeExpansionResult", "PortResult", "Dataset",
            "RcwaDomain", "RcwaOrder", "RcwaPolarizedSide", "RcwaResult", "RcwaSide", "read_rcwa",
+           "EigenResult", "EigenSweep", "read_eigen",
            "make_dataset", "dataset_h5_bytes", "to_dataset", "axes_of",
            "dataset_view", "read_dataset_bytes",
            "read_dataset",
@@ -93,9 +95,11 @@ def _n_positions(fields: dict) -> int:
 def _init_monitor(res, name, fields, ax, shape_hint, dims, units) -> None:
     res.name = name
     res.fields = fields
-    res.x, res.y, res.z = ax.get("x"), ax.get("y"), ax.get("z")
-    res.shape = _shape_label(
-        {k: v for k, v in ax.items() if v is not None}, shape_hint)
+    res.shape = shape_hint
+    if ax is not None:
+        res.x, res.y, res.z = ax.get("x"), ax.get("y"), ax.get("z")
+        res.shape = _shape_label(
+            {k: v for k, v in ax.items() if v is not None}, shape_hint)
     res.dims = dict(dims or {})
     res.units = dict(units or {})
 
@@ -119,6 +123,14 @@ class TimeResult(_DataBase):
     def coords(self, comp: str) -> dict:
         '该分量自己的精确采样坐标 {轴: 值}（无 = {}）。'
         return dict(self._coords.get(comp) or {})
+
+def _mask_rows(values, valid):
+    """Give each result its own writable mask over the frequency axis."""
+    mask = ~valid
+    if values.ndim == 2:
+        mask = np.broadcast_to(mask[:, None], values.shape).copy()
+    return np.ma.array(values, mask=mask)
+
 
 def _read_plane(group, nf):
     """Load an optional plane spectrum while the H5 file is open."""
@@ -147,7 +159,7 @@ def _read_plane(group, nf):
             raise ValueError(f"{error}: check the frequency axis and dtype of {key!r}")
         data[key] = ds[()]
     if kind == "face":
-        data["transmission"] = np.ma.array(data["transmission"], mask=~data["valid"])
+        data["transmission"] = _mask_rows(data["transmission"], data["valid"])
     data["plane_attrs"] = attrs
     return data
 
@@ -202,15 +214,31 @@ class FreqResult(_DataBase):
 
 
 class IndexResult(_DataBase):
-    'Index monitor result: ``.eps`` / ``.mu`` per-cell point cloud + the per-cell x/y/z coordinates (dims = ``["cell"]``，h5 /3)。'
-    def __init__(self, name: str, fields: dict, shape_hint=None,
-                 dims=None, units=None, **ax: Any):
+    """Index point clouds with one (x, y, z) position per recorded value."""
+
+    def __init__(self, name: str, fields: dict, *, shape_hint, dims, coords, units):
+        error = f"index monitor {name!r} needs per-field Yee coordinates"
+        if (not fields or not fields.keys() <= {"eps", "mu"}
+                or fields.keys() != dims.keys() or fields.keys() != coords.keys()):
+            raise ValueError(f"{error}. Please rerun the job.")
+        for key, values in fields.items():
+            cloud = coords[key]
+            if (dims[key] != ["cell"] or values.ndim != 1
+                    or set(cloud) != set(_AXES)
+                    or any(a.shape != values.shape for a in cloud.values())):
+                raise ValueError(
+                    f"{error}. Expected one x, y, z per {key} value. Please rerun the job.")
+        _init_monitor(self, name, fields, None, shape_hint, dims, units)
+        self._coords = coords
         self.eps = fields.get("eps")
         self.mu = fields.get("mu")
-        _init_monitor(self, name, fields, ax, shape_hint, dims, units)
 
-    def comps(self) -> list[str]:
-        return [k for k in ("eps", "mu") if self.fields.get(k) is not None]
+    def coords(self, comp: str) -> dict:
+        """Return per-sample x, y, z in metres for a recorded quantity."""
+        if comp not in self._coords:
+            raise ValueError(f"index monitor {self.name!r} did not record {comp!r}")
+        return dict(self._coords[comp])
+
 
 class _ModeView(_DataBase):
     def __init__(self, neff, fields: dict) -> None:
@@ -325,14 +353,18 @@ def read_monitor(h5, domain: str, name: str | None = None):
         obj = grp[key]
         if isinstance(obj, h5py.Group):          # axes/<comp>/… handled below
             continue
-        if key in ("time", "freqs") or (domain == "i" and key in _AXES):
+        if key in ("time", "freqs"):
             shared[key] = np.asarray(obj[()])
         else:
             fields[key] = np.asarray(obj[()])
     comp_axes = _comp_axes(grp)
     units = _attr_dict(grp.attrs.get("units"), {})
     dims_map = dict(man.get("dims") or {})
-    # 名义参考（首记录分量的活跃轴；/1 时代是组顶层 x/y/z 数据集）
+    hint = man.get("shape")
+    if domain == "i":
+        return IndexResult(name, fields, shape_hint=hint, dims=dims_map,
+                           coords=comp_axes, units=units)
+    # Time and frequency monitors retain the first component's nominal axes.
     nominal: dict = {}
     for comp_axes_first in comp_axes.values():
         for ax in ("x", "y", "z"):
@@ -340,19 +372,15 @@ def read_monitor(h5, domain: str, name: str | None = None):
             if v is not None:
                 nominal[ax] = v
         break
-    hint = man.get("shape")
-    if domain in _AXIS_RESULT:
-        cls, axis = _AXIS_RESULT[domain]
-        if axis not in shared:
-            raise RuntimeError(
-                f"{word} monitor {name!r} has no {axis!r} axis dataset")
-        kwargs = dict(shape_hint=hint, dims=dims_map, coords=comp_axes,
-                      units=units, **nominal)
-        if domain == "f":
-            kwargs["plane"] = _read_plane(grp, shared[axis].size)
-        return cls(name, shared[axis], fields, **kwargs)
-    return IndexResult(name, fields, shape_hint=hint,
-                       dims=dims_map, units=units, **shared)
+    cls, axis = _AXIS_RESULT[domain]
+    if axis not in shared:
+        raise RuntimeError(
+            f"{word} monitor {name!r} has no {axis!r} axis dataset")
+    kwargs = dict(shape_hint=hint, dims=dims_map, coords=comp_axes,
+                  units=units, **nominal)
+    if domain == "f":
+        kwargs["plane"] = _read_plane(grp, shared[axis].size)
+    return cls(name, shared[axis], fields, **kwargs)
 
 def read_dataset(h5, name: str | None = None) -> Dataset:
     'analysis 输出件 → ``Dataset``（**同一份 /3 布局**，组 domain = ``a``）。'
@@ -521,14 +549,14 @@ def read_port(h5, name: str) -> PortResult:
             or any(d[k].shape != (nf,) for k in ("freqs", "valid", "flux", "residual"))
             or d["valid"].dtype.kind != "b"):
         raise ValueError(f"port {name!r}: inconsistent frequency or mode axes")
-    d["s"] = np.ma.array(d["s"], mask=np.broadcast_to(~d["valid"][:, None], shape))
+    d["s"] = _mask_rows(d["s"], d["valid"])
     return PortResult(**d, input_port=str(g.attrs["input_port"]),
                       input_mode=int(g.attrs["input_mode"]), attrs=dict(g.attrs))
 
 
 @dataclass
 class ModeExpansionResult:
-    'One mode-expansion result (kernel-derived;'
+    """Projected fields. When provided, valid marks usable normalization rows."""
     freqs: np.ndarray
     wavelengths: np.ndarray
     neff: np.ndarray
@@ -538,6 +566,7 @@ class ModeExpansionResult:
     residual: np.ndarray
     flux: np.ndarray
     source_norm: np.ndarray | None
+    valid: np.ndarray | None
     attrs: dict
 
 def read_expansion(h5, name: str | None = None) -> ModeExpansionResult:
@@ -559,24 +588,28 @@ def read_expansion(h5, name: str | None = None) -> ModeExpansionResult:
             f"mode expansion: no monitor {name!r} (existing: "
             f"{', '.join(names) or 'none'})")
     g = root[name]
-    missing = [k for k in ("freqs", "wavelengths", "neff", "amplitudes",
-                           "powers", "fractions", "residual", "flux")
-               if k not in g]
+    keys = ("freqs", "wavelengths", "neff", "amplitudes", "powers", "fractions",
+            "residual", "flux")
+    missing = [k for k in keys if k not in g]
     if missing:
-        raise ValueError(
-            f"mode expansion {name!r}: missing dataset(s) {missing}")
-    return ModeExpansionResult(
-        freqs=np.asarray(g["freqs"][()]),
-        wavelengths=np.asarray(g["wavelengths"][()]),
-        neff=np.asarray(g["neff"][()]),
-        amplitudes=np.asarray(g["amplitudes"][()]),
-        powers=np.asarray(g["powers"][()]),
-        fractions=np.asarray(g["fractions"][()]),
-        residual=np.asarray(g["residual"][()]),
-        flux=np.asarray(g["flux"][()]),
-        source_norm=(np.asarray(g["source_norm"][()])
-                     if "source_norm" in g else None),
-        attrs={k: g.attrs[k] for k in g.attrs})
+        raise ValueError(f"mode expansion {name!r}: missing dataset(s) {missing}")
+    data = {k: np.asarray(g[k][()]) for k in keys}
+    norm = np.asarray(g["source_norm"][()]) if "source_norm" in g else None
+    valid = np.asarray(g["valid"][()]) if "valid" in g else None
+    kind = g.attrs.get("source_kind")
+    if valid is not None or kind == "face" or (kind == "radiation" and norm is not None):
+        # Keep the kernel's decision, including weak positive and truncated bins.
+        shape = data["neff"].shape
+        if (len(shape) != 2 or data["freqs"].shape != (shape[0],)
+                or any(data[k].shape != shape for k in ("amplitudes", "powers", "fractions"))
+                or any(data[k].shape != (shape[0],) for k in ("wavelengths", "flux", "residual"))
+                or norm is None or norm.shape != (shape[0],) or norm.dtype.kind != "f"
+                or valid is None or valid.shape != (shape[0],) or valid.dtype.kind != "b"):
+            raise ValueError(f"mode expansion {name!r}: check valid, source_norm and frequency axes")
+        for key in ("amplitudes", "powers", "residual", "flux"):
+            data[key] = _mask_rows(data[key], valid)
+    return ModeExpansionResult(**data, source_norm=norm, valid=valid, attrs=dict(g.attrs))
+
 
 class _MonitorView:
     def __init__(self, group, owner=None) -> None:
@@ -664,6 +697,10 @@ class SimData:
     def get_rcwa(self) -> RcwaResult:
         """Read the RCWA spectra and diffraction data before this file closes."""
         return read_rcwa(self._f)
+
+    def get_eigen(self) -> EigenSweep:
+        """Read every location on the EIGEN path, including empty windows."""
+        return read_eigen(self._f)
 
     @property
     def ports(self) -> list[str]:

@@ -23,8 +23,7 @@ _POLL_S = 1.0
 #: Document format version (the state.json format field)
 _FORMAT = 4
 
-# The five terminal lines (the single copy; the fifth is emitted only when
-# the analysis tail fails, zero lines on success)
+# The five single-run lifecycle messages. Analysis only reports failures.
 ROW_SUBMIT_ONE = "submitted job {id}"
 ROW_DONE = "done job {id}: result saved"
 ROW_FAILED = "failed job {id}: {detail}"
@@ -173,6 +172,11 @@ def submit(env, cfg_or_cfgs, *, n_gpu=None, build=False, plan=False):
     ids = env.client().submit(_payload(cfgs, n_gpu, build, plan))  # always batch form
     return ids[0] if single else ids
 
+def _compute(status: dict) -> dict:
+    report = status.get("digest")
+    compute = report.get("compute") if isinstance(report, dict) else None
+    return compute if isinstance(compute, dict) else {}
+
 def _progress_row(by_id: dict, kinds: dict | None = None) -> dict:
     done = sum(1 for s in by_id.values() if s["state"] in TERMINAL_OK)
     failed = sum(1 for s in by_id.values() if s["state"] in TERMINAL_BAD)
@@ -189,8 +193,7 @@ def _progress_row(by_id: dict, kinds: dict | None = None) -> dict:
             item["queue_pos"] = s["queue_pos"]
         if s.get("queue_reason"):
             item["queue_reason"] = s["queue_reason"]
-        dg = s.get("digest")
-        comp = (dg.get("compute") or {}) if isinstance(dg, dict) else {}
+        comp = _compute(s)
         if comp.get("energy_ratio") is not None:
             item["energy_ratio"] = comp["energy_ratio"]
         jobs[jid] = item
@@ -215,9 +218,13 @@ def as_completed(env, ids, kinds=None):
             st = by_id[jid]["state"]
             if st in TERMINAL_OK or st in TERMINAL_BAD:
                 seen[jid] = by_id[jid]
-                digest = by_id[jid].get("digest") or {}
-                compute = digest.get("compute") if isinstance(digest, dict) else None
-                harmonics = (compute or {}).get("harmonics")
+                compute = _compute(by_id[jid])
+                messages = compute.get("source_reference_warnings")
+                if isinstance(messages, list):
+                    for message in messages:
+                        if isinstance(message, str) and message.strip():
+                            env.emit(ipc.out(f"warning for job {jid}: {message}"))
+                harmonics = compute.get("harmonics")
                 yield {"job_id": jid, "state": st,
                        **({"harmonics": harmonics} if harmonics else {}),
                        **({"error": by_id[jid]["error"]}

@@ -81,6 +81,47 @@ function control(label, input) {
   return box;
 }
 
+const EIGEN_FIELDS = { frequency: "Frequency (THz)", decay: "Decay (THz)", q_factor: "Q factor" };
+
+export function eigenQuantity(field) { return EIGEN_FIELDS[field]; }
+
+export function eigenCaption(p, v) {
+  const { index, mode } = p.eigen;
+  const { kx, ky, mode_offsets: offsets, linewidth_status: status } = v.eigen;
+  const point = "k[" + index + "] = (" + kx[index] + ", " + ky[index] + ") rad/m";
+  const j = offsets[index] + mode;
+  if (j >= offsets[index + 1]) return [point, "No modes"];
+  const value = v.values[j];
+  const name = "Mode " + (mode + 1) + " · " + (value == null ? "—" : value);
+  return [point, name, status[j]];
+}
+
+export function eigenControls(p, v, scale, update, redraw) {
+  const wrap = el("div", "viz-channels");
+  const row = el("div", "viz-eigen");
+  const { kx, ky, mode_offsets: offsets, linewidth_status: status } = v.eigen;
+  const { index, mode } = p.eigen;
+  const result = plotSelect(v.fields.map(({name}) => [name, eigenQuantity(name)]), p.sel.field,
+    (key) => { p.sel.field = key; update(); }, "Result");
+  const point = plotSelect(kx.map((x, i) => [i, i + " · (" + x + ", " + ky[i] + ")"]),
+    index, (i) => { p.eigen = { index: Number(i), mode: 0 }; redraw(); }, "K point");
+  point.title = eigenCaption(p, v)[0];
+  const modes = [];
+  for (let j = offsets[index]; j < offsets[index + 1]; j++) {
+    const i = j - offsets[index], value = v.values[j];
+    const text = value == null ? "—" : Number(value.toPrecision(8));
+    modes.push([i, (i + 1) + " · " + text + " · " + status[j]]);
+  }
+  const choice = plotSelect(modes.length ? modes : [[0, "No modes"]], mode,
+    (i) => { p.eigen.mode = Number(i); redraw(); }, "Local mode");
+  choice.disabled = !modes.length;
+  choice.title = eigenCaption(p, v).slice(1).join(" · ");
+  row.append(control("Result", result), control("Scale", scale),
+    control("K point · (kx, ky) in rad/m", point), control("Local mode · value · linewidth", choice));
+  wrap.appendChild(row);
+  return wrap;
+}
+
 const modePlanes = [["cross-section", "Cross-section"], ["delivery", "Delivery"]];
 const wavelengthText = (m) => +Number(m * 1e6).toPrecision(9) + " µm";
 function modeIndex([re, im], full = false) {

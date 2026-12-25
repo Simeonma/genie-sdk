@@ -213,6 +213,10 @@ def axes_of(obj, key: str) -> dict:
 
 def to_dataset(obj, *, name: str = "") -> Dataset:
     'Any analysis output → ``Dataset`` (one write face).'
+    from .eigen import EigenSweep
+
+    if isinstance(obj, EigenSweep):
+        return obj._dataset(name)
     if isinstance(obj, Dataset):
         if name:
             obj.name = name
@@ -221,7 +225,7 @@ def to_dataset(obj, *, name: str = "") -> Dataset:
         if not obj:
             raise ValueError(
                 "analysis output must be a non-empty dict of values, a "
-                "genie.dataset(...), or a monitor or RCWA result")
+                "genie.dataset(...), or a monitor, RCWA or EIGEN result")
         fields: dict = {}
         for k, v in obj.items():
             _check_name(k, "fields")
@@ -233,12 +237,11 @@ def to_dataset(obj, *, name: str = "") -> Dataset:
     if not isinstance(fields, Mapping) or not isinstance(dims, dict):
         raise ValueError(
             "analysis output must be a dict of values, a "
-            f"genie.dataset(...), or a monitor or RCWA result; got "
+            f"genie.dataset(...), or a monitor, RCWA or EIGEN result; got "
             f"{type(obj).__name__}")
     coords: dict = {}
     for f in fields:
-        # Shared time/freq axes complete from .time/.freqs; a dim without a
-        # coordinate (e.g. index's per-cell cloud) keeps its name only.
+        # Index samples have three position arrays for a single cell dimension.
         coords[f] = axes_of(obj, f)
     return Dataset(fields, dims, coords, getattr(obj, "units", None),
                    name=name or getattr(obj, "name", "") or "",
@@ -269,6 +272,6 @@ def dataset_h5_bytes(group: str, ds: Dataset) -> bytes:
             dset.attrs["dims"] = json.dumps(list(ds.dims.get(field_name, [])),
                                             ensure_ascii=False)
             fg = axes_grp.create_group(field_name)
-            for ax in ds.dims.get(field_name) or []:
-                fg.create_dataset(ax, data=np.asarray(ds._coords[field_name][ax]))
+            for ax, values in ds.coords(field_name).items():
+                fg.create_dataset(ax, data=np.asarray(values))
     return buf.getvalue()

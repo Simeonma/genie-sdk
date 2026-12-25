@@ -13,7 +13,7 @@ from .. import archive
 from .. import results as core_results
 from ..results.dataset import _DerivedFields, _field_source
 
-__all__ = ["Sweep", "read_index", "write_index", "doc_name", "rcwa_name"]
+__all__ = ["Sweep", "read_index", "write_index", "doc_name", "solver_name"]
 
 INDEX_NAME = "index.json"
 INDEX_VERSION = 3
@@ -22,12 +22,12 @@ def doc_name(i: int) -> str:
     'Point document name (1-based, four digits): ``p0001.gensim``.'
     return f"p{i:04d}.gensim"
 
-def rcwa_name(doc) -> str:
+def solver_name(doc) -> str:
     """Each sweep point stores only the solver used to run it."""
     names = [s["name"] for s in archive.read_config(doc)["solvers"]
-             if s["kind"] == "rcwa"]
+             if s["kind"] in ("rcwa", "eigen")]
     if len(names) != 1:
-        raise RuntimeError(f"expected one RCWA solver in sweep point {doc!s}")
+        raise RuntimeError(f"expected one periodic solver in sweep point {doc!s}")
     return names[0]
 
 #: Domain letter → the SimData entry (the monitor result families).
@@ -183,28 +183,38 @@ class Sweep:
                 doc = self.dir / doc_name(i)
                 data = core_results.open_member(doc, row["job_id"], scratch=scratch)
                 try:
-                    if data.attrs.get("solver") == "rcwa":
-                        actual = rcwa_name(doc)
+                    kind = data.attrs.get("solver")
+                    if kind in ("rcwa", "eigen"):
+                        actual = solver_name(doc)
                         if name != actual:
                             raise RuntimeError(
-                                f"RCWA solver {name!r} not found at point {i} "
+                                f"{kind.upper()} solver {name!r} not found at point {i} "
                                 f"(available: {actual!r})")
-                        c = core_results.to_dataset(data.get_rcwa(), name=name)
+                        c = (data.get_eigen() if kind == "eigen" else
+                             core_results.to_dataset(data.get_rcwa(), name=name))
                     else:
                         c = _first_domain(data, name)[1]
                 finally:
                     data.close()               # shared scratch: not cleared here
-                if first is None:
-                    first = c
-                else:
-                    self._check_agree(first, c, i)
                 ok[i] = c
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
-        if first is None:
+        if not ok:
             raise RuntimeError(
                 f"all {self.n_points} points of this sweep failed — "
                 f"no results to read (see the point documents)")
+        # The number of modes in the window can also change along a parameter sweep.
+        if any(isinstance(c, core_results.EigenSweep) for c in ok.values()):
+            if not all(isinstance(c, core_results.EigenSweep) for c in ok.values()):
+                raise RuntimeError("Cannot stack EIGEN with another solver")
+            width = max(int(c.mode_count.max()) for c in ok.values())
+            for i, c in ok.items():
+                ok[i] = c._dataset(name, width)
+        for i, c in ok.items():
+            if first is None:
+                first = c
+            else:
+                self._check_agree(first, c, i)
         return self._cube(first, ok)
 
     def _sweep_coords(self) -> dict:
@@ -232,11 +242,12 @@ class Sweep:
         coords: dict = {}
         for key in fields:
             per_dims = list((getattr(first, "dims", {}) or {}).get(key) or [])
-            lead = _lead_names(self.axis_names, [*per_dims, *labels])
+            point_coords = core_results.axes_of(first, key)
+            lead = _lead_names(self.axis_names, [*per_dims, *labels, *point_coords])
             dims[key] = lead + per_dims
             c = {new: sweep[old] for old, new in zip(self.axis_names, lead)
                  if old in sweep}
-            c.update(core_results.axes_of(first, key))
+            c.update(point_coords)
             coords[key] = c
         return core_results.Dataset(
             fields, dims, coords, getattr(first, "units", None),

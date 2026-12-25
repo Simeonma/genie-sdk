@@ -5,7 +5,7 @@ import { modal, btn } from "../core/modal.js";
 import { FormPanel } from "../views/form.js";
 import { renderInspector } from "./inspector.js";
 import { updateScene } from "./scene.js";
-import { cfg, setCfg, setDisplayCfg, toast } from "./state.js";
+import { NAMED_SOLVERS, cfg, setCfg, setDisplayCfg, toast } from "./state.js";
 import { runBtnRefresh } from "./toolbar.js";
 import { renderTree } from "./tree.js";
 // Script, terminal input and solver actions share the same worker.
@@ -199,6 +199,10 @@ export function runRcwa(name) {
   return submitCode("genie.run_rcwa(name=" + JSON.stringify(name) + ")");
 }
 
+export function runEigen(name) {
+  return submitCode("genie.run_eigen(name=" + JSON.stringify(name) + ")");
+}
+
 async function pollTerminal() {
   pollTimer = null;
   try {
@@ -236,7 +240,7 @@ SessionSync.onSnapshot(applyCfgSnapshot);   /* 投影订阅同步器（收敛③
 // 求解器页签显隐（Q44：一个求解器一页，声明了才显示）。
 export function syncSolverTabs(c) {
   const kinds = new Set((c && c.solvers || []).map(s => s && s.kind));
-  for (const kind of ["fdtd", "mode", "rcwa"]) {
+  for (const kind of ["fdtd", ...NAMED_SOLVERS]) {
     const t = document.getElementById("tab-" + kind);
     if (t) t.hidden = !kinds.has(kind);
     if (t && t.hidden && t.getAttribute("aria-selected") === "true")

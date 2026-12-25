@@ -667,7 +667,15 @@ class _PowerSource(_TemporalMixin):
 
 
 class PlaneWaveSpec(_PowerSource):
+    """Plane wave in one homogeneous, isotropic reference medium.
+
+    When reference_index is unset, use the actual material on a uniform
+    isotropic source plane and vacuum with a warning on other planes.
+    An explicit index n selects a nondispersive medium with relative
+    permittivity n² and relative permeability 1, leaving the model intact.
+    """
     type: Literal["plane_wave"] = "plane_wave"
+    reference_index: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False, strict=True)
     direction: Literal["+", "-"]
     theta: float = Field(ge=0, le=180)
     phi: float = Field(ge=0, lt=360)
@@ -690,7 +698,13 @@ class PlaneWaveSpec(_PowerSource):
         return self
 
 class GaussianBeamSpec(PlaneWaveSpec):
-    'Gaussian beam = full plane-wave parameters + a transverse Gaussian envelope. radius is the source-plane aperture radius (m), corresponding to a 1/e² intensity …'
+    """Gaussian beam formed from propagating components at the centre frequency.
+
+    In the same reference medium as a plane wave, radius (m) truncates the target
+    field envelope at 3σ. Its nominal 1/e² intensity radius is √2·radius/3.
+    Diffraction can change the actual spot. The size field limits the
+    injection window and may clip the projected fields.
+    """
     type: Literal["gaussian_beam"] = "gaussian_beam"
     radius: float = Field(gt=0)
 
@@ -895,7 +909,12 @@ class FreqMonSpec(_MonitorMixin):
     def _fr_band(self):
         if (self.freq_bw == 0) != (self.freq_n == 1):
             raise ValueError("zero bandwidth requires one point, positive bandwidth at least two")
+        lower = self.freq_center - self.freq_bw / 2
         if self.mode_expansion is not None:
+            if self.mode_expansion.freq == "all" and lower <= 0:
+                raise ValueError(
+                    f"monitor {self.name!r} with mode_expansion.freq='all' requires "
+                    f"freq_center - freq_bw/2 > 0 Hz (got {lower} Hz)")
             if self.mode_expansion.freq == "center" and self.freq_n % 2 == 0:
                 raise ValueError("center expansion requires an odd freq_n")
             if self.size.count(0) != 1:
@@ -903,7 +922,7 @@ class FreqMonSpec(_MonitorMixin):
             axis = "xyz"[self.size.index(0)]
             _check_section(self.mode_expansion.boundary, axis)
             _check_rotation(self.mode_expansion.rotate_axis, self.mode_expansion.rotate_angle, axis, "")
-        if self.freq_center - self.freq_bw / 2 < 0:
+        if lower < 0:
             raise ValueError(
                 f"freq_center - freq_bw/2 must be >= 0 "
                 f"(got center={self.freq_center}, bw={self.freq_bw})")
@@ -1295,7 +1314,7 @@ class ModeConfigSpec(_StrictModel):
         return self
 
 # ---------------------------------------------------------------------------
-# RCWA solver envelope
+# Periodic solver envelopes
 # ---------------------------------------------------------------------------
 
 class RcwaDomainSpec(_StrictModel):
@@ -1311,7 +1330,7 @@ class RcwaDomainSpec(_StrictModel):
     @model_validator(mode="after")
     def _check(self):
         _req(self.center[2] == 0.0,
-             f"domain.center z must be 0 — rcwa v1 stacks layers along "
+             f"domain.center z must be 0 — the periodic solver stacks layers along "
              f"z, the unit cell lies in the xy plane (got {self.center[2]!r})")
         for name in ("l1", "l2"):
             v = getattr(self, name)
@@ -1322,15 +1341,50 @@ class RcwaDomainSpec(_StrictModel):
              "two parallel vectors do not span a unit cell")
         return self
 
-def _rcwa_axis_input(value):
+def _periodic_axis_input(value):
     """Reject bool before coercion to float, also when editing a numeric slot."""
     values = value if isinstance(value, (list, tuple)) else (value,)
     if any(isinstance(x, bool) for x in values):
-        raise ValueError("RCWA axes require numeric values")
+        raise ValueError("Periodic solver axes require numeric values")
     return value
 
 
-class RcwaConfigSpec(_StrictModel):
+class _PeriodicConfig(_StrictModel):
+    domain: RcwaDomainSpec
+    z_cuts: list[float] = Field(min_length=2)
+    n: Optional[int] = Field(default=None, ge=1)
+    n1: Optional[int] = Field(default=None, ge=0)
+    n2: Optional[int] = Field(default=None, ge=0)
+
+    @field_validator("n", "n1", "n2", mode="before")
+    @classmethod
+    def _order(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("Periodic truncation orders must be integers")
+        return value
+
+    @model_validator(mode="after")
+    def _truncation(self):
+        if self.n is None:
+            _req(self.n1 is not None and self.n2 is not None,
+                 "Periodic truncation requires n or both n1 and n2")
+        else:
+            _req(self.n1 is None and self.n2 is None,
+                 "Periodic truncation cannot combine n with n1 or n2")
+        return self
+
+    @field_validator("z_cuts", mode="after")
+    @classmethod
+    def _check_z_cuts(cls, v):
+        if any(v[i] >= v[i + 1] for i in range(len(v) - 1)):
+            raise ValueError(
+                "z_cuts must be strictly ascending — every entry is a "
+                "layer boundary; duplicates and unsorted input are "
+                "rejected (sort before sending)")
+        return v
+
+
+class RcwaConfigSpec(_PeriodicConfig):
     """Periodic cell evaluated at each z interval midpoint.
 
     The first and last cuts are the bottom and top reference planes.
@@ -1342,17 +1396,12 @@ class RcwaConfigSpec(_StrictModel):
     The SDK supplies explicit cuts and either a circular order n (radius
     2πn/√cell_area) or integer limits n1, n2 along the two reciprocal axes.
     """
-    domain: RcwaDomainSpec
-    z_cuts: list[float] = Field(min_length=2)
     wavelength: Union[float, list[float]]
-    n: Optional[int] = Field(default=None, ge=1)
-    n1: Optional[int] = Field(default=None, ge=0)
-    n2: Optional[int] = Field(default=None, ge=0)
     incidence_theta: Union[float, list[float]]
     incidence_phi: Union[float, list[float]]
 
     _axis_input = field_validator("wavelength", "incidence_theta", "incidence_phi",
-                                  mode="before")(_rcwa_axis_input)
+                                  mode="before")(_periodic_axis_input)
 
     @field_validator("incidence_theta", "incidence_phi")
     @classmethod
@@ -1367,38 +1416,38 @@ class RcwaConfigSpec(_StrictModel):
     _check_wavelength = field_validator("wavelength", mode="after")(
         _wavelength_ok)
 
-    @field_validator("n", "n1", "n2", mode="before")
+
+class EigenConfigSpec(_PeriodicConfig):
+    """Open slab, paired lab-frame wavevectors in rad/m, f = frequency − i decay in Hz."""
+    kx: Union[float, list[float]]
+    ky: Union[float, list[float]]
+    frequency_range: Range2
+    decay_range: Range2
+
+    @field_validator("kx", "ky", "frequency_range", "decay_range", mode="before")
     @classmethod
-    def _order(cls, value):
-        if isinstance(value, bool):
-            raise ValueError("RCWA truncation orders must be integers")
+    def _numbers(cls, value, info):
+        values = value if isinstance(value, (list, tuple)) else (value,)
+        _periodic_axis_input(value)
+        if not values or any(isinstance(v, str) for v in values):
+            raise ValueError(f"{info.field_name} requires real numeric values")
         return value
 
+    _interval = field_validator("frequency_range", "decay_range")(_check_range)
+
     @model_validator(mode="after")
-    def _truncation(self):
-        if self.n is None:
-            _req(self.n1 is not None and self.n2 is not None,
-                 "RCWA truncation requires n or both n1 and n2")
-        else:
-            _req(self.n1 is None and self.n2 is None,
-                 "RCWA truncation cannot combine n with n1 or n2")
+    def _path(self):
+        _req(self.frequency_range[0] > 0, "frequency_range must be positive (Hz)")
+        if isinstance(self.kx, list) and isinstance(self.ky, list):
+            _req(len(self.kx) == len(self.ky), "kx and ky arrays must have equal lengths")
         return self
 
-    @field_validator("z_cuts", mode="after")
-    @classmethod
-    def _check_z_cuts(cls, v):
-        if any(v[i] >= v[i + 1] for i in range(len(v) - 1)):
-            raise ValueError(
-                "z_cuts must be strictly ascending — every entry is a "
-                "layer boundary; duplicates and unsorted input are "
-                "rejected (sort before sending)")
-        return v
 
 #: 求解器名 → 包络段形状（协议给**认识的**求解器定形状；开放集合语义
 #: 不变——未列名的求解器其 config 只要求是 dict，"装没装 / 形状对不对"
 #: 是部署事实，归内核能力表拒绝）。
 _CONFIG_OF = {"fdtd": FdtdConfigSpec, "mode": ModeConfigSpec,
-              "rcwa": RcwaConfigSpec}
+              "rcwa": RcwaConfigSpec, "eigen": EigenConfigSpec}
 
 class SimConfig(_StrictModel):
     '嵌套户型（Q17，2.0.1a1 断代）：结构一段 + 求解器选择面 + 该 求解器的包络段 + 顶层 run。b8 及以前的平铺载荷（domain/materials/ … 挂顶层）一律 422——那是 fdtd 冒充模型的形状。'
@@ -1407,7 +1456,7 @@ class SimConfig(_StrictModel):
     # 包络段：dict 进、按 solver 分派验证后物化为对应 Spec 实例
     # （认识谁验谁；未列名求解者原样透传——形状归部署侧能力表）。
     config: Optional[Union[FdtdConfigSpec, ModeConfigSpec, RcwaConfigSpec,
-                            dict]] = None
+                            EigenConfigSpec, dict]] = None
     run: RunSpec = Field(default_factory=RunSpec)
 
     @model_validator(mode="after")

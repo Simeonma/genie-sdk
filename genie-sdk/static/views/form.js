@@ -310,12 +310,13 @@ export function DOMAIN_SCHEMA(sv, gs, setGs, gmon, setGm) {
 }
 
 // 单胞只编辑面内分量。整组写回沿用快照里的其他值，切换截断形状时丢掉另一组键。
-export function RCWA_SCHEMA(solver, commit) {
-  const config = solver.config;
+export function PERIODIC_SCHEMA(solver, commit) {
+  const { kind, config } = solver;
+  const driven = kind === "rcwa";
   const cellRow = (key, label) => {
     const vector = config.domain[key].slice();
     return { label, cells: ["x", "y"].map((axis, i) => ({
-      kind: "num", path: "rcwa." + key + "." + i, unit: "len",
+      kind: "num", path: kind + "." + key + "." + i, unit: "len",
       value: vector[i], aria: label + " " + axis,
       onSet: (v) => { vector[i] = v; commit(key, py(vector)); },
     })) };
@@ -326,6 +327,58 @@ export function RCWA_SCHEMA(solver, commit) {
   // 反切圆形时保留首个参数表达式，纯数值则沿用较大阶数（圆形最小为 1）。
   const circularOrder = () => [trunc.n1, trunc.n2].find((v) => typeof v === "string")
     ?? Math.max(1, trunc.n1, trunc.n2);
+
+  return { sections: [
+    { type: "section", key: kind + ":general", title: driven ? "Periodic cell and wavelength" : "Periodic cell", items: [
+      { type: "table",
+        cols: [{ label: "X", unit: "µm" }, { label: "Y", unit: "µm" }],
+        rows: [cellRow("center", "Center"), cellRow("l1", "L1"), cellRow("l2", "L2")] },
+      { type: "table",
+        cols: [...(driven ? [{ label: "Wavelength", unit: "µm" }] : []),
+               { label: "Z range", unit: "µm" },
+               { label: "Z slice tolerance", unit: "nm" }],
+        rows: [{ cells: [
+          ...(driven ? [{ kind: "str", path: kind + ".wavelength", value: wavelengthText(config.wavelength),
+            hint: wavelengthHint,
+            validate: wavelengthError,
+            onSet: (s) => commit("wavelength", wavelengthLiteral(s)) }] : []),
+          { kind: "str", path: kind + ".z_range", aria: "Z min, Z max (µm)",
+            placeholder: "Auto", value: _dispValue(config.z_range, FIELD_UNITS.len),
+            hint: "Enter Z min, Z max (e.g. -0.5, 0.5). Clear for the full structure with vacuum on both sides.",
+            validate: (s) => {
+              if (!s.trim()) return;
+              const z = lengthList(s);
+              if (z?.length !== 2) return "Enter Z min and Z max in µm, separated by a comma.";
+              if (z.every(Number.isFinite) && z[0] >= z[1]) return "Z min must be below Z max.";
+            },
+            onSet: (s) => commit("z_range", s.trim() ? py(lengthList(s)) : "None") },
+          { kind: "num", path: kind + ".z_slice_tolerance", unit: "wl",
+            value: config.z_slice_tolerance, hint: "Z slices are generated from the geometry.",
+            onSet: (v) => commit("z_slice_tolerance", py(v)) },
+        ] }] },
+      { type: "note", text: "For a semi-infinite substrate, place Z min inside it." },
+    ] },
+    { type: "section", key: kind + ":truncation", title: "Fourier truncation", items: [
+      { type: "table",
+        cols: [{ label: "Shape", w: 120 }, ...keys.map((key) => ({ label: key.toUpperCase() }))],
+        rows: [{ cells: [
+          { kind: "select", path: kind + ".truncation.shape", options: ["Circular", "Rectangular"],
+            value: circular ? "Circular" : "Rectangular",
+            onPick: (shape) => commit("truncation", py(shape === "Circular"
+              ? { n: circularOrder() } : { n1: trunc.n, n2: trunc.n })) },
+          ...keys.map((key) => ({
+            kind: "num", path: kind + ".truncation." + key, value: trunc[key],
+            onSet: (v) => { trunc[key] = v; commit("truncation", py(trunc)); },
+          })),
+        ] }] },
+      ...(solver.harmonics_count == null ? [] :
+        [{ type: "note", text: "Retained harmonics: " + solver.harmonics_count }]),
+    ] },
+    ...(driven ? [incidenceSection(config, commit)] : eigenSections(config, commit)),
+  ] };
+}
+
+function incidenceSection(config, commit) {
   const angleCell = (key) => {
     const theta = key === "incidence_theta";
     return { kind: "str", path: "rcwa." + key, value: _dispValue(config[key]),
@@ -342,59 +395,60 @@ export function RCWA_SCHEMA(solver, commit) {
         commit(key, py(angles.length === 1 ? angles[0] : angles));
       } };
   };
-
-  return { sections: [
-    { type: "section", key: "rcwa:general", title: "Periodic cell and wavelength", items: [
-      { type: "table",
-        cols: [{ label: "X", unit: "µm" }, { label: "Y", unit: "µm" }],
-        rows: [cellRow("center", "Center"), cellRow("l1", "L1"), cellRow("l2", "L2")] },
-      { type: "table",
-        cols: [{ label: "Wavelength", unit: "µm" }, { label: "Z range", unit: "µm" },
-               { label: "Z slice tolerance", unit: "nm" }],
-        rows: [{ cells: [
-          { kind: "str", path: "rcwa.wavelength", value: wavelengthText(config.wavelength),
-            hint: wavelengthHint,
-            validate: wavelengthError,
-            onSet: (s) => commit("wavelength", wavelengthLiteral(s)) },
-          { kind: "str", path: "rcwa.z_range", aria: "Z min, Z max (µm)",
-            placeholder: "Auto", value: _dispValue(config.z_range, FIELD_UNITS.len),
-            hint: "Enter Z min, Z max (e.g. -0.5, 0.5). Clear for the full structure with vacuum on both sides.",
-            validate: (s) => {
-              if (!s.trim()) return;
-              const z = lengthList(s);
-              if (z?.length !== 2) return "Enter Z min and Z max in µm, separated by a comma.";
-              if (z.every(Number.isFinite) && z[0] >= z[1]) return "Z min must be below Z max.";
-            },
-            onSet: (s) => commit("z_range", s.trim() ? py(lengthList(s)) : "None") },
-          { kind: "num", path: "rcwa.z_slice_tolerance", unit: "wl",
-            value: config.z_slice_tolerance, hint: "Z slices are generated from the geometry.",
-            onSet: (v) => commit("z_slice_tolerance", py(v)) },
-        ] }] },
-      { type: "note", text: "For a semi-infinite substrate, place Z min inside it." },
-    ] },
-    { type: "section", key: "rcwa:truncation", title: "Fourier truncation", items: [
-      { type: "table",
-        cols: [{ label: "Shape", w: 120 }, ...keys.map((key) => ({ label: key.toUpperCase() }))],
-        rows: [{ cells: [
-          { kind: "select", path: "rcwa.truncation.shape", options: ["Circular", "Rectangular"],
-            value: circular ? "Circular" : "Rectangular",
-            onPick: (shape) => commit("truncation", py(shape === "Circular"
-              ? { n: circularOrder() } : { n1: trunc.n, n2: trunc.n })) },
-          ...keys.map((key) => ({
-            kind: "num", path: "rcwa.truncation." + key, value: trunc[key],
-            onSet: (v) => { trunc[key] = v; commit("truncation", py(trunc)); },
-          })),
-        ] }] },
-      ...(solver.harmonics_count == null ? [] :
-        [{ type: "note", text: "Retained harmonics: " + solver.harmonics_count }]),
-    ] },
-    { type: "section", key: "rcwa:incidence", title: "Incidence", items: [
+  return { type: "section", key: "rcwa:incidence", title: "Incidence", items: [
       { type: "table",
         cols: [{ label: "Theta", unit: "°" }, { label: "Phi", unit: "°" }],
         rows: [{ cells: [angleCell("incidence_theta"), angleCell("incidence_phi")] }] },
       { type: "note", text: "Each theta is combined with every phi. Both s and p are computed." },
+    ] };
+}
+
+
+function eigenSections(config, commit) {
+  const kCell = (key) => ({
+    kind: "str", path: "eigen." + key, value: _dispValue(config[key]),
+    aria: key + " (rad/m)",
+    hint: Array.isArray(config[key]) ? config[key].length + " values · " + _dispValue(config[key])
+      : "Enter a fixed value or comma-separated coordinates in rad/m.",
+    validate: (s) => {
+      const axis = numberList(s);
+      if (!axis || axis.some(v => typeof v === "string" && (looksLikeBareUnit(v) || v.includes("["))))
+        return "Enter coordinates in rad/m or parameter expressions.";
+    },
+    onSet: (s) => {
+      const axis = numberList(s);
+      commit(key, py(axis.length === 1 ? axis[0] : axis));
+    },
+  });
+
+  const windowCell = (key, label) => ({
+    kind: "str", path: "eigen." + key, aria: label + " min, max (THz)",
+    // Keep nearby endpoints distinguishable even for a very narrow search.
+    value: _dispValue(config[key].map(v => typeof v === "number" ? FIELD_UNITS.freq.toUser(v) : v)),
+    hint: "Enter min, max in THz. For other units use brackets, e.g. 1[GHz]. Expressions use Hz.",
+    validate: (s) => {
+      const pair = quantityList(s, FIELD_UNITS.freq);
+      if (pair?.length !== 2) return "Enter min, max in THz, separated by a comma.";
+      if (key === "frequency_range" && pair.some(x => typeof x === "number" && x <= 0))
+        return "Frequency must be positive.";
+      if (pair.every(Number.isFinite) && pair[0] >= pair[1])
+        return "The minimum must be below the maximum.";
+    },
+    onSet: (s) => commit(key, py(quantityList(s, FIELD_UNITS.freq))),
+  });
+  return [
+    { type: "section", key: "eigen:path", title: "In-plane wavevector", items: [
+      { type: "table", cols: [{ label: "Coordinates", unit: "rad/m" }],
+        rows: ["kx", "ky"].map(key => ({ label: key, cells: [kCell(key)] })) },
+      { type: "note", text: "Pair kx and ky by position. Use one number to keep a component fixed." },
     ] },
-  ] };
+    { type: "section", key: "eigen:window", title: "Search window", items: [
+      { type: "table", cols: [{ label: "Frequency min, max", unit: "THz" },
+                               { label: "Decay min, max", unit: "THz" }],
+        rows: [{ cells: [windowCell("frequency_range", "Frequency"), windowCell("decay_range", "Decay")] }] },
+      { type: "note", text: "Positive decay means loss. Negative decay means gain." },
+    ] },
+  ];
 }
 
 // 与 fdtd 同一副面板：节 → 题目 → 控件/表；范围 = center/size 原生对
@@ -577,19 +631,21 @@ function wavelengthText(v) {
   if (typeof v === "number") return (v * 1e6).toPrecision(6);
   return "";
 }
-function lengthList(s) {
+function lengthList(s) { return quantityList(s, FIELD_UNITS.len); }
+function quantityList(s, unit) {
   const values = numberList(s);
   if (!values) return null;
   for (let i = 0; i < values.length; i++) {
     const v = values[i];
     if (typeof v === "number") {
-      values[i] = FIELD_UNITS.len.toSI(v);
+      values[i] = unit.toSI(v);
     } else {
       if (looksLikeBareUnit(v)) return null;
-      const length = parseSuffixed(v);
-      if (Number.isNaN(length)) continue;  // Expression in SI, resolved by the SDK.
-      if (!/m\s*\]$/i.test(v)) return null;
-      values[i] = length;
+      const value = parseSuffixed(v);
+      if (Number.isNaN(value)) continue;  // Expression in SI, resolved by the SDK.
+      const matches = unit === FIELD_UNITS.len ? /m\s*\]$/i : /hz\s*\]$/i;
+      if (!matches.test(v)) return null;
+      values[i] = value;
     }
     if (!Number.isFinite(values[i])) return null;
   }
@@ -898,13 +954,18 @@ export function SOURCE_SCHEMA(cfg, commit, s, addr) {
           { kind: "num", path: "source.psi", value: s.psi,
             onSet: (v) => commit("psi", py(v)) },
         ] }] },
+      { type: "row", label: "Reference index",
+        controls: [{ kind: "num", path: "source.reference_index", value: s.reference_index,
+          hint: "Leave blank to use the material on a uniform isotropic plane. Other planes default to vacuum with a warning. A positive index selects a nondispersive, nonmagnetic medium.",
+          onSet: (v) => commit("reference_index", py(v)),
+          onClear: () => commit("reference_index", "None") }] },
     ];
     // gaussian_beam = plane_wave 全套 + radius（wire 继承 PlaneWaveSpec）；
     if (s.type === "gaussian_beam") {
       general.splice(2, 0, { type: "row", label: "Radius",
         controls: [{ kind: "num", path: "source.radius", value: s.radius,
           unit: "len",
-          hint: "transverse 1/e² aperture, w ≈ 0.47·radius; default = 2 µm",
+          hint: "3σ cutoff of the target field (default 2 µm). Nominal 1/e² intensity radius ≈ 0.47 × radius. Diffraction can change the spot size.",
           onSet: (v) => commit("radius", py(v)) }] });
     }
   }
@@ -1038,7 +1099,7 @@ export const FormPanel = {
     const panel = {
       domain: "domain", mesh: "mesh", materials: "materials",
       geometry: "geometry", source: "source", monitor: "monitor", port: "port",
-      mode: "mode", rcwa: "rcwa",
+      mode: "mode", rcwa: "rcwa", eigen: "eigen",
     }[this.current];
     if (!panel) return;
 
@@ -1048,7 +1109,8 @@ export const FormPanel = {
     switch (this.current) {
       case "domain": this._domain(body); break;
       case "mode":
-      case "rcwa": this._solver(body); break;
+      case "rcwa":
+      case "eigen": this._solver(body); break;
       case "mesh": this._mesh(body); break;
       case "materials": this._materials(body); break;
       case "geometry": this._geometry(body); break;
@@ -1304,7 +1366,7 @@ export const FormPanel = {
     const sv = (this.cfg.solvers || []).find((s) => s.id === this.only && s.kind === this.current);
     if (!sv) return;
     const wrap = el("div", "pane-body");
-    const schema = sv.kind === "mode" ? MODE_SCHEMA : RCWA_SCHEMA;
+    const schema = sv.kind === "mode" ? MODE_SCHEMA : PERIODIC_SCHEMA;
     this.renderPage(schema(sv, setVia(JSON.stringify(sv.name))), wrap);
     const head = this._objHead("solver_" + sv.kind, sv.name);
     const plot = this._plotBtn(sv.kind, sv.name, sv.name);

@@ -113,7 +113,7 @@ def _stage_point(env, model, cfg, jid, doc):
     doc_cfg = {"model": cfg.get("model") or {},
                "solvers": [{"name": kind, "kind": kind, "id": 1,
                             "config": cfg.get("config") or {}}]}
-    if kind == "rcwa":
+    if kind in ("rcwa", "eigen"):
         # cfg already contains the point's resolved geometry and wire cuts.
         # Keep the declared name and editable controls in the point document.
         doc_cfg["solvers"] = model.to_document()["solvers"][:1]

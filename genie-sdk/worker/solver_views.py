@@ -119,3 +119,20 @@ def mode_view(sweep, selection, *, field, axes, slices, component):
         "neff": [[float(n.real), float(n.imag)] for n in result.neff],
     }
     return view
+
+
+def eigen_view(sweep, selection, *, field, axes, slices, component):
+    """Send only the selected values and their path boundaries, without the port fields."""
+    columns = {"frequency": sweep.frequency.real, "decay": -sweep.frequency.imag,
+               "q_factor": sweep.q_factor}
+    field = field or "frequency"
+    if field not in columns:
+        raise ValueError(f"Unknown EIGEN quantity {field!r}")
+    k = len(sweep.kx)
+    return {"fields": [{"name": key} for key in columns], "field": field,
+            "complex": False, "axes": ["k"], "dims": ["k"], "coords": {"k": list(range(k))},
+            "sizes": {"k": k}, "units": {"k": ""}, "slices": {}, "stride": {},
+            "values": [float(x) if math.isfinite(x) else None for x in columns[field]],
+            "eigen": {"kx": sweep.kx.tolist(), "ky": sweep.ky.tolist(),
+                      "mode_offsets": sweep.mode_offsets.tolist(),
+                      "linewidth_status": sweep.linewidth_status.tolist()}}

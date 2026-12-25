@@ -50,6 +50,8 @@
       aria-selected="false" aria-controls="page-mode" tabindex="-1">MODE</button>
     <button class="app-tab" id="tab-rcwa" type="button" role="tab" data-page="rcwa"
       aria-selected="false" aria-controls="page-rcwa" tabindex="-1">RCWA</button>
+    <button class="app-tab" id="tab-eigen" type="button" role="tab" data-page="eigen"
+      aria-selected="false" aria-controls="page-eigen" tabindex="-1">EIGEN</button>
   </nav>
 
   <!-- 登录 / 账号对话框：由 modules/boot.js 的 connDialog 动态构建（登录态只认 host，浏览器不持 token） -->
@@ -151,6 +153,13 @@
         <div class="tb-box tb-run-box" id="tb-rcwa-run-box">
           <span class="tb-box-title">Simulation</span>
           <div class="tb-box-btns" id="tb-rcwa-run-btns"></div>
+        </div>
+      </div>
+      <div class="obj-toolbar tb-page" id="page-eigen" role="tabpanel"
+           aria-labelledby="tab-eigen" hidden>
+        <div class="tb-box tb-run-box" id="tb-eigen-run-box">
+          <span class="tb-box-title">Simulation</span>
+          <div class="tb-box-btns" id="tb-eigen-run-btns"></div>
         </div>
       </div>
 

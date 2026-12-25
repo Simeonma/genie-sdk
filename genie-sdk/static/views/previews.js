@@ -19,6 +19,8 @@ export const ICON_SRC = Object.fromEntries([
   "view_fit", "view_section", "view_xray", "ellipse_z",
 ].map((key) => [key, PNG(key === "ellipse_z" ? "cylinder" : key)]));
 
+ICON_SRC.solver_eigen = ICON_SRC.solver_mode;
+
 /* 还没有成品素材、继续用内联 SVG 的 key */
 export const PREVIEW_PATHS = {
   solver_rcwa: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="28" height="28"><path fill="#4e5f75" d="M3 22h3v4h3v-4h4v4h6v-4h4v4h3v-4h3v7H3z"/><path fill="none" stroke="#1f62b0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" d="M16 22V4m-3 3 3-3 3 3M16 22 4 10m0 5v-5h5m7 12 12-12m-5 0h5v5"/></svg>',

@@ -127,6 +127,7 @@ def _eval_slot(expr: str, path, env, expr_at) -> float:
 def resolve_parameters_detailed(raw: dict, *, for_view=False) -> tuple[dict, dict]:
     'The internal form of resolve_parameters: additionally returns {path-segment tuple: original expression text} (used by the second stage of the two-stage …'
     from genie_protocol._wire import Range2, _CONFIG_OF
+    from ..model.draft import PERIODIC_DRAFTS
 
     out = copy.deepcopy(raw)
     expr_at: dict = {}
@@ -152,7 +153,7 @@ def resolve_parameters_detailed(raw: dict, *, for_view=False) -> tuple[dict, dic
                                        ["config"], table, expr_at)
     _resolve_value(SimConfig, out, [], table, expr_at)
     conf = out.get("config")
-    if solver == "rcwa" and isinstance(conf, dict) and "truncation" in conf:
+    if solver in PERIODIC_DRAFTS and isinstance(conf, dict) and "truncation" in conf:
         # Sweep substitutions can change both the body and the partition.
         # Resolve the authoring fields here, before discarding them on submission.
         orders = _resolve_value(dict[str, int], conf["truncation"],
@@ -165,7 +166,7 @@ def resolve_parameters_detailed(raw: dict, *, for_view=False) -> tuple[dict, dic
         if for_view:
             conf.update(truncation=orders, z_slice_tolerance=tol)
         else:
-            from ..model.rcwa import z_cuts
+            from ..model.periodic import z_cuts
             del conf["truncation"], conf["z_slice_tolerance"]
             conf.update(orders)
             conf["z_cuts"] = z_cuts(model.get("geometry"), tol, conf.pop("z_range", None))

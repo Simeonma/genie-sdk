@@ -150,6 +150,24 @@ result has `.time` / `.fields`, an index monitor's has `.eps` / `.mu`
 once those monitors exist in your model (the minimal script only has
 `tr`).
 
+An index monitor samples `eps` and `mu` at staggered Yee positions.
+The two point clouds can have different lengths. Use each quantity's own
+coordinates, in metres, even for a point monitor.
+
+```python
+ix = genie.get("fdtd.ix", "result")
+for key in ix.comps():
+    values = ix.fields[key]
+    xyz = ix.coords(key)
+    print(key, values[0], xyz["x"][0], xyz["y"][0], xyz["z"][0])
+```
+
+Each value and its three coordinates share one sample index. The
+`cell` axis in plots gives the sample number. An unrequested quantity
+has a `None` attribute and is omitted from `.fields` and `.comps()`.
+Asking for its coordinates raises `ValueError`. Rerun older jobs to read
+index monitors stored with shared coordinates.
+
 Result members per object kind are tabulated in §5.3; the return
 objects in §5.4. Reading before anything ran — or after a new
 submission invalidated the old batch — says so in one plain sentence.
@@ -194,9 +212,11 @@ expansion or reference run is required.
   Waves crossing in opposite directions contribute with opposite signs.
 - With a single plane wave, Gaussian beam or mode source, `r.source_flux`
   is the incident spectrum in J/Hz, positive along the launch direction.
-  `r.transmission` divides the net flux by this incident spectrum. A
-  reflection on the same plane also affects this ratio. For separate
-  incident and outgoing waves use modal ports (§4.5.1).
+  For a plane wave or beam it describes the prescribed wave in the
+  reference medium (§4.6). `r.transmission` divides the measured net
+  flux by this incident spectrum. A reflection on the same plane also
+  affects this ratio. For separate incident and outgoing waves use modal
+  ports (§4.5.1).
 - `r.valid` marks the usable frequencies. The transmission array masks
   rows with an unresolved incident spectrum or incomplete recording.
   The incident power must exceed about 1.19 × 10⁻⁷ of its peak across
@@ -488,8 +508,14 @@ e = genie.get("fdtd.tr", "expansion")   # .amplitudes, .powers,
 ```
 
 Use a plane (one zero size, with `None` spanning the full domain) and
-record all six fields. A center expansion needs an odd sample count.
-Use `freq="all"` to expand each sample. A standalone mode solve, an inline
+record all six fields. A monitor can record 0 Hz. With `freq="center"`,
+use an odd sample count. Only the positive center frequency is expanded.
+With `freq="all"`, every sample needs a finite wavelength, so
+`freq_center - freq_bw/2` must be strictly positive. For example, a
+three-point band from 0 to 600 THz allows a center expansion at 300 THz.
+Narrow the band to expand all three samples.
+
+A standalone mode solve, an inline
 expansion and a mode source use PEC on omitted transverse edges. A reference
 takes its settings from the named mode solver. Set periodic edges explicitly
 when reproducing an older periodic mode-source calculation.
@@ -513,6 +539,19 @@ Time and frequency results keep the original Yee samples and component
 coordinates. The plain monitor's `.flux` (§3.4.1) has units J/Hz. A mode
 expansion with `.source_norm` reports `.flux` divided by that normalization
 in the solver's raw DFT convention. Use the plain monitor for SI spectra.
+
+For one face source, `e.flux` is the signed transmission at the selected
+frequencies. The expansion uses the same validity test as the plane monitor,
+including the full recorded band and the source carrier when you request
+only the center frequency. Read `e.valid` for the per-frequency mask.
+Invalid rows are masked in `.amplitudes`, `.powers`, `.residual` and `.flux`.
+The source denominator, mode indices and power shares remain available.
+A zero in a valid row is a measured zero.
+
+`e.attrs["source_kind"]` identifies the excitation. For a single dipole,
+`radiation` denotes a diagnostic scale. For multiple sources or a port
+excitation the expansion retains raw projections, with `source_norm` and
+`valid` both `None`. Read the port result for scattering coefficients.
 
 For net flux and mode expansion, the solver uses the grid edge selected
 along the plane normal (`e.attrs["plane_position"]` in meters). It keeps
@@ -650,10 +689,47 @@ change the field strength. Use a phase shift of π for a sign flip.
 Only soft sources use `amplitude`. Old amplitude values on plane, beam and
 mode sources have no general conversion to watts. Specify the intended power.
 
-A plane wave with one null size slot
-propagates along that axis. Specify `propagation_axis` for other orientations
-when the aperture leaves the normal ambiguous (default `"z"`). A soft source
-accepts three real components or three complex `[real, imaginary]` pairs.
+Plane waves and Gaussian beams each have an optional `reference_index`.
+The reference medium sets the incident E and H fields, their power
+normalization and the Bloch wavevector when `from_source=True`. It leaves
+the model materials unchanged.
+
+- Leave the field blank (`None`) to use the material on a uniform isotropic
+  source plane, including its dispersion. On a nonuniform or anisotropic
+  plane the solver uses vacuum. At job completion, the terminal identifies
+  the job and source that used this fallback, including each sweep point.
+  The warning leaves the job status unchanged.
+- Set a finite positive index `n` to prescribe a nondispersive, nonmagnetic
+  medium with εᵣ = n² and μᵣ = 1. For example, `reference_index=1` always
+  selects vacuum, even inside glass.
+
+```python
+genie.set("fdtd.src", reference_index=1.5)
+genie.set("fdtd.src", reference_index=None)  # restore automatic selection
+```
+
+A mismatch with the modeled cross section can generate backward waves.
+Use a mode source to excite a particular eigenmode of the actual section.
+For example, launch along +z in a 2 µm wide window centered at x = 0.2 µm.
+The window spans the full y axis.
+
+```python
+genie.fdtd.add_source(name="launch", type="mode")
+genie.set("fdtd.launch", propagation_axis="z",
+          center=(0.2e-6, 0., 0.), size=(2e-6, None, 0.))
+```
+
+The solver selects whole Yee cells by their centers and solves the mode
+on those grid edges. Omit `size` for the full section. The mode boundary
+conditions apply only to the mode solve. The device has no new walls at
+the window edges. Leave enough room for the field to decay there to limit
+diffraction. Specify `propagation_axis` explicitly when one axis spans
+the full section.
+
+For a plane wave with one null size slot, that axis is the plane normal.
+Specify `propagation_axis` when the aperture leaves the normal ambiguous
+(default `"z"`). A soft source accepts three real components or three
+complex `[real, imaginary]` pairs.
 
 Whether a given source or monitor follows the global settings is **its own
 field** (`use_global`), not a list on the global settings:
@@ -761,9 +837,12 @@ genie.set("rcwa", z_range=(-500e-9, 500e-9), wavelength=[2.1e-6, 2.2e-6, 2.3e-6]
   infinity. A solid ending at the plane from inside stays finite.
   An uncovered face gives vacuum. At an overlap the highest priority
   wins, with the later structure winning ties. Each exterior must be
-  uniform over the whole cell, isotropic, lossless and nonmagnetic,
-  with positive permittivity at every wavelength. If the solver cannot
-  establish this, move the plane into a uniform region.
+  uniform over the whole cell, isotropic and lossless. Both relative
+  permittivity and relative permeability must be positive at every
+  wavelength. Magnetic media are supported. Set `mu` on the material.
+  If a face fails these checks, Studio identifies the superstrate
+  (top) or substrate (bottom). Check the material or move the
+  corresponding plane into a uniform region.
 - Moving a plane within its uniform medium changes the propagation
   phase. Use the same reference planes when comparing Jones matrices.
 - `center` sets the cell centre, with z fixed at zero. The vectors can
@@ -810,6 +889,10 @@ genie.set("rcwa", z_range=(-500e-9, 500e-9), wavelength=[2.1e-6, 2.2e-6, 2.3e-6]
   and have zero normal power, undefined outgoing angles and undefined
   `jones_xy`. Phases use exp(−iωt), the cell centre in xy, the top face
   for reflection and the bottom face for transmission.
+- Jones amplitudes describe the electric field. Power uses the normal
+  energy flux, proportional to Re(kz)/μ for a unit field. The SDK
+  includes the incident-to-transmitted permeability ratio when
+  computing transmission for any polarization.
 
 To scan the two angles independently, you can also pass NumPy arrays.
 For example, before running, use `genie.set("rcwa", incidence_theta=np.linspace(0, 20, 11), incidence_phi=np.arange(0, 91, 15))`
@@ -879,13 +962,69 @@ orders differ, select a common order in an analysis before stacking.
 For a named instance use the same name in `run_rcwa("probe")` and
 `get("probe", "result")`.
 
+### 4.10 EIGEN for periodic slabs
+
+Use EIGEN to find outgoing modes without an incident wave. In a new
+document, this example scans seven wavevectors through the Γ point
+for a film on a substrate. The lower reference plane touches the
+substrate. Both in-plane directions are periodic and z is open.
+
+```python
+genie.add_solver(name="bands", type="eigen")
+genie.add_material(name="core", type="const")
+genie.set("material.core", eps=9.0)
+genie.add_material(name="base", type="const")
+genie.set("material.base", eps=4.0)
+genie.add_geometry(name="film", type="box")
+genie.set("geometry.film", material="core", center=(0, 0, 0),
+          size=(1e-6, 1e-6, 500e-9))
+genie.add_geometry(name="support", type="box")
+genie.set("geometry.support", material="base", center=(0, 0, -500e-9),
+          size=(1e-6, 1e-6, 500e-9))
+genie.set("bands", l1=(400e-9, 0), l2=(0, 400e-9),
+          z_range=(-250e-9, 250e-9), truncation={"n": 1},
+          kx=[-1.38e6, -8.2e5, -4.4e5, 0, 4.4e5, 8.2e5, 1.38e6], ky=0,
+          frequency_range=(93e12, 106e12), decay_range=(30e12, 42e12))
+genie.save("film.gensim")
+jid = genie.run_eigen("bands")
+s = genie.get("bands", "result")
+for x, y, point in zip(s.kx, s.ky, s.results):
+    print(x, y, point.frequency, point.q_factor)
+```
+
+- Cell vectors, z limits, slicing tolerance and truncation follow §4.9.
+  Use a uniform exterior on each side. EIGEN checks both media across the
+  complex search window. A material pole or an unsupported exterior can
+  invalidate the window.
+- Enter laboratory `kx` and `ky` in **rad/m**. Equal-length vectors pair
+  by position. A scalar stays fixed along the path. Repeated points keep
+  their original positions. The default is (0, 0).
+- Both ranges are increasing pairs in **Hz**. The complex frequency is
+  `frequency − i decay`. Positive decay describes loss. The default window
+  is 180–220 THz in frequency and 0–10 THz in decay. Studio displays THz.
+- `s.results[i]` contains the modes found at point `i`. An empty window
+  returns zero modes. A failed search reports an error. Each mode has a
+  complex `frequency`, a frequency `uncertainty` in Hz, a `q_factor` and a
+  `linewidth_status` of `decaying`, `growing` or `unresolved`. Only a resolved
+  decaying mode has a numerical Q. An unresolved linewidth does not prove a BIC.
+- `point.field` contains normalized tangential electric-field coefficients,
+  indexed by local mode, bottom/top, x/y and Fourier order (`s.orders`).
+  Each eigenfield has an arbitrary global phase. Point indices start at zero.
+  `s.mode_count` counts modes at each k. The packed arrays such as
+  `s.frequency` use the slices `s.mode_offsets[i]:s.mode_offsets[i+1]`.
+- Use **Plot** on the solver to inspect frequency, decay or Q by path
+  index. Modes can cross or leave the window. Their local order does not
+  identify a band. In analysis outputs and parameter sweeps, mode rows
+  are padded with NaN to a common width. Use `mode_count` to identify the
+  valid rows. A completely empty scan keeps its path and counts.
+
 ## 5. Reference
 
 ### 5.1 Addresses
 
 ```
 <family>.<name>       top-level objects
-fdtd / mode / rcwa    a solver itself
+fdtd / mode / rcwa / eigen    a solver itself
 <solver>.<name>       the solver's children (sources, monitors, ports, meshes
                       — one shared namespace per solver)
 global_source / global_monitor    document-level singletons
@@ -912,7 +1051,7 @@ global_source / global_monitor    document-level singletons
 | `add_analysis(name=None)` | — (None → auto-numbered) |
 | `add_structure(name=None)` | — (None → auto-numbered; script + inputs via `set`) |
 | `add_sweep(name)` | — |
-| `add_solver(name=None, type=None)` | fdtd \| mode \| rcwa |
+| `add_solver(name=None, type=None)` | fdtd \| mode \| rcwa \| eigen |
 | `<solver>.add_source(name, type)` | plane_wave \| soft_source \| gaussian_beam \| mode |
 | `<solver>.add_monitor(name, type)` | time \| freq \| index |
 | `<solver>.add_port(name)` | FDTD modal port (§4.5.1) |
@@ -922,7 +1061,8 @@ global_source / global_monitor    document-level singletons
 
 | object | members |
 |---|---|
-| monitor | `result` (whole object); `expansion` (if mode expansion was set); field components (`Ex`…`Hz`, `eps`, `mu`); axes (`freqs`, `time`, `x`, `y`, `z`); scalar facts (`n_freqs`, `n_samples`, `shape`). Frequency planes can also provide `flux`, `plane_attrs`, `source_flux`, `transmission` and `valid` (§3.4.1) |
+| monitor | `result` (whole object); `expansion` (if mode expansion was set); field components (`Ex`…`Hz`, `eps`, `mu`); time and frequency monitor axes (`freqs`, `time`, `x`, `y`, `z`); scalar facts (`n_freqs`, `n_samples`, `shape`). Frequency planes can also provide `flux`, `plane_attrs`, `source_flux`, `transmission` and `valid` (§3.4.1) |
+| EIGEN solver | `result` → EigenSweep (§4.10) |
 | RCWA solver | `result` → RcwaResult (§4.9) |
 | mode solver | `modes` → the ModeSweepResult container |
 | modal port | `result` → PortResult, or any of its fields listed below |
@@ -936,11 +1076,12 @@ Config fields answer first; a miss on both tables lists both menus.
 |---|---|
 | freq result (`get(mon, "result")`) | `.freqs`, `.fields {component: **true dims** `(n_f, *spatial)`}`, `.dims {component: [axis, ...]}`, `.coords(comp) {axis: exact Yee values}`, `.units`, `.x/.y/.z` (nominal, first component), `.shape` ("point"/"line"/"surface"/"volume"), `.n_freqs`, `.n_positions`. For a measured plane, `.flux` and `.plane_attrs`. With one face source, `.source_flux`, masked `.transmission` and `.valid` |
 | time result | `.time` (electric reference in s), `.fields` (true dims `(n_t, *spatial)`), `.dims`, `.coords(comp)`, `.units`, `.n_samples`, `.x/.y/.z`, `.shape` |
-| index result | `.eps`, `.mu` (per-cell), `.x/.y/.z` per-cell coordinates, `.comps()` |
+| index result | `.eps`, `.mu` (one-dimensional samples), `.coords("eps")` or `.coords("mu")` (per-sample x, y, z), `.comps()`, `.shape` (requested geometry) |
+| `EigenSweep` | `.kx`, `.ky`, `.results`, `.mode_count`, `.frequency`, `.q_factor`, `.linewidth_status`, `.field`, `.uncertainty`, `.orders`, `.contour_points` (§4.10) |
 | `RcwaResult` (`get("rcwa", "result")`) | `.wavelengths`, `.incidence_theta`, `.incidence_phi`, `.domain`, `.z_cuts`, `.layer_thickness`, `.orders`, `.R`, `.T`, `.A`, `.R_orders`, `.T_orders`, `.order(m, n)`, `.polarization(...)`, `.reflection`, `.transmission` (§4.9) |
 | `ModeSweepResult` (`get(mode, "modes")`) | `.wavelengths`, `.n_lambdas`, `.sorted_by`, `len`/`[i]`/iterate → per-λ entries |
 | per-λ mode entry | `.neff (n,)`, `.fields {component: (n, N1, N2)}` (delivery frame, unit-power), `.coords`, `.wavelength`, `.modes[i]` (one mode: `.neff` scalar, `.fields`), `.delivery` / `.cross_section` (frames with edges + transform) |
-| `ModeExpansionResult` (`get(mon, "expansion")`) | `.freqs`, `.wavelengths`, `.neff`, `.amplitudes`, `.powers`, `.fractions`, `.residual`, `.flux`, `.source_norm`, `.attrs` |
+| `ModeExpansionResult` (`get(mon, "expansion")`) | `.freqs`, `.wavelengths`, `.neff`, `.amplitudes`, `.powers`, `.fractions`, `.residual`, `.flux`, `.source_norm`, `.valid`, `.attrs` |
 | `PortResult` (`get(port, "result")`) | `.freqs`, `.neff`, `.a`, `.b`, `.s`, `.valid`, `.flux`, `.residual`, `.input_port`, `.input_mode`, `.attrs` |
 | analysis output (`get(analysis, "output")`) | the `Dataset`: `.fields {quantity: array}`, `.dims {quantity: [axis, ...]}`, `.coords(quantity) {axis: values}`, `.units` — the same surface as a monitor result |
 
@@ -1010,6 +1151,7 @@ reaches the package if you truly need the core.)
 | `import_material(name, rows, mode="iso", wl_unit="um")` | create a **user library** entry from n-k rows (the Studio New-material door); wavelengths in `nm` or `um` |
 | `fit_material(name)` | fit a library material now (also lazy on run) → per-axis report |
 | `get(material, "fit")` | the material card's plot data (raw + fitted curves + report); never fits |
+| `run_eigen(name="eigen")` | search a periodic slab for outgoing modes on CPU (§4.10) |
 | `run_rcwa(name="rcwa")` | run a periodic cell on CPU and save its result (§4.9) |
 | `run_fdtd(n_gpu, auto_grid)` / `build_fdtd(n_gpu, auto_grid)` / `run_mode(name, n_gpu)` | run (build = measurement, kept on the run history; `auto_grid=True` plans the spacing tables first) |
 | `run_sweep(name, points=None)` | run a defined sweep → handle; `points=[i, …]` re-runs only those points from their own documents |
