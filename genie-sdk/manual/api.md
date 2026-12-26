@@ -984,12 +984,14 @@ genie.set("geometry.support", material="base", center=(0, 0, -500e-9),
 genie.set("bands", l1=(400e-9, 0), l2=(0, 400e-9),
           z_range=(-250e-9, 250e-9), truncation={"n": 1},
           kx=[-1.38e6, -8.2e5, -4.4e5, 0, 4.4e5, 8.2e5, 1.38e6], ky=0,
-          frequency_range=(93e12, 106e12), decay_range=(30e12, 42e12))
+          frequency_range=(93e12, 106e12), decay_range=(30e12, 42e12),
+          integration_points=256)
 genie.save("film.gensim")
 jid = genie.run_eigen("bands")
 s = genie.get("bands", "result")
 for x, y, point in zip(s.kx, s.ky, s.results):
     print(x, y, point.frequency, point.q_factor)
+    print(point.contour_points, point.verification_points, point.frequency_drift)
 ```
 
 - Cell vectors, z limits, slicing tolerance and truncation follow §4.9.
@@ -1002,6 +1004,22 @@ for x, y, point in zip(s.kx, s.ky, s.results):
 - Both ranges are increasing pairs in **Hz**. The complex frequency is
   `frequency − i decay`. Positive decay describes loss. The default window
   is 180–220 THz in frequency and 0–10 THz in decay. Studio displays THz.
+- `integration_points` is an integer of at least 32 (default 256). Each
+  distinct wavevector gets this many samples across the entire rectangular
+  contour, including both sides of diffraction branch cuts. The solver
+  keeps this count fixed. Increase it if the contour has too many segments
+  or the modes are poorly resolved.
+- `point.contour_points` counts global samples. `point.verification_points`
+  counts the extra samples on local circles. Each circle uses eight points.
+  Degenerate modes can share a circle and rejected candidates also cost
+  samples. For example, 256 global points and six circles cost 304 solves.
+- `point.frequency_drift` has one row per mode. The three columns give
+  absolute differences in complex frequency (Hz) between the full contour
+  estimate and estimates from subsets of size `N // 2`, `N // 4` and
+  `N // 8`, where `N = point.contour_points`. These checks reuse sampled
+  fields. NaN indicates no usable match. Small changes suggest numerical
+  stability but cannot establish that all modes were found. Earlier archives
+  without these diagnostics return `None` for both new fields.
 - `s.results[i]` contains the modes found at point `i`. An empty window
   returns zero modes. A failed search reports an error. Each mode has a
   complex `frequency`, a frequency `uncertainty` in Hz, a `q_factor` and a
@@ -1012,11 +1030,93 @@ for x, y, point in zip(s.kx, s.ky, s.results):
   Each eigenfield has an arbitrary global phase. Point indices start at zero.
   `s.mode_count` counts modes at each k. The packed arrays such as
   `s.frequency` use the slices `s.mode_offsets[i]:s.mode_offsets[i+1]`.
-- Use **Plot** on the solver to inspect frequency, decay or Q by path
-  index. Modes can cross or leave the window. Their local order does not
-  identify a band. In analysis outputs and parameter sweeps, mode rows
-  are padded with NaN to a common width. Use `mode_count` to identify the
-  valid rows. A completely empty scan keeps its path and counts.
+- Open **Plot** on the solver to inspect frequency, decay or Q by path
+  index. **Points** shows the raw modes. Choose **Tracked bands** to
+  connect unique matches between adjacent points. Hover over **K point**
+  for sample counts and **Local mode** for frequency drift. A missing value or
+  ambiguous match breaks the line. Degenerate groups stay as points.
+- In analysis outputs and parameter sweeps, mode rows are padded with NaN
+  to a common width. Use `mode_count` to identify the valid rows. A
+  completely empty scan keeps its path and counts.
+
+**Tracking bands**
+
+```python
+ids = s.track_bands()
+for i, point in enumerate(s.results):
+    a, b = s.mode_offsets[i:i+2]
+    print(i, ids[a:b], point.frequency)
+```
+
+Each entry of `ids` labels the corresponding mode in `s.frequency`.
+IDs start at zero and identify continuous segments along this scan.
+Overlapping frequency uncertainties form a group with one ID. A zero
+field or a group with too few independent fields gets −1.
+
+Tracking compares the complex fields on both faces across all orders.
+Each direction in a group must project more than half its squared norm
+onto the matching group, with a unique candidate in both directions.
+By default, frequency and decay can each change by up to half their
+respective search widths. Use `s.track_bands(max_step=2e12)` to limit the
+distance in the complex frequency plane to 2 THz instead. Repeated
+adjacent wavevectors require equal frequencies.
+
+Field overlap is a guide. Different modes can have similar fields on the
+two faces. Sample more k points near a crossing to check the assignment.
+
+### 4.11 DGTD for three-dimensional time-domain fields
+
+Declare a DGTD solver to evolve Maxwell fields on discontinuous elements.
+Each element has its own field polynomial. Adjacent elements exchange the
+tangential electric and magnetic traces through a numerical flux.
+Geometry, materials and coordinate frames belong to the shared model.
+Each solver owns its domain, sources, refinements, monitors and ports.
+
+This empty-cell example measures a normally incident pulse in vacuum.
+The two transverse directions are periodic. The two outer layers along
+the propagation axis absorb outgoing waves. All three transmission
+samples should be close to one.
+
+```python
+genie.add_solver("dgtd")
+wall = {a + side: {"kind": "periodic"} for a in "xy" for side in ("_min", "_max")}
+for side in ("z_min", "z_max"):
+    wall[side] = {"kind": "pml", "layers": 6, "reflection": 1e-6}
+genie.set("dgtd", element="hex", degree=4, flux="upwind", precision="single",
+          size=(0.5e-6, 0.5e-6, 4e-6), dx=0.25e-6, boundary=wall,
+          total_time=140e-15, auto_shutoff=0.0, cfl=0.85)
+genie.dgtd.add_source("incident", "plane_wave")
+genie.set("dgtd.incident", center=(0, 0, -1e-6), propagation_axis="z",
+          freq_center=2e14, freq_bw=6e13, power=1.0)
+genie.dgtd.add_monitor("out", "freq")
+genie.set("dgtd.out", center=(0, 0, 1e-6), size=(None, None, 0),
+          field="all", freq_center=2e14, freq_bw=2e13, freq_n=3)
+job = genie.run_dgtd(n_gpu=1)
+print(genie.get("dgtd.out", "transmission"))
+```
+
+| Setting | Choices | Meaning |
+|---|---|---|
+| `element` | `"hex"` (default), `"tet"` | Aligned hexahedra or a geometry-conforming tetrahedral mesh. The latter needs Netgen on the compute node. |
+| `degree` | 1–6 for hex, 1–4 for tet, default 3 | Polynomial degree within an element. Raising the degree increases the work per element and reduces the stable time step. |
+| `flux` | `"upwind"` (default), `"central"` | Upwind damps jumps in the tangential fields. Tetrahedra at absorbing layers retain interface damping with either choice. |
+| `precision` | `"single"` (default), `"double"` | Precision of the GPU field state. Frequency monitors accumulate in complex double precision. |
+
+Set `dx`, `dy`, `dz` or spacing tables in metres of **element size**.
+The mesh object can reduce the element size in several regions. Hex
+refinements extend along each affected coordinate plane. Tetrahedral
+refinements are local. Use tet for a rotated or curved interface where
+the centre classification of hex elements would introduce staircasing.
+Both meshes use a global time step. A tiny sliver can dominate runtime.
+
+Use `genie.build_dgtd(auto_grid=True)` to preview a wavelength-based
+mesh and store the editable spacing tables. Use `genie.run_dgtd(auto_grid=True)`
+to plan and solve in one job. To select a named instance use
+`genie.run_dgtd(name="guide")`. Use the same monitor and port reads as
+in §§3.4 and 4.5.1. Electric and magnetic DG fields share sample times.
+For a straight port, leave space for an interior source face behind
+the reference plane. Test convergence by varying mesh size, degree,
+absorbing thickness and observation time.
 
 ## 5. Reference
 
@@ -1024,7 +1124,7 @@ for x, y, point in zip(s.kx, s.ky, s.results):
 
 ```
 <family>.<name>       top-level objects
-fdtd / mode / rcwa / eigen    a solver itself
+fdtd / dgtd / mode / rcwa / eigen    a solver itself
 <solver>.<name>       the solver's children (sources, monitors, ports, meshes
                       — one shared namespace per solver)
 global_source / global_monitor    document-level singletons
@@ -1051,10 +1151,10 @@ global_source / global_monitor    document-level singletons
 | `add_analysis(name=None)` | — (None → auto-numbered) |
 | `add_structure(name=None)` | — (None → auto-numbered; script + inputs via `set`) |
 | `add_sweep(name)` | — |
-| `add_solver(name=None, type=None)` | fdtd \| mode \| rcwa \| eigen |
+| `add_solver(name=None, type=None)` | fdtd \| dgtd \| mode \| rcwa \| eigen |
 | `<solver>.add_source(name, type)` | plane_wave \| soft_source \| gaussian_beam \| mode |
 | `<solver>.add_monitor(name, type)` | time \| freq \| index |
-| `<solver>.add_port(name)` | FDTD modal port (§4.5.1) |
+| `<solver>.add_port(name)` | FDTD or DGTD modal port (§4.5.1) |
 | `<solver>.add_mesh(name)` | — |
 
 ### 5.3 Result members (the second table of `get`)
@@ -1077,7 +1177,7 @@ Config fields answer first; a miss on both tables lists both menus.
 | freq result (`get(mon, "result")`) | `.freqs`, `.fields {component: **true dims** `(n_f, *spatial)`}`, `.dims {component: [axis, ...]}`, `.coords(comp) {axis: exact Yee values}`, `.units`, `.x/.y/.z` (nominal, first component), `.shape` ("point"/"line"/"surface"/"volume"), `.n_freqs`, `.n_positions`. For a measured plane, `.flux` and `.plane_attrs`. With one face source, `.source_flux`, masked `.transmission` and `.valid` |
 | time result | `.time` (electric reference in s), `.fields` (true dims `(n_t, *spatial)`), `.dims`, `.coords(comp)`, `.units`, `.n_samples`, `.x/.y/.z`, `.shape` |
 | index result | `.eps`, `.mu` (one-dimensional samples), `.coords("eps")` or `.coords("mu")` (per-sample x, y, z), `.comps()`, `.shape` (requested geometry) |
-| `EigenSweep` | `.kx`, `.ky`, `.results`, `.mode_count`, `.frequency`, `.q_factor`, `.linewidth_status`, `.field`, `.uncertainty`, `.orders`, `.contour_points` (§4.10) |
+| `EigenSweep` | `.kx`, `.ky`, `.results`, `.mode_count`, `.frequency`, `.q_factor`, `.linewidth_status`, `.field`, `.uncertainty`, `.orders`, `.contour_points`, `.verification_points`, `.frequency_drift`, `.track_bands()` (§4.10) |
 | `RcwaResult` (`get("rcwa", "result")`) | `.wavelengths`, `.incidence_theta`, `.incidence_phi`, `.domain`, `.z_cuts`, `.layer_thickness`, `.orders`, `.R`, `.T`, `.A`, `.R_orders`, `.T_orders`, `.order(m, n)`, `.polarization(...)`, `.reflection`, `.transmission` (§4.9) |
 | `ModeSweepResult` (`get(mode, "modes")`) | `.wavelengths`, `.n_lambdas`, `.sorted_by`, `len`/`[i]`/iterate → per-λ entries |
 | per-λ mode entry | `.neff (n,)`, `.fields {component: (n, N1, N2)}` (delivery frame, unit-power), `.coords`, `.wavelength`, `.modes[i]` (one mode: `.neff` scalar, `.fields`), `.delivery` / `.cross_section` (frames with edges + transform) |
@@ -1153,6 +1253,7 @@ reaches the package if you truly need the core.)
 | `get(material, "fit")` | the material card's plot data (raw + fitted curves + report); never fits |
 | `run_eigen(name="eigen")` | search a periodic slab for outgoing modes on CPU (§4.10) |
 | `run_rcwa(name="rcwa")` | run a periodic cell on CPU and save its result (§4.9) |
+| `run_dgtd(name="dgtd", *, n_gpu=None, auto_grid=False)` / `build_dgtd(name="dgtd", *, n_gpu=None, auto_grid=False)` | solve or preview the selected DG mesh (§4.11) |
 | `run_fdtd(n_gpu, auto_grid)` / `build_fdtd(n_gpu, auto_grid)` / `run_mode(name, n_gpu)` | run (build = measurement, kept on the run history; `auto_grid=True` plans the spacing tables first) |
 | `run_sweep(name, points=None)` | run a defined sweep → handle; `points=[i, …]` re-runs only those points from their own documents |
 | `switch_to_edit()` | release the result binding (the GUI's Edit); model writes are refused while a result is bound |

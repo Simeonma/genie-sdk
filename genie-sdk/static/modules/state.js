@@ -1,9 +1,19 @@
-import { el, fdtdConfig } from "./util.js";
+import { el } from "./util.js";
 /* modules/state.js — 共享状态与通用 UI（cfg/displayCfg/选中态/场景柄/toast）+ 树元数据。
  * ES module（main.js import 图的一个节点）：跨模块引用 = import，不靠加载顺序。 */
 "use strict";
 
-// Named solvers are selected by stable ID. FDTD has its own domain card.
+// Time-domain solvers share one inspector, ribbon and 3D selection by stable ID.
+export const TIME_SOLVERS = ["fdtd", "dgtd"];
+let timeId = null;
+export function timeSolver(c = cfg, id = timeId) {
+  const list = (c?.solvers || []).filter((s) => TIME_SOLVERS.includes(s.kind));
+  return list.find((s) => s.id === id) || list[0];
+}
+export function timeConfig(c, id) {
+  return timeSolver(c, id)?.config || {};
+}
+
 export const NAMED_SOLVERS = ["mode", "rcwa", "eigen"];
 
 export const TREE_META = {
@@ -16,9 +26,9 @@ export const TREE_META = {
   sweep: ["sweep", "Sweep"],
   params: ["params", "Parameters"],
 };
-export function treePreviewKey(kind, i) {
+export function treePreviewKey(kind, i, owner) {
   const list = kind === "source" || kind === "monitor" || kind === "port" || kind === "mesh"
-    ? fdtdConfig(cfg)[kind] : cfg && cfg[kind];
+    ? timeConfig(cfg, owner)[kind] : cfg && cfg[kind];
   const it = (list || [])[i] || null;
   const t = it && it.type;
   if (kind === "materials") {
@@ -53,23 +63,28 @@ export function objectsOf(c, kind) {
   if (!c) return [];
   if (kind === "sweep") return Object.keys(c.sweeps || {}).map((name) => ({ name }));
   if (kind === "structure") return c.structures || [];
-  if (["source", "monitor", "port", "mesh"].includes(kind)) return fdtdConfig(c)[kind] || [];
-  if (kind === "domain" || NAMED_SOLVERS.includes(kind)) {
-    return (c.solvers || []).filter((s) => s.kind === (kind === "domain" ? "fdtd" : kind));
-  }
+  if (["source", "monitor", "port", "mesh"].includes(kind)) return timeConfig(c)[kind] || [];
+  if (kind === "domain") return (c.solvers || []).filter((s) => TIME_SOLVERS.includes(s.kind));
+  if (NAMED_SOLVERS.includes(kind)) return (c.solvers || []).filter((s) => s.kind === kind);
   return c[kind] || [];
 }
 
-export function setSelection(kind, i = null) {
+export function setSelection(kind, i = null, owner) {
+  if (kind === "domain") timeId = i = i ?? timeSolver()?.id;
+  else if (owner != null) timeId = owner;
   selection = { kind, i };
 }
 
 export function setCfg(next) {
   const { kind, i } = selection;
+  const solvers = objectsOf(next, "domain");
+  const preferred = document.querySelector(".app-tab[aria-selected=true]")?.dataset.page;
+  if (!solvers.some((s) => s.id === timeId))
+    timeId = (solvers.find((s) => s.kind === preferred) || solvers[0])?.id ?? null;
   if (kind && kind !== "params") {
     const list = objectsOf(next, kind);
     if (kind === "domain" || NAMED_SOLVERS.includes(kind)) {
-      if (!list.some((s) => kind === "domain" || s.id === i)) setSelection(null);
+      if (!list.some((s) => s.id === i)) setSelection(null);
     } else {
       const old = objectsOf(cfg, kind)[i];
       const index = old ? list.findIndex((o) => old.id != null ? o.id === old.id : o.name === old.name) : -1;

@@ -16,7 +16,7 @@ from genie.core import material as core_material
 from genie.core import results as core_results
 from genie.core import structurelib as core_structurelib
 from genie.core.model import Model
-from genie.core.model.draft import PERIODIC_DRAFTS, to_wire
+from genie.core.model.draft import PERIODIC_DRAFTS, TIME_DOMAIN_DRAFTS, to_wire
 from genie.core.model.handle import PeriodicEnvelope, SOLVER_KINDS
 from genie.net import GenieJobError
 
@@ -548,7 +548,7 @@ class Surface:
             if k in getattr(type(env.domain), "model_fields", {}):
                 setattr(env.domain, k, v)
                 continue
-            allowed = _SOLVER_FIELDS
+            allowed = (*_SOLVER_FIELDS, *getattr(env, "_FIELDS", ()))
             if isinstance(env, PeriodicEnvelope):
                 allowed = (*env._FIELDS, *type(env.domain).model_fields)
             raise ValueError(
@@ -779,6 +779,11 @@ class Surface:
             return snap
         if isinstance(snap, dict) and field in snap:
             return snap[field]
+        if t.kind in ("port", "monitor") and field != "enabled":
+            report = self._solver_report(include_voided=True)
+            owner = report.get("solver_id")
+            if owner is not None and owner != self._model.envelope(t.solver).id:
+                raise ValueError(f"the saved result belongs to {report['solver']!r}")
         if t.kind == "port":
             if field == "result":
                 return self._read_current(lambda d: d.get_port(t.name))
@@ -992,7 +997,7 @@ class Surface:
         if isinstance(env, PeriodicEnvelope):
             cfg = to_wire(env._cfg)
             return {**cfg.pop("domain", {}), **cfg}
-        out = {}
+        out = to_wire(env._options) if env.kind in TIME_DOMAIN_DRAFTS else {}
         for user, (section, wire) in _SOLVER_FIELDS.items():
             if hasattr(env, "_FIELDS") and user in env._FIELDS:
                 out[user] = getattr(env, user)   # mode：boundary 在包络顶层
@@ -1213,8 +1218,23 @@ class Surface:
         return self._run_solver("fdtd", n_gpu=n_gpu, build=True,
                                 auto_grid=auto_grid, expect="fdtd")
 
+    def run_dgtd(self, name="dgtd", *, n_gpu=None, auto_grid=False):
+        """Run the selected 3D discontinuous Galerkin time-domain solver."""
+        self._fit_pending()
+        return self._run_solver(name, n_gpu=n_gpu, auto_grid=auto_grid, expect="dgtd")
+
+    def build_dgtd(self, name="dgtd", *, n_gpu=None, auto_grid=False):
+        """Build the DG mesh, sources and GPU state and save the build report."""
+        self._fit_pending()
+        return self._run_solver(name, n_gpu=n_gpu, build=True,
+                                auto_grid=auto_grid, expect="dgtd")
+
     def _run_solver(self, solver, *, n_gpu=None, build=False,
                     auto_grid=False, expect="fdtd"):
+        if expect == "fdtd":
+            # FDTD is a singleton. A different algorithm may own the name "fdtd".
+            solver = next((s.name for s in self._model._solvers.values() if s.kind == expect),
+                          solver)
         got = getattr(self._model.envelope(solver), "kind", None)
         if auto_grid:
             self._guard_result_bound()
@@ -1227,19 +1247,19 @@ class Surface:
         env = self._env
         cfg = self._model.to_config(solver)
         chain._validate([cfg])
-        kind = "build" if (build or auto_grid) else "run"
+        kind = "build" if build else "run"
         jid = chain.submit(env, cfg, n_gpu=n_gpu,
-                           build=build or auto_grid, plan=auto_grid)
+                           build=build, plan=auto_grid)
         env.emit(ipc.out(ROW_SUBMIT_ONE.format(id=jid)))
         chain.stage(env, self._model, [jid], kind=kind)
         outcome = list(chain.as_completed(env, [jid]))[0]
         if outcome["state"] in TERMINAL_OK:
             if auto_grid:
                 self._backfill_grid_tables(jid, solver)
+                # Commit the executed mesh and its digest before binding a
+                # result or settling a preview. Both read the staged archive.
+                self.save()
             if kind != "run":
-                # a measurement does not bind the model; the settle step
-                # writes its report entry and saves the backfilled tables
-                # (auto-save, symmetric with run staging) in one rewrite
                 chain.settle(env, env.doc_path, jid, "done",
                              report=self._job_digest_compute(jid))
                 return jid
@@ -1247,7 +1267,7 @@ class Surface:
                 env.emit(ipc.out(ROW_DONE.format(id=jid)))
                 # 落档即分析（chain.store_result = 唯一一处）
                 report = None
-                if got in _SOLVER_RESULTS:
+                if got in _SOLVER_RESULTS or got == "dgtd" or len(self._model._solvers) > 1:
                     report = {"solver": solver, "solver_id": self._model.envelope(solver).id}
                     if got in PERIODIC_DRAFTS:
                         report["harmonics"] = outcome.get("harmonics") or {}
@@ -1444,12 +1464,12 @@ class _SolverHandle:
         return f"{self._name}.{name}"
 
     def add_port(self, name):
-        """Add a modal port to an FDTD solver."""
+        """Add a modal port to a time-domain solver."""
         self._s._guard_result_bound()
         self._free(name)
         env = self._s._model.envelope(self._name)
-        if env.kind != "fdtd":
-            raise ValueError("add_port requires an FDTD solver")
+        if env.kind not in TIME_DOMAIN_DRAFTS:
+            raise ValueError("add_port requires an FDTD or DGTD solver")
         env.ports.add("port", name)
         return f"{self._name}.{name}"
 

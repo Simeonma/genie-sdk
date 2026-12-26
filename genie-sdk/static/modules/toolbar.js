@@ -1,8 +1,8 @@
 import { bindMenu } from "../views/menu.js";
-import { $, el, fdtdSolver, mintName, py } from "./util.js";
+import { $, el, mintName, py } from "./util.js";
 import { runAfterEdits, submitEdit } from "../core/ring.js";
 import { ICON_SRC, previewEl } from "../views/previews.js";
-import { NAMED_SOLVERS, cfg, objectsOf, selection, toast } from "./state.js";
+import { NAMED_SOLVERS, TIME_SOLVERS, cfg, objectsOf, selection, timeSolver, toast } from "./state.js";
 import { requestEdit, resultMode } from "./result.js";
 import { runBuild, runEigen, runMode, runModel, runRcwa } from "./term.js";
 import { selectObj } from "./inspector.js";
@@ -23,7 +23,7 @@ async function createObject(kind, code, onError = (msg) => toast(msg, "err")) {
     const list = objectsOf(cfg, kind);
     const index = list.findIndex((o) => !before.has(o.id ?? o.name));
     if (index >= 0) {
-      const i = kind === "domain" ? null : NAMED_SOLVERS.includes(kind) ? list[index].id : index;
+      const i = kind === "domain" || NAMED_SOLVERS.includes(kind) ? list[index].id : index;
       selectObj(kind, i, true);
     }
   }
@@ -32,14 +32,27 @@ async function createObject(kind, code, onError = (msg) => toast(msg, "err")) {
 
 const solvers = {
   fdtd: "Time-domain fields and monitor spectra",
+  dgtd: "High-order time-domain fields on hex or tetrahedral meshes",
   mode: "Waveguide modes and effective indices",
   rcwa: "Reflection and diffraction in periodic layers",
   eigen: "Resonant modes and Q factors along a k path",
 };
 
 function addSolver(kind) {
-  if (kind === "fdtd" && objectsOf(cfg, "domain").length) return selectObj("domain", null, true);
-  return createObject(kind === "fdtd" ? "domain" : kind, "genie.add_solver(type='" + kind + "')");
+  const single = kind === "fdtd" && objectsOf(cfg, "domain").find((sv) => sv.kind === kind);
+  if (single) return selectObj("domain", single.id, true);
+  return createObject(TIME_SOLVERS.includes(kind) ? "domain" : kind, "genie.add_solver(type='" + kind + "')");
+}
+
+// A single set of controls follows the active time-domain tab.
+export function activateTimeRibbon(kind) {
+  if (!TIME_SOLVERS.includes(kind)) return;
+  const page = $("page-" + kind);
+  const old = $("tb-run-box")?.parentElement;
+  if (old && old !== page) page.append(...Array.from(old.children));
+  const sv = objectsOf(cfg, "domain").find((s) => s.kind === kind);
+  if (sv && timeSolver()?.kind !== kind) selectObj("domain", sv.id);
+  syncSolverTargets();
 }
 
 // 首屏入口与功能区调用同一条命令。已有模型不插入引导行。
@@ -78,10 +91,10 @@ export function modelStart() {
 // 一组对象已占的名字（自动编号的「已占」集合）。
 const names = (list) => new Set((list || []).map((x) => x.name));
 
-// The four object families share one address space inside their FDTD solver.
-function addToFdtd(kind, command) {
+// The four object families share one address space inside their solver.
+function addToTimeSolver(kind, command) {
   return () => {
-    const sv = fdtdSolver(cfg);
+    const sv = timeSolver();
     if (!sv) return;
     const taken = names(["mesh", "source", "monitor", "port"].flatMap((key) => sv.config?.[key] || []));
     return createObject(kind, command(sv.name, mintName(kind, taken)));
@@ -115,9 +128,9 @@ export function buildToolbar() {
   const meshBtns = $("tb-mesh-btns");
   if (meshBtns) {
     meshBtns.appendChild(tbBtn({
-      title: "Add a named refinement mesh (genie.<fdtd>.add_mesh(name)): box window + per-axis factor or absolute step",
+      title: "Add a named refinement mesh (genie.<solver>.add_mesh(name)): box window + per-axis factor or absolute step",
       icon: "mesh", text: "Refinement",
-      onClick: addToFdtd("mesh", (solver, name) =>
+      onClick: addToTimeSolver("mesh", (solver, name) =>
         `genie.${solver}.add_mesh(${py(name)})`) }));
   }
 
@@ -126,9 +139,9 @@ export function buildToolbar() {
     for (const [type, label] of [["soft_source", "Soft source"], ["plane_wave", "Plane wave"],
                                  ["gaussian_beam", "Gaussian beam"]]) {
       srcBtns.appendChild(tbBtn({
-        title: `Add ${label} (genie.<fdtd>.add_source(name, '${type}'))`,
+        title: `Add ${label} (genie.<solver>.add_source(name, '${type}'))`,
         icon: type, text: label,
-        onClick: addToFdtd("source", (solver, name) =>
+        onClick: addToTimeSolver("source", (solver, name) =>
           `genie.${solver}.add_source(${py(name)}, '${type}')`) }));
     }
   }
@@ -137,16 +150,16 @@ export function buildToolbar() {
   if (monBtns) {
     for (const [type, label] of [["time", "Time"], ["freq", "Freq"], ["index", "Index"]]) {
       monBtns.appendChild(tbBtn({
-        title: `Add ${label} (genie.<fdtd>.add_monitor(name, '${type}'))`,
+        title: `Add ${label} (genie.<solver>.add_monitor(name, '${type}'))`,
         icon: "mon_" + type, text: label,
-        onClick: addToFdtd("monitor", (solver, name) =>
+        onClick: addToTimeSolver("monitor", (solver, name) =>
           `genie.${solver}.add_monitor(${py(name)}, '${type}')\n`
           + `genie.set(${py(solver + "." + name)}, center=[0.0, 0.0, 0.0], size=[2e-6, 2e-6, 2e-6])`) }));
     }
     monBtns.appendChild(tbBtn({
       title: "Add a modal port. Drive one input mode and measure all ports.",
       icon: "mon_mode", text: "Port",
-      onClick: addToFdtd("port", (solver, name) =>
+      onClick: addToTimeSolver("port", (solver, name) =>
         `genie.${solver}.add_port(${py(name)})\n`
         + `genie.set(${py(solver + "." + name)}, size=[None, None, 0.0], direction="+")`) }));
   }
@@ -198,6 +211,10 @@ export function buildToolbar() {
 
   const fdtdRun = $("tb-fdtd-run-btns");
   if (fdtdRun) {
+    const target = el("select", "solver-target");
+    target.setAttribute("aria-label", "Time-domain solver");
+    target.addEventListener("change", () => selectObj("domain", Number(target.value), true));
+    fdtdRun.appendChild(target);
     const run = el("button", "run-btn");
     run.id = "submit";
     const label = el("span", null, "Run");
@@ -205,11 +222,11 @@ export function buildToolbar() {
     run.append(previewEl("play"), label);
     run.addEventListener("click", () => {
       if (resultMode) requestEdit();     /* 结果态 = Edit：告诉 host 退出，显示随投影 */
-      else runModel();                   /* 编辑态 = 提交当前 fdtd 模型 */
+      else runModel();                   /* 编辑态 = 提交当前时域模型 */
     });
     fdtdRun.appendChild(run);
     fdtdRun.appendChild(tbBtn({
-      title: "Dry build (genie.build_fdtd()): grid/steps report, no submission",
+      title: "Build the selected mesh and report the time step and GPU memory",
       icon: "build", text: "Build", onClick: () => runBuild() }));
     runBtnRefresh();
   }
@@ -295,7 +312,16 @@ export function pruneEmptyGroups() {
 // 菜单值和树共用求解器 ID。多实例未选时留空，不替用户猜运行目标。
 export function syncSolverTargets() {
   const fdtd = document.querySelector('#tb-solver-btns [data-solver="fdtd"]');
-  if (fdtd) fdtd.title = objectsOf(cfg, "domain").length ? "Show FDTD settings" : "Add FDTD solver";
+  const timed = objectsOf(cfg, "domain");
+  if (fdtd) fdtd.title = timed.some((sv) => sv.kind === "fdtd") ? "Show FDTD settings" : "Add FDTD solver";
+  const select = $("tb-fdtd-run-btns")?.querySelector(".solver-target");
+  const current = timeSolver();
+  if (select) {
+    const list = timed.filter((s) => s.kind === current?.kind);
+    select.replaceChildren(...list.map((s) => new Option(s.name, s.id)));
+    select.value = String(current?.id ?? "");
+    select.hidden = list.length <= 1;
+  }
   for (const kind of NAMED_SOLVERS) {
     const target = $("tb-" + kind + "-run-btns")?.querySelector(".solver-target");
     if (!target) continue;
@@ -316,7 +342,7 @@ export function runBtnRefresh() {
   const b = $("submit");
   if (b) b.title = resultMode
     ? "Switch to edit mode — unlock the form and adjust (no submit)"
-    : "Submit the current fdtd model (genie.run_fdtd(); progress in the terminal)";
+    : "Run the selected time-domain solver";
   const img = b && b.querySelector("img.pv-img");
   const want = resultMode ? "switch_back" : "play";
   if (img && ICON_SRC[want] && img.getAttribute("src") !== ICON_SRC[want]) {

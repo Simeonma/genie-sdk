@@ -21,7 +21,7 @@ import { initScene } from "./scene.js";
 import { attachCodeEditor } from "../views/codeedit.js";
 import { cfg, toast } from "./state.js";
 
-import { buildToolbar } from "./toolbar.js";
+import { buildToolbar, activateTimeRibbon } from "./toolbar.js";
 import { renderTree } from "./tree.js";
 
 const _doc = () => (cfg && cfg.doc) || {};
@@ -176,6 +176,7 @@ bindLayoutMenu();
       t.tabIndex = on ? 0 : -1;
     }
     for (const [k, p] of pages) if (p) p.hidden = k !== name;
+    activateTimeRibbon(name);
     try { localStorage.setItem(KEY, name); } catch {}
     if (focus) document.getElementById("tab-" + name)?.focus();
   };

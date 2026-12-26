@@ -803,10 +803,12 @@ input::placeholder,textarea::placeholder {
 }
 .viz-custom { margin-top: 7px; }
 .viz-eigen {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 8px;
+  display: grid; grid-template-columns: 1fr .65fr 1fr 1.5fr 1.75fr; gap: 6px 8px;
 }
-@container (min-width: 740px) {
-  .viz-eigen { grid-template-columns: 1fr .65fr 1.5fr 1.5fr; }
+@container (max-width: 850px) {
+  .viz-eigen { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .viz-eigen > :nth-child(-n+3) { grid-column: span 2; }
+  .viz-eigen > :nth-child(n+4) { grid-column: span 3; }
 }
 .viz-modes {
   display: grid; grid-template-columns: 1fr 1.75fr 1.15fr; gap: 6px 8px;

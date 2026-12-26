@@ -1,4 +1,5 @@
-import { $, fdtdConfig, fdtdSolver, py } from "./util.js";
+import { $, py } from "./util.js";
+import { TIME_SOLVERS, timeConfig, timeSolver } from "./state.js";
 import { materialSwatch } from "../views/swatch.js";
 import { edit } from "../views/kit.js";
 import { iconEl } from "../icons.js";
@@ -99,36 +100,38 @@ export function renderTree(reveal = false) {
   if (open("solvers")) {
     // 全局 source 设置（2026-11-28 站长拍）：不再单独树节点——
     for (const sv of solvers) {
-      if (sv.kind !== "fdtd") {
+      if (!TIME_SOLVERS.includes(sv.kind)) {
         const sp = leaf(sv.kind, sv.id, sv.name, 1, "solver_" + sv.kind);
         sp.addr = sv.name;                 /* 删求解器 = 包络整体消失 */
         sp.delConfirm = `Delete solver “${sv.name}”?`;
         continue;
       }
       const key = "solver:" + sv.name;
-      const svSp = folder(sv.name, key, 1, "solver_fdtd", "domain");
+      const svSp = folder(sv.name, key, 1, "solver_" + sv.kind, "domain");
+      svSp.folder.i = sv.id;
       const conf = sv.config || {};
+      const child = (...args) => Object.assign(leaf(...args), { owner: sv.id });
       svSp.hasKids = (conf.mesh || []).length + (conf.source || []).length
         + (conf.monitor || []).length + (conf.port || []).length > 0;
       svSp.addr = sv.name;
       svSp.delConfirm = `Delete “${sv.name}” and all its meshes, sources, monitors and ports?`;
       if (!open(key)) continue;
       (conf.mesh || []).forEach((m, i) => {
-        const sp = leaf("mesh", i, m.name || `refine ${i + 1}`, 2, "mesh");
+        const sp = child("mesh", i, m.name || `refine ${i + 1}`, 2, "mesh");
         if (m.name) sp.addr = sv.name + "." + m.name;
       });
       (conf.source || []).forEach((item, i) => {
         const fallback = KIND_TYPE_LABEL[item.type] || item.type;
-        const sp = leaf("source", i, item.name || fallback, 2);
+        const sp = child("source", i, item.name || fallback, 2);
         if (item.name) sp.addr = sv.name + "." + item.name;
       });
       (conf.port || []).forEach((p, i) => {
-        const sp = leaf("port", i, p.name, 2, "mon_mode");
+        const sp = child("port", i, p.name, 2, "mon_mode");
         if (p.name) sp.addr = sv.name + "." + p.name;
       });
       (conf.monitor || []).forEach((item, i) => {
         const fallback = KIND_TYPE_LABEL[item.type] || item.type;
-        const sp = leaf("monitor", i, item.name || fallback, 2);
+        const sp = child("monitor", i, item.name || fallback, 2);
         if (item.name) sp.addr = sv.name + "." + item.name;
       });
     }
@@ -177,7 +180,7 @@ export function renderTree(reveal = false) {
       return nm ? { addr: "sweep." + nm, name: nm } : null;
     }
     if (sp.kind === "source" || sp.kind === "monitor" || sp.kind === "port" || sp.kind === "mesh") {
-      const sv = fdtdSolver(cfg);
+      const sv = timeSolver(cfg, sp.owner);
       const fd = sv?.name;
       const name = at(sv?.config?.[sp.kind], sp.i);
       return fd && name ? { addr: fd + "." + name, name } : null;
@@ -230,7 +233,8 @@ export function renderTree(reveal = false) {
   // 单一 Tab 入口。键盘用完整模型定位，虚拟列表中尚未挂到 DOM 的行也能到达。
   const active = (sp) => sp.folder
     ? !!sp.folder.select && selection.kind === sp.folder.select && selection.i == sp.folder.i
-    : sp.kind === selection.kind && selection.i === sp.i;
+    : sp.kind === selection.kind && selection.i === sp.i
+      && (sp.owner == null || sp.owner === timeSolver()?.id);
   const enabled = (sp) => sp.folder?.select || sp.hasKids !== false;
   const focused = () => root.contains(document.activeElement)
     ? document.activeElement.closest(".tree-item")?.dataset.row : undefined;
@@ -350,7 +354,7 @@ export function renderTree(reveal = false) {
       }
     } else {
       const key = sp.pv || sp.ic
-        || (sp.kind === "analysis" ? "analysis" : treePreviewKey(sp.kind, sp.i));
+        || (sp.kind === "analysis" ? "analysis" : treePreviewKey(sp.kind, sp.i, sp.owner));
       if (TREE_META[sp.kind]) ic.classList.add(TREE_META[sp.kind][0]);
       if (hasAsset(key)) {
         ic.classList.add("tree-pv");
@@ -391,7 +395,7 @@ export function renderTree(reveal = false) {
         row.addEventListener("click", () => toggle(sp));
       }
     } else if (sp.kind != null) {
-      row.addEventListener("click", () => selectObj(sp.kind, sp.i));
+      row.addEventListener("click", () => selectObj(sp.kind, sp.i, false, sp.owner));
     }
     const TOGGLE_KINDS = ["geometry", "materials", "source", "monitor", "port", "mesh"];
     const isStructureRow = sp.folder && sp.folder.select === "structure"
@@ -403,7 +407,7 @@ export function renderTree(reveal = false) {
         : !!(function () {
             const list = (sp.kind === "source" || sp.kind === "monitor"
                           || sp.kind === "port" || sp.kind === "mesh")
-              ? (fdtdConfig(cfg || {})[sp.kind] || [])
+              ? (timeConfig(cfg, sp.owner)[sp.kind] || [])
               : ((cfg || {})[sp.kind] || []);
             const it = list[sp.i];
             return it && it.enabled === false;

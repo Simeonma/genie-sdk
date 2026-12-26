@@ -14,6 +14,7 @@ C0 = 299792458.0
 DEFAULT_CENTER = (0.0, 0.0, 0.0)
 DEFAULT_SIZE = 2.0e-6
 DEFAULT_SPACING = 5.0e-8
+DEFAULT_DG_SPACING = 2.0e-7
 DEFAULT_TOTAL_TIME = 1.0e-12
 DEFAULT_CFL = 0.99
 DEFAULT_AUTO_SHUTOFF = 1.0e-6
@@ -66,22 +67,24 @@ def _set_slot(d: dict, key: str, axis: str, value: Any) -> None:
             d[key] = arr
         arr[i] = value
 
-def _boundary_face(raw: Any, *, section=False) -> dict:
+def _boundary_face(raw: Any, *, section=False, dg=False) -> dict:
     raw = dict(raw or {})
     kind = raw.get("kind") or "pec"
     out: dict[str, Any] = {"kind": kind}
     if kind == "pml":
         for k, v in BOUNDARY_PML.items():
+            if dg and k == "layers":
+                v = 6
             out[k] = raw[k] if raw.get(k) is not None else v
         out["reflection"] = raw.get("reflection")
-        _set(out, "reflection", 1.e-6 if section else 1.e-3)
+        _set(out, "reflection", 1.e-6 if section or dg else 1.e-3)
     elif kind == "bloch":
         out["k"] = copy.deepcopy(
             raw["k"] if raw.get("k") is not None else BOUNDARY_BLOCH["k"])
         out["from_source"] = bool(raw.get("from_source", False))
     return out
 
-def _uniform_spacing(d: dict, axes) -> None:
+def _uniform_spacing(d: dict, axes, default=DEFAULT_SPACING) -> None:
     for a in axes:
         for segment in d.get(f"{a}_spacing") or []:
             _set(segment, "growth_rate", DEFAULT_GROWTH_RATE)
@@ -93,10 +96,10 @@ def _uniform_spacing(d: dict, axes) -> None:
     if explicit and any(v != explicit[0] for v in explicit[1:]):
         return
     for key in keys:
-        _set(d, key, explicit[0] if explicit else DEFAULT_SPACING)
+        _set(d, key, explicit[0] if explicit else default)
 
 
-def _domain(d: dict) -> None:
+def _domain(d: dict, *, dg: bool) -> None:
     # placement vocabulary v2 (2.0.6a1): center + size; a spacing table
     # defines the base grid itself and its window must be explicit (the
     # default window could not cover the table)
@@ -106,9 +109,9 @@ def _domain(d: dict) -> None:
     _set(d, "total_time", DEFAULT_TOTAL_TIME)
     _set(d, "cfl", DEFAULT_CFL)
     _set(d, "auto_shutoff", DEFAULT_AUTO_SHUTOFF)
-    _uniform_spacing(d, "xyz")
+    _uniform_spacing(d, "xyz", DEFAULT_DG_SPACING if dg else DEFAULT_SPACING)
     raw = d.get("boundary") or {}
-    d["boundary"] = {f: _boundary_face(raw.get(f)) for f in FACES}
+    d["boundary"] = {f: _boundary_face(raw.get(f), dg=dg) for f in FACES}
 
 def _source(s: dict) -> None:
     if s.get("use_global") is None:
@@ -244,9 +247,9 @@ def _refinement(m: dict, axes) -> None:
             _set(m, f"factor_{a}", 1)
     _set(m, "growth_rate", DEFAULT_GROWTH_RATE)
 
-def _fdtd(conf: dict) -> None:
+def _time_domain(conf: dict, kind: str) -> None:
     conf["domain"] = dict(conf.get("domain") or {})
-    _domain(conf["domain"])
+    _domain(conf["domain"], dg=kind == "dgtd")
     conf["mesh"] = [dict(m) for m in (conf.get("mesh") or [])]
     for m in conf["mesh"]:
         _refinement(m, "xyz")
@@ -269,6 +272,7 @@ def _periodic(conf: dict, kind: str) -> None:
         _set(conf, "ky", 0.)
         _set(conf, "frequency_range", [1.8e14, 2.2e14])
         _set(conf, "decay_range", [0., 1e13])
+        _set(conf, "integration_points", 256)
     else:
         _set(conf, "wavelength", DEFAULT_WAVELENGTH)
         _set(conf, "incidence_theta", 0.)
@@ -379,7 +383,12 @@ def effective_config(conf: dict, kind: str,
     elif kind in PERIODIC_DRAFTS:
         _periodic(out, kind)
     else:
-        _fdtd(out)
+        _time_domain(out, kind)
+        if kind == "dgtd":
+            _set(out, "element", "hex")
+            _set(out, "degree", 3)
+            _set(out, "flux", "upwind")
+            _set(out, "precision", "single")
         for p in out.get("port") or []:
             _port(p, global_source or {}, global_monitor or {})
         _apply_global(out, global_source, strip=strip_authoring)

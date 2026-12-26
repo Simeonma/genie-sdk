@@ -85,6 +85,21 @@ const EIGEN_FIELDS = { frequency: "Frequency (THz)", decay: "Decay (THz)", q_fac
 
 export function eigenQuantity(field) { return EIGEN_FIELDS[field]; }
 
+// An ID shared by multiple modes describes a subspace, with no unique row.
+export function eigenBandRows({ mode_offsets, band_ids }, index) {
+  const rows = new Map();
+  for (let j = mode_offsets[index]; j < mode_offsets[index + 1]; j++) {
+    const id = band_ids[j];
+    if (id >= 0) rows.set(id, rows.has(id) ? null : j);
+  }
+  return rows;
+}
+
+function bandLabel(id, rows) {
+  if (id < 0) return "Untracked";
+  return (rows.get(id) === null ? "Group " : "Band ") + id;
+}
+
 export function eigenCaption(p, v) {
   const { index, mode } = p.eigen;
   const { kx, ky, mode_offsets: offsets, linewidth_status: status } = v.eigen;
@@ -93,7 +108,10 @@ export function eigenCaption(p, v) {
   if (j >= offsets[index + 1]) return [point, "No modes"];
   const value = v.values[j];
   const name = "Mode " + (mode + 1) + " · " + (value == null ? "—" : value);
-  return [point, name, status[j]];
+  const parts = [point, name, status[j]];
+  if (p.eigen.display === "bands")
+    parts.push(bandLabel(v.eigen.band_ids[j], eigenBandRows(v.eigen, index)));
+  return parts;
 }
 
 export function eigenControls(p, v, scale, update, redraw) {
@@ -103,20 +121,35 @@ export function eigenControls(p, v, scale, update, redraw) {
   const { index, mode } = p.eigen;
   const result = plotSelect(v.fields.map(({name}) => [name, eigenQuantity(name)]), p.sel.field,
     (key) => { p.sel.field = key; update(); }, "Result");
+  const display = plotSelect([["points", "Points"], ["bands", "Tracked bands"]], p.eigen.display,
+    (key) => { p.eigen.display = key; redraw(); }, "Band display");
+  display.title = "Lines connect unique matches at adjacent k points. Degenerate groups stay as points.";
   const point = plotSelect(kx.map((x, i) => [i, i + " · (" + x + ", " + ky[i] + ")"]),
-    index, (i) => { p.eigen = { index: Number(i), mode: 0 }; redraw(); }, "K point");
-  point.title = eigenCaption(p, v)[0];
+    index, (i) => { p.eigen.index = Number(i); p.eigen.mode = 0; redraw(); }, "K point");
+  const caption = eigenCaption(p, v);
+  point.title = caption[0];
+  const rows = p.eigen.display === "bands" ? eigenBandRows(v.eigen, index) : null;
   const modes = [];
   for (let j = offsets[index]; j < offsets[index + 1]; j++) {
     const i = j - offsets[index], value = v.values[j];
     const text = value == null ? "—" : Number(value.toPrecision(8));
-    modes.push([i, (i + 1) + " · " + text + " · " + status[j]]);
+    const band = rows ? " · " + bandLabel(v.eigen.band_ids[j], rows) : "";
+    modes.push([i, (i + 1) + band + " · " + text + " · " + status[j]]);
   }
   const choice = plotSelect(modes.length ? modes : [[0, "No modes"]], mode,
     (i) => { p.eigen.mode = Number(i); redraw(); }, "Local mode");
   choice.disabled = !modes.length;
-  choice.title = eigenCaption(p, v).slice(1).join(" · ");
-  row.append(control("Result", result), control("Scale", scale),
+  choice.title = caption.slice(1).join(" · ");
+  if (v.eigen.verification_points) {
+    const points = v.eigen.contour_points[index];
+    point.title += ` · ${points} global + ${v.eigen.verification_points[index]} verification points`;
+    if (modes.length) {
+      const drift = v.eigen.frequency_drift[offsets[index] + mode];
+      choice.title += " · Frequency drift (Hz) " + drift.map((delta, i) =>
+        `vs ${Math.floor(points / 2 ** (i + 1))} points ${delta == null ? "—" : Number(delta.toPrecision(4))}`).join(" · ");
+    }
+  }
+  row.append(control("Result", result), control("Scale", scale), control("Display", display),
     control("K point · (kx, ky) in rad/m", point), control("Local mode · value · linewidth", choice));
   wrap.appendChild(row);
   return wrap;

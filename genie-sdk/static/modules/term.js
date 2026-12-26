@@ -1,11 +1,11 @@
-import { $, el, guiViewOf } from "./util.js";
+import { $, el, guiViewOf, buildCommand, py } from "./util.js";
 import { pollOnce, runAfterEdits } from "../core/ring.js";
 import { cancel, restart } from "./app.js";
 import { modal, btn } from "../core/modal.js";
 import { FormPanel } from "../views/form.js";
 import { renderInspector } from "./inspector.js";
 import { updateScene } from "./scene.js";
-import { NAMED_SOLVERS, cfg, setCfg, setDisplayCfg, toast } from "./state.js";
+import { NAMED_SOLVERS, TIME_SOLVERS, cfg, setCfg, setDisplayCfg, timeSolver, toast } from "./state.js";
 import { runBtnRefresh } from "./toolbar.js";
 import { renderTree } from "./tree.js";
 // Script, terminal input and solver actions share the same worker.
@@ -185,11 +185,16 @@ export function termExec(code, opts = {}) {
   return submitCode(code, { fresh: opts.mode === "build", showInput: true, label: opts.label });
 }
 
-// FDTD 页 Run：提交当前 fdtd 模型（不改模型）。
-export function runModel() { return submitCode("genie.run_fdtd()"); }
+export function runModel() {
+  const sv = timeSolver();
+  if (sv?.kind === "dgtd") return submitCode("genie.run_dgtd(" + py(sv.name) + ")");
+  return submitCode("genie.run_fdtd()");
+}
 
-// FDTD 页 Build：本地预演（网格/步数，不提交云端）。
-export function runBuild() { return submitCode("genie.build_fdtd()"); }
+export function runBuild() {
+  const sv = timeSolver();
+  if (sv) return submitCode(buildCommand(sv));
+}
 
 export function runMode(name) {
   return submitCode("genie.run_mode(name=" + JSON.stringify(name) + ")");
@@ -240,7 +245,7 @@ SessionSync.onSnapshot(applyCfgSnapshot);   /* 投影订阅同步器（收敛③
 // 求解器页签显隐（Q44：一个求解器一页，声明了才显示）。
 export function syncSolverTabs(c) {
   const kinds = new Set((c && c.solvers || []).map(s => s && s.kind));
-  for (const kind of ["fdtd", ...NAMED_SOLVERS]) {
+  for (const kind of [...TIME_SOLVERS, ...NAMED_SOLVERS]) {
     const t = document.getElementById("tab-" + kind);
     if (t) t.hidden = !kinds.has(kind);
     if (t && t.hidden && t.getAttribute("aria-selected") === "true")

@@ -1,5 +1,5 @@
 import { selectObj } from "../modules/inspector.js";
-import { fdtdConfig } from "../modules/util.js";
+import { timeConfig, timeSolver } from "../modules/state.js";
 import { SCENE_PALETTE } from "./scene_palette.js";
 import { edgesOf, outlineGeometry, resolveGeometry, resolveNum,
          structureRotation, structureShape } from "./scene_geometry.js";
@@ -159,7 +159,7 @@ function cssRgba(hex, alpha) {
 
 // PML 外扩范围：各 pml 面 layers × 该轴名义格距；没有 pml 面 = null。
 function pmlExtent(cfg, d) {
-  const dom = fdtdConfig(cfg).domain || {};
+  const dom = timeConfig(cfg).domain || {};
   const dx = dom.dx || 20e-9;
   const hs = { x_min: dx, x_max: dx, y_min: dom.dy || dx, y_max: dom.dy || dx,
                z_min: dom.dz || dx, z_max: dom.dz || dx };
@@ -638,7 +638,7 @@ export class Scene3D {
     this._pxClamped = [];            /* 符号标记随重建重新注册 */
     this._buildStructures(cfg.geometry || []);
 
-    const conf = fdtdConfig(cfg);
+    const conf = timeConfig(cfg);
     const dom = conf.domain || {};
     // 放置词汇 v2（2.0.6a1）：域 = center + size → min/max 视图盒
     const cs = (i) => {
@@ -1356,7 +1356,7 @@ export class Scene3D {
     this._dirty = true;
     this.render();
     const link = document.createElement("a");
-    link.download = "fdtd_scene.png";
+    link.download = (timeSolver()?.kind || "genie") + "_scene.png";
     link.href = this.renderer.domElement.toDataURL("image/png");
     link.click();
   }

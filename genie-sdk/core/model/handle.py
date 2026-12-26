@@ -8,7 +8,7 @@ import re
 from genie_protocol import _wire
 from genie_protocol._wire import _SOLVER_NAME
 
-from .draft import DRAFT_OF, PERIODIC_DRAFTS, to_wire
+from .draft import DRAFT_OF, PERIODIC_DRAFTS, TIME_DOMAIN_DRAFTS, to_wire
 from .defaults import drop_disabled, effective_config, effective_model
 
 DomainDraft = DRAFT_OF[_wire.DomainSpec]
@@ -184,13 +184,17 @@ class _CollectionView:
 
 class Solver:
     "One declared solver's envelope: ``domain`` (singleton, direct assignment — carries the base grid ``dx/dy/dz`` since Q30) + ``meshes`` / ``sources`` / …"
-    __slots__ = ("id", "name", "kind", "domain", "meshes", "sources",
+    __slots__ = ("id", "name", "kind", "domain", "meshes", "sources", "_options", "_FIELDS",
                  "monitors", "ports", "_mesh", "_source", "_monitor", "_port")
 
-    def __init__(self, owner: "Model", name: str) -> None:
+    def __init__(self, owner: "Model", name: str, *, kind: str) -> None:
         object.__setattr__(self, "name", name)
         object.__setattr__(self, "id", None)
-        object.__setattr__(self, "kind", "fdtd")
+        object.__setattr__(self, "kind", kind)
+        draft = TIME_DOMAIN_DRAFTS[kind]
+        object.__setattr__(self, "_FIELDS", tuple(
+            k for k in draft.model_fields if k not in _wire._TimeDomainConfig.model_fields))
+        object.__setattr__(self, "_options", draft())
         object.__setattr__(self, "domain", DomainDraft())
         self._mesh: list = []
         self._source: list = []
@@ -208,7 +212,15 @@ class Solver:
         object.__setattr__(self, "ports",
                            _CollectionView(owner, "ports", self._port, _PORT))
 
+    def __getattr__(self, name):
+        if name in self._FIELDS:
+            return getattr(self._options, name)
+        raise AttributeError(f"{self.kind} envelope has no attribute {name!r}")
+
     def __setattr__(self, name, value):
+        if name in self._FIELDS:
+            setattr(self._options, name, value)
+            return
         # name / domain are plain assignment (domain swaps on document
         # open); the collection views must not be overwritten
         if name in ("meshes", "sources", "monitors", "ports"):
@@ -273,9 +285,12 @@ class ModeEnvelope(_ConfigEnvelope):
                            _CollectionView(owner, "meshes", cfg.mesh,
                                            _MODE_MESH))
 
-_ENVELOPE_OF = {"mode": ModeEnvelope, **{
-    k: partial(PeriodicEnvelope, kind=k) for k in PERIODIC_DRAFTS}}
-SOLVER_KINDS = (FDTD_KIND, *_ENVELOPE_OF)
+_ENVELOPE_OF = {
+    **{k: partial(Solver, kind=k) for k in TIME_DOMAIN_DRAFTS},
+    "mode": ModeEnvelope,
+    **{k: partial(PeriodicEnvelope, kind=k) for k in PERIODIC_DRAFTS},
+}
+SOLVER_KINDS = tuple(_ENVELOPE_OF)
 
 class Model:
     'The core-side body: shared structure + declared solver envelopes (semantics live in core, values live in worker).'
@@ -324,7 +339,7 @@ class Model:
                 "one document holds one fdtd envelope — the fdtd solver "
                 "is already declared (edit genie.fdtd; another mode "
                 "solver via genie.add_solver(type='mode'))")
-        cls = _ENVELOPE_OF.get(kind, Solver)
+        cls = _ENVELOPE_OF[kind]
         s = cls(self, name)
         object.__setattr__(s, "id", self._alloc.issue())
         self._solvers[name] = s
@@ -432,11 +447,11 @@ class Model:
         else:
             s = self._solvers[next(iter(self._solvers))]
         kind = s.kind
+        timed = kind in TIME_DOMAIN_DRAFTS
         model = effective_model(
-            self._document_model(), with_global_source=(kind == "fdtd"),
-            with_global_monitor=(kind == "fdtd"))
-        gs = model.get("global_source") if kind == "fdtd" else None
-        gm = model.get("global_monitor") if kind == "fdtd" else None
+            self._document_model(), with_global_source=timed, with_global_monitor=timed)
+        gs = model.get("global_source") if timed else None
+        gm = model.get("global_monitor") if timed else None
         cfg = {
             "model": model,
             "config": effective_config(
@@ -451,9 +466,9 @@ class Model:
 
     def to_view(self, resolved: bool = False) -> dict:
         'The GUI projection: the **document shape** with effective values.'
-        kinds = [s.kind for s in self._solvers.values()]
-        with_gs = "fdtd" in kinds or bool(self._global_source)
-        with_gm = "fdtd" in kinds or bool(self._global_monitor)
+        timed = any(s.kind in TIME_DOMAIN_DRAFTS for s in self._solvers.values())
+        with_gs = timed or bool(self._global_source)
+        with_gm = timed or bool(self._global_monitor)
         model = effective_model(
             self._document_model(), with_global_source=with_gs,
             with_global_monitor=with_gm)
@@ -509,6 +524,7 @@ class Model:
         if isinstance(s, _ConfigEnvelope):
             return to_wire(s._cfg)
         return {
+            **to_wire(s._options),
             "domain": to_wire(s.domain),
             "mesh": [to_wire(i) for i in s._mesh],
             "source": [to_wire(i) for i in s._source],
@@ -545,16 +561,17 @@ class Model:
             name = slot.get("name")
             kind = slot.get("kind")
             conf = slot.get("config") or {}
-            if kind != FDTD_KIND and kind not in _ENVELOPE_OF:
+            if kind not in _ENVELOPE_OF:
                 raise ValueError(
                     f"solver {name!r} (kind {kind!r}) has no SDK envelope "
-                    f"(known: {FDTD_KIND}, "
-                    f"{', '.join(sorted(_ENVELOPE_OF))}) — the wire passes "
+                    f"(known: {', '.join(SOLVER_KINDS)}) — the wire passes "
                     f"it through, but this SDK cannot edit that envelope "
                     f"shape")
             s = m.add_solver(name, kind)
             object.__setattr__(s, "id", int(slot["id"]))
-            if kind == FDTD_KIND:
+            if kind in TIME_DOMAIN_DRAFTS:
+                s._options = TIME_DOMAIN_DRAFTS[kind].model_validate({
+                    k: v for k, v in conf.items() if k not in _wire._TimeDomainConfig.model_fields})
                 s.domain = DomainDraft.model_validate(conf.get("domain") or {})
                 for raw in conf.get("mesh") or []:
                     s._mesh.append(MeshDraft.model_validate(raw))

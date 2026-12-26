@@ -134,5 +134,12 @@ def eigen_view(sweep, selection, *, field, axes, slices, component):
             "sizes": {"k": k}, "units": {"k": ""}, "slices": {}, "stride": {},
             "values": [float(x) if math.isfinite(x) else None for x in columns[field]],
             "eigen": {"kx": sweep.kx.tolist(), "ky": sweep.ky.tolist(),
+                      "contour_points": sweep.contour_points.tolist(),
+                      "verification_points": (None if sweep.verification_points is None
+                                              else sweep.verification_points.tolist()),
+                      "frequency_drift": (None if sweep.frequency_drift is None else
+                                          [[float(x) if math.isfinite(x) else None for x in row]
+                                           for row in sweep.frequency_drift]),
                       "mode_offsets": sweep.mode_offsets.tolist(),
+                      "band_ids": sweep.track_bands().tolist(),
                       "linewidth_status": sweep.linewidth_status.tolist()}}

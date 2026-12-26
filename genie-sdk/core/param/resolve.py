@@ -82,8 +82,12 @@ def _resolve_value(ann, value, path, env, expr_at):
         return value if sub is None else _resolve_value(
             sub, value, path, env, expr_at)
     if ann in (float, int):
-        return (_eval_slot(value, path, env, expr_at)
-                if isinstance(value, str) else value)
+        if not isinstance(value, str):
+            return value
+        result = _eval_slot(value, path, env, expr_at)
+        # Expression arithmetic returns floats. Exact integer counts may enter
+        # strict integer slots without rounding fractional or literal inputs.
+        return int(result) if ann is int and float(result).is_integer() else result
     if isinstance(ann, type) and issubclass(ann, BaseModel) \
             and isinstance(value, dict):
         for fname, finfo in ann.model_fields.items():
@@ -127,7 +131,7 @@ def _eval_slot(expr: str, path, env, expr_at) -> float:
 def resolve_parameters_detailed(raw: dict, *, for_view=False) -> tuple[dict, dict]:
     'The internal form of resolve_parameters: additionally returns {path-segment tuple: original expression text} (used by the second stage of the two-stage …'
     from genie_protocol._wire import Range2, _CONFIG_OF
-    from ..model.draft import PERIODIC_DRAFTS
+    from ..model.draft import PERIODIC_DRAFTS, TIME_DOMAIN_DRAFTS
 
     out = copy.deepcopy(raw)
     expr_at: dict = {}
@@ -170,7 +174,7 @@ def resolve_parameters_detailed(raw: dict, *, for_view=False) -> tuple[dict, dic
             del conf["truncation"], conf["z_slice_tolerance"]
             conf.update(orders)
             conf["z_cuts"] = z_cuts(model.get("geometry"), tol, conf.pop("z_range", None))
-    if solver == "fdtd" and expr_at and isinstance(out.get("config"), dict):
+    if solver in TIME_DOMAIN_DRAFTS and expr_at and isinstance(out.get("config"), dict):
         from ..model.defaults import resolve_bands
         resolve_bands(out["config"], expr_at)
     return out, expr_at

@@ -117,6 +117,10 @@ for _cls in _ordered():
         fields["polarization"] = (_draftify(Union[list[float], list[list[float]]]), None)
     DRAFT_OF[_cls] = create_model(_name, __base__=_DraftBase, **fields)
 
+
+TIME_DOMAIN_DRAFTS = {kind: DRAFT_OF[spec] for kind, spec in _wire._CONFIG_OF.items()
+                      if issubclass(spec, _wire._TimeDomainConfig)}
+
 def _axis_input(value):
     # Convert arrays before the scalar branch can coerce a size-one vector.
     if hasattr(value, "tolist"):
@@ -179,6 +183,9 @@ class EigenDraft(_PeriodicDraft):
     ky: _draftify(_wire.EigenConfigSpec.model_fields["ky"].annotation) = None
     frequency_range: _draftify(_wire.Range2) = None
     decay_range: _draftify(_wire.Range2) = None
+    integration_points: Optional[Union[
+        Annotated[int, _wire.EigenConfigSpec.model_fields["integration_points"]], str
+    ]] = None
 
     _axes = field_validator("kx", "ky", "frequency_range", "decay_range",
                             mode="before")(_axis_input)

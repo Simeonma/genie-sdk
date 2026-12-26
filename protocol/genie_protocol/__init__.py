@@ -1,7 +1,7 @@
 'genie_protocol — the single source of truth for the SimConfig wire format.'
 from __future__ import annotations
 
-__version__ = "2.1.1a4"
+__version__ = "2.1.1a6"
 
 def _forbid_double_owner() -> None:
     import importlib.metadata as md
@@ -43,7 +43,7 @@ __all__ = [
     "DownSampleSpec", "ApodizeSpec", "TimeMonSpec", "FreqMonSpec", "ModeExpansionSpec",
     "IndexMonSpec", "MonitorSpec",
     "PortExcitationSpec", "PortSpec",
-    "RunSpec", "ModelSpec", "FdtdConfigSpec",
+    "RunSpec", "ModelSpec", "FdtdConfigSpec", "DgtdConfigSpec",
     "ModeDomainSpec", "ModeMeshSpec", "ModeConfigSpec",
     "RcwaDomainSpec", "RcwaConfigSpec", "EigenConfigSpec",
     "SimConfig",

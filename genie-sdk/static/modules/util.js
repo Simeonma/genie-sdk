@@ -79,11 +79,10 @@ export function guiViewOf(c) {
   return Object.assign({}, c, c.model);
 }
 
-// A document has one FDTD solver at most. The name "fdtd" can belong to MODE or RCWA.
-export function fdtdSolver(cfg) {
-  return cfg?.solvers?.find((s) => s.kind === "fdtd");
-}
-
-export function fdtdConfig(cfg) {
-  return fdtdSolver(cfg)?.config || {};
+// A solver name can be different from its algorithm.
+export function buildCommand(s, auto = false) {
+  const args = auto ? "auto_grid=True" : "";
+  return s.kind === "dgtd"
+    ? "genie.build_dgtd(" + py(s.name) + (auto ? ", " + args : "") + ")"
+    : "genie.build_fdtd(" + args + ")";
 }

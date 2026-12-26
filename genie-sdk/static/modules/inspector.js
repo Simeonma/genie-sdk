@@ -1,10 +1,10 @@
 // modules/inspector.js — 检查器（FormPanel 只读驱动 + 参数面板 + 选中路由）。ES module：依赖经 import。
-import { $, el, fdtdSolver, mintName, py, reservedName } from "./util.js";
+import { $, el, mintName, py, reservedName } from "./util.js";
 import { edit } from "../views/kit.js";
 import { FormPanel } from "../views/form.js";
 import { attachCodeEditor } from "../views/codeedit.js";
-import { cfg, selection, setSelection, treeGroupOpen, toast } from "./state.js";
-import { highlightSelection } from "./scene.js";
+import { cfg, selection, setSelection, treeGroupOpen, timeSolver, toast } from "./state.js";
+import { highlightSelection, updateScene } from "./scene.js";
 import { Dock } from "./dock.js";
 import { renderSweepPane } from "./sweep.js";
 import { renderTree } from "./tree.js";
@@ -439,8 +439,15 @@ export function renderStructurePane(i) {
   if (scrollTarget) scrollTarget.scrollIntoView({ block: "nearest" });
 }
 
-export function selectObj(kind, i = null, reveal = false) {
-  setSelection(kind, i);
+export function selectObj(kind, i = null, reveal = false, owner) {
+  const previous = timeSolver()?.id;
+  setSelection(kind, i, owner);
+  const timed = timeSolver();
+  if (previous !== timed?.id) {
+    const otherTab = document.querySelector("#tab-fdtd[aria-selected=true], #tab-dgtd[aria-selected=true]");
+    if (otherTab && otherTab.dataset.page !== timed?.kind) $("tab-" + timed.kind)?.click();
+    updateScene();
+  }
   if (reveal) {
     if (kind === "materials" || kind === "geometry" || kind === "structure") {
       treeGroupOpen.models = true;
@@ -449,8 +456,7 @@ export function selectObj(kind, i = null, reveal = false) {
       treeGroupOpen.study = treeGroupOpen.analysis = true;
     } else {
       treeGroupOpen.solvers = true;
-      const fdtd = fdtdSolver(cfg);
-      if (fdtd) treeGroupOpen["solver:" + fdtd.name] = true;
+      if (timed) treeGroupOpen["solver:" + timed.name] = true;
     }
     if (!$("struct-panel").getClientRects().length) Dock.activatePanel("struct-panel");
   }

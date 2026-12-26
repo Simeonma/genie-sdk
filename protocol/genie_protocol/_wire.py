@@ -1074,8 +1074,8 @@ def _no_coarser(who, a, d, base, rng, base_desc, hint=""):
                 f"refines, it cannot coarsen any segment it covers")
     raise ValueError(f"{who}: d{a}={d:.6g} is coarser than {what}")
 
-class FdtdConfigSpec(_StrictModel):
-    'fdtd 包络段：domain / mesh / source / monitor——**这些属于 fdtd 这个求解器，不属于模型**（Q17：fdtd 只是一种 solver；b8 及以前的 平铺户型是 fdtd 冒充模型的遗物，2.0.1a1 断代拆除）。2.0.1a17 起 domain …'
+class _TimeDomainConfig(_StrictModel):
+    """Shared 3D time-domain inputs. Each solver owns its discretization."""
     domain: DomainSpec
     mesh: list[MeshSpec] = Field(default_factory=list)
     source: list[SourceSpec] = Field(default_factory=list)
@@ -1113,7 +1113,7 @@ class FdtdConfigSpec(_StrictModel):
             for p in self.port:
                 _req(p.name not in taken, f"port name {p.name!r} conflicts with a monitor or mesh")
         else:
-            _req(self.source, "FDTD requires at least one source or an excited port")
+            _req(self.source, "A time-domain solver requires at least one source or an excited port")
         # periodic/bloch must be paired on the same axis (mixing the two
         # on the same axis is legal — same translation-symmetry family).
         b = self.domain.boundary
@@ -1126,6 +1126,24 @@ class FdtdConfigSpec(_StrictModel):
                          f"the opposite face {other} set to "
                          f"periodic/bloch (same-axis pairs only)")
         return self
+
+class FdtdConfigSpec(_TimeDomainConfig):
+    """Finite-difference time-domain solver on a Yee grid."""
+
+
+class DgtdConfigSpec(_TimeDomainConfig):
+    """Discontinuous Galerkin elements. Domain pitches refer to element sizes."""
+    element: Literal["hex", "tet"]
+    degree: int = Field(strict=True, ge=1, le=6)
+    flux: Literal["upwind", "central"]
+    precision: Literal["single", "double"]
+
+    @model_validator(mode="after")
+    def _order(self):
+        _req(self.element != "tet" or self.degree <= 4,
+             "tetrahedral DGTD degree must be between 1 and 4")
+        return self
+
 
 _TRANSVERSE = {"x": ("y", "z"), "y": ("x", "z"), "z": ("x", "y")}
 
@@ -1423,6 +1441,7 @@ class EigenConfigSpec(_PeriodicConfig):
     ky: Union[float, list[float]]
     frequency_range: Range2
     decay_range: Range2
+    integration_points: int = Field(strict=True, ge=32)
 
     @field_validator("kx", "ky", "frequency_range", "decay_range", mode="before")
     @classmethod
@@ -1446,7 +1465,7 @@ class EigenConfigSpec(_PeriodicConfig):
 #: 求解器名 → 包络段形状（协议给**认识的**求解器定形状；开放集合语义
 #: 不变——未列名的求解器其 config 只要求是 dict，"装没装 / 形状对不对"
 #: 是部署事实，归内核能力表拒绝）。
-_CONFIG_OF = {"fdtd": FdtdConfigSpec, "mode": ModeConfigSpec,
+_CONFIG_OF = {"fdtd": FdtdConfigSpec, "dgtd": DgtdConfigSpec, "mode": ModeConfigSpec,
               "rcwa": RcwaConfigSpec, "eigen": EigenConfigSpec}
 
 class SimConfig(_StrictModel):
@@ -1455,7 +1474,7 @@ class SimConfig(_StrictModel):
     solver: str = Field(pattern=_SOLVER_NAME)
     # 包络段：dict 进、按 solver 分派验证后物化为对应 Spec 实例
     # （认识谁验谁；未列名求解者原样透传——形状归部署侧能力表）。
-    config: Optional[Union[FdtdConfigSpec, ModeConfigSpec, RcwaConfigSpec,
+    config: Optional[Union[FdtdConfigSpec, DgtdConfigSpec, ModeConfigSpec, RcwaConfigSpec,
                             EigenConfigSpec, dict]] = None
     run: RunSpec = Field(default_factory=RunSpec)
 
@@ -1473,12 +1492,12 @@ class SimConfig(_StrictModel):
             object.__setattr__(self, "config", spec.model_validate(
                 self.config if isinstance(self.config, dict)
                 else self.config.model_dump(), context={"plan": self.run.plan}))
-        if self.run.build and solver != "fdtd":
+        if self.run.build and solver not in ("fdtd", "dgtd"):
             raise ValueError(
-                f"run.build is an fdtd-only preview mode — {solver!r} has "
+                f"run.build is a time-domain preview mode — {solver!r} has "
                 f"no build preview; submit it as a normal {solver} job")
-        if self.run.plan and solver != "fdtd":
+        if self.run.plan and solver not in ("fdtd", "dgtd"):
             raise ValueError(
-                f"run.plan is an fdtd-only kernel planner mode — the "
+                f"run.plan is a time-domain kernel planner mode — the "
                 f"{solver} planner copy is not migrated yet (LEDGER L-62)")
         return self

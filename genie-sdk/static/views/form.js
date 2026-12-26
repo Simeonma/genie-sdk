@@ -1,6 +1,6 @@
 import { runAfterEdits } from "../core/ring.js";
-import { toast } from "../modules/state.js";
-import { el, py, parseComplex, formatComplex, fdtdSolver } from "../modules/util.js";
+import { timeSolver, toast } from "../modules/state.js";
+import { el, py, parseComplex, formatComplex, buildCommand } from "../modules/util.js";
 import { GEO_TYPE_LABEL, previewEl } from "./previews.js";
 
 const MAT_TYPE_LABEL = { const: "Const material", lorentz: "Lorentz material" };
@@ -265,7 +265,7 @@ export function DOMAIN_SCHEMA(sv, gs, setGs, gmon, setGm) {
     items: [
       CS_PAIR_TABLE({ caption: "Domain range", path: "domain",
         center: d.center, size: d.size, setSlot }),
-      { type: "table", caption: "FDTD solver settings",
+      { type: "table", caption: sv.kind.toUpperCase() + " solver settings",
         cols: [{ label: "time", unit: "fs" }, { label: "CFL" },
                { label: "auto shutoff" }],
         rows: [{
@@ -284,11 +284,28 @@ export function DOMAIN_SCHEMA(sv, gs, setGs, gmon, setGm) {
     ],
   }];
 
+  if (sv.kind === "dgtd") {
+    const choice = (key, options) => ({
+      kind: "select", path: "dgtd." + key, options, value: cfg[key],
+      onSet: (value) => commit(key, py(value)),
+    });
+    sections[0].items.push({
+      type: "table", caption: "Spatial discretization",
+      cols: [{ label: "Element" }, { label: "Degree" }, { label: "Flux" }, { label: "Precision" }],
+      rows: [{ cells: [
+        choice("element", ["hex", "tet"]),
+        { kind: "num", path: "dgtd.degree", value: cfg.degree,
+          hint: cfg.element === "tet" ? "1–4" : "1–6", onSet: (v) => commit("degree", py(v)) },
+        choice("flux", ["upwind", "central"]), choice("precision", ["single", "double"]),
+      ] }],
+    }, { type: "note", text: "Spacing controls element size. Degree controls interpolation inside each element." });
+  }
+
   /* 2. Base mesh —— Manual（均匀步长）/ Auto（build 回填的段表）互斥 */
   sections.push(...MESH_SECTIONS({
     axes: ["x", "y", "z"], d, key: "domain", path: "domain", addrLit: py(sv.name),
     stepNoun: "dx", commit,
-    onAuto: () => runAfterEdits("genie.build_fdtd(auto_grid=True)", { echo: true })
+    onAuto: () => runAfterEdits(buildCommand(sv, true), { echo: true })
       .catch((err) => toast(err.message, "err")),
   }));
 
@@ -447,6 +464,17 @@ function eigenSections(config, commit) {
                                { label: "Decay min, max", unit: "THz" }],
         rows: [{ cells: [windowCell("frequency_range", "Frequency"), windowCell("decay_range", "Decay")] }] },
       { type: "note", text: "Positive decay means loss. Negative decay means gain." },
+      { type: "row", label: "Integration points", controls: [{
+        kind: "str", path: "eigen.integration_points", value: _dispValue(config.integration_points),
+        aria: "Integration points per k point", hint: "Enter an integer of at least 32 or a parameter expression.",
+        validate: (s) => {
+          const v = numberList(s);
+          if (v?.length !== 1 || (typeof v[0] === "number" && (!Number.isSafeInteger(v[0]) || v[0] < 32)))
+            return "Enter an integer of at least 32.";
+        },
+        onSet: (s) => commit("integration_points", py(numberList(s)[0])),
+      }] },
+      { type: "note", text: "Per k point, including both sides of branch cuts. Verification adds 8 points per candidate circle." },
     ] },
   ];
 }
@@ -1315,10 +1343,10 @@ export const FormPanel = {
   },
 
   _domain(body) {
-    const sv = fdtdSolver(this.cfg);
+    const sv = timeSolver(this.cfg);
     if (!sv) return;
-    const title = sv.name === "fdtd" ? "FDTD solver" : "FDTD solver · " + sv.name;
-    body.appendChild(this._paneId("solver_fdtd", title));
+    const title = sv.kind.toUpperCase() + " solver" + (sv.name === sv.kind ? "" : " · " + sv.name);
+    body.appendChild(this._paneId("solver_" + sv.kind, title));
     // 全局单例写腿：global_source / global_monitor 逐键各发一句 genie.set。
     const mkSingleton = (addr) => (fields) => {
       const lines = [];
@@ -1381,7 +1409,7 @@ export const FormPanel = {
 
   _mesh(body) {
     // mesh 卡：每项一张卡（MESH_SCHEMA + kit），卡内是标准节。
-    const sv = fdtdSolver(this.cfg);
+    const sv = timeSolver(this.cfg);
     for (const [m] of this._items(sv?.config?.mesh || [])) {
       const addr = sv.name + "." + m.name;
       const wrap = el("div", "pane-body");
@@ -1696,7 +1724,7 @@ export const FormPanel = {
   },
 
   _port(body) {
-    const sv = fdtdSolver(this.cfg);
+    const sv = timeSolver(this.cfg);
     for (const [p] of this._items(sv?.config?.port || [])) {
       const addr = sv.name + "." + p.name;
       const wrap = el("div", "pane-body");
@@ -1706,12 +1734,12 @@ export const FormPanel = {
   },
 
   _source(body) {
-    // source 卡 = SOURCE_SCHEMA + kit；地址 = <当前 fdtd 名>.<源名>。
-    const sv = fdtdSolver(this.cfg);
+    // source 卡 = SOURCE_SCHEMA + kit；地址 = <当前时域求解器名>.<源名>。
+    const sv = timeSolver(this.cfg);
     const list = sv?.config?.source || [];
     if (!list.length) {
       body.appendChild(this._paneEmpty("soft_source", "No sources yet",
-        "Add from the FDTD ribbon: Sources ▸ Soft source / Plane wave"));
+        "Add from the solver ribbon: Sources ▸ Soft source / Plane wave"));
       return;
     }
     for (const [src] of this._items(list)) {
@@ -1722,13 +1750,13 @@ export const FormPanel = {
     }
   },
 
-  // monitor 卡 = MONITOR_SCHEMA + kit；地址 = <当前 fdtd 名>.<监视器名>。
+  // monitor 卡 = MONITOR_SCHEMA + kit；地址 = <当前时域求解器名>.<监视器名>。
   _monitor(body) {
-    const sv = fdtdSolver(this.cfg);
+    const sv = timeSolver(this.cfg);
     const list = sv?.config?.monitor || [];
     if (!list.length) {
       body.appendChild(this._paneEmpty("mon_time", "No monitors yet",
-        "Add from the FDTD toolbar: Monitors ▸ Time / Freq / Index"));
+        "Add from the solver toolbar: Monitors ▸ Time / Freq / Index"));
       return;
     }
     for (const [m] of this._items(list)) {

@@ -2,7 +2,7 @@ import { exec } from "../core/bus.js";
 import { Dock } from "./dock.js";
 import { el, py } from "./util.js";
 import { FormPanel } from "../views/form.js";
-import { eigenCaption, eigenControls, eigenQuantity,
+import { eigenBandRows, eigenCaption, eigenControls, eigenQuantity,
          modeCaption, modeControls, newRcwaPlot, plotSelect as _mtxSelect,
          rcwaCaption, rcwaControls, rcwaQuantity, rcwaSelection } from "../views/solver_plot.js";
 
@@ -37,7 +37,7 @@ export function openPlot(src) {
     p.rcwa = newRcwaPlot();
     p.sel.field = "T";
   } else if (src.kind === "eigen") {
-    p.eigen = { index: 0, mode: 0 };
+    p.eigen = { index: 0, mode: 0, display: "points" };
     p.sel.field = "frequency";
   } else if (src.kind === "mode") {
     p.mode = { wavelength: 0, index: 0, plane: "cross-section" };
@@ -1076,12 +1076,28 @@ function _drawLine(ctx, v, p, M, pw, ph) {
   _ticksCoords(ctx, v, v.axes[0], M, pw, ph, "x", w, xt, T);
 }
 
-// Each mode belongs only to its sampled k. Connecting neighbours would
-// invent a band assignment at crossings, degeneracies and empty windows.
 function _drawEigen(ctx, v, p, M, pw, ph, vals, X, Y, T) {
   const { kx, mode_offsets: offsets } = v.eigen;
   const { index, mode } = p.eigen;
   const active = offsets[index] + mode;
+  // Only the SDK assigns bands. A gap, unresolved Q or hidden value breaks a line.
+  if (p.eigen.display === "bands") {
+    let previous = new Map();
+    ctx.beginPath();
+    ctx.strokeStyle = T.line;
+    ctx.lineWidth = 1.4;
+    for (let i = 0; i < kx.length; i++) {
+      const current = eigenBandRows(v.eigen, i);
+      for (const [id, j] of current) {
+        const k = previous.get(id);
+        if (k == null || j == null || !Number.isFinite(vals[k]) || !Number.isFinite(vals[j])) continue;
+        ctx.moveTo(X(i - 1), Y(vals[k]));
+        ctx.lineTo(X(i), Y(vals[j]));
+      }
+      previous = current;
+    }
+    ctx.stroke();
+  }
   ctx.fillStyle = T.line;
   let visible = false;
   for (let i = 0; i < kx.length; i++) {
