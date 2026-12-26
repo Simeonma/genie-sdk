@@ -170,6 +170,9 @@ class App:
         self.session = None
         self.port = None
         self._srv = None
+        self.updater = None
+        self.exit_for_update = None
+        self._changes = threading.Lock()
 
     # -- lifecycle ----------------------------------------------------
 
@@ -231,19 +234,17 @@ class App:
             return self.session.home
         return self.workspace
 
-    def _doc_dirty(self) -> bool:
+    def _doc_dirty(self, *, unknown=False) -> bool:
         if self.session is None:
-            return False
+            return unknown
         try:
             _epoch, _nxt, evs = self.session.events(0)
         except Exception:                            # noqa: BLE001 — never block setdir on projection
-            return False
-        dirty = False
-        for ev in evs:
+            return unknown
+        for ev in reversed(evs):
             if ev.get("ev") == "cfg":
-                dirty = bool(((ev.get("cfg") or {}).get("doc") or {})
-                             .get("dirty"))
-        return dirty
+                return bool(((ev.get("cfg") or {}).get("doc") or {}).get("dirty", unknown))
+        return unknown
 
     def result_mode(self) -> bool:
         'Q134: result mode = a live result is bound to the open document (its last run succeeded and was not voided) and nothing is in flight.'
@@ -336,6 +337,8 @@ class _RouteHandler(BaseHTTPRequestHandler):
         if path.startswith("/session/"):
             if self.headers.get(SESSION_TOKEN_HEADER) != app.token:
                 return self._json(401, {"error": "session token required"})
+            if path.startswith("/session/update"):
+                return self._json(403, {"error": "Update from Studio."})
             if path == "/session/model" or path.startswith("/session/model/"):
                 # 模型 key 是**人的**配置，不是 agent 的动词：外部 harness 走
                 # /session/* 拿不到它、不许改它，也不许借 host 当探测代理
@@ -347,7 +350,10 @@ class _RouteHandler(BaseHTTPRequestHandler):
                                path[len("/session"):] or "/", parsed)
         if method == "POST":                        # cross-site guard on the browser surface (same-origin sends none)
             origin = self.headers.get("Origin")
-            if origin and origin != f"http://127.0.0.1:{app.port}":
+            host = f"127.0.0.1:{app.port}"
+            if path.startswith("/update/") and (not origin or self.headers.get("Host") != host):
+                return self._json(403, {"error": "Update from Studio."})
+            if origin and origin != f"http://{host}":
                 return self._json(403, {"error": "cross-origin"})
         return self._verbs(app, method, path, parsed)
 
@@ -372,7 +378,14 @@ class _RouteHandler(BaseHTTPRequestHandler):
             body = self._read_json()                # read even when unmatched: the client must not see a reset
             route = _POST.get(path)
             if route is not None:
-                return route(self, app, body)
+                # Hold the idle check and handoff against writes from all tabs and agents.
+                # Network calls and native pickers must not block a user action.
+                if path in ("/update/download", "/pick", "/model/discover", "/auth/login", "/auth/logout", "/cancel"):
+                    return route(self, app, body)
+                with app._changes:
+                    if app.updater and app.updater.installing:
+                        return self._json(409, {"error": "Studio is restarting."})
+                    return route(self, app, body)
         return self._json(404, {"error": "no route"})
 
     def _static(self, rel: str):
@@ -445,6 +458,39 @@ def _model_discover(app, body) -> dict:
     return {"models": sorted(names - {""}), "base_url": base}
 
 # ── route handlers (the two tables sit at the bottom) ─────────────────────
+
+def _update_check(h, app, q):
+    try:
+        result = app.updater.check() if app.updater else {"supported": False}
+    except RuntimeError as exc:
+        return h._json(502, {"error": str(exc)})
+    return h._json(200, result)
+
+def _update_download(h, app, body):
+    if not app.updater:
+        return h._json(409, {"error": "Updates are unavailable in this installation."})
+    try:
+        app.updater.download(body.get("version"))
+    except RuntimeError as exc:
+        return h._json(502, {"error": str(exc)})
+    return h._json(200, {"ok": True})
+
+def _update_install(h, app, body):
+    if not app.updater:
+        return h._json(409, {"error": "Updates are unavailable in this installation."})
+    if app.session.busy or app.session.inflight or chat_running(app.workspace):
+        return h._json(409, {"error": "Wait for all runs and Agent conversations to finish."})
+    if app._doc_dirty(unknown=True) or app.script.read(focused=True)["dirty"]:
+        return h._json(409, {"error": "Save the project and script before updating."})
+    try:
+        app.updater.install(body.get("version"))
+    except RuntimeError as exc:
+        return h._json(409, {"error": str(exc)})
+    try:
+        h._json(200, {"ok": True})
+    finally:
+        if app.exit_for_update:
+            app.exit_for_update()
 
 def _events(h, app, q):
     since = int(q.get("since", ["0"])[0])
@@ -582,6 +628,7 @@ def _say(h, app, body):
 
 #: GET routes of both surfaces (browser + `/session/*`); `/static/*` is a prefix, not a row
 _GET = {
+    "/update": _update_check,
     "/": lambda h, app, q: h._static("index.html"),       # the Studio shell (static/index.html)
     "/events": _events,                                   # ring projection (single 300ms tick)
     "/auth": lambda h, app, q: h._json(200, auth.status(app)),          # login status (whoami-backed, sanitized)
@@ -597,6 +644,8 @@ _GET = {
 
 #: POST routes of both surfaces
 _POST = {
+    "/update/download": _update_download,
+    "/update/install": _update_install,
     "/auth/login": lambda h, app, body: h._json(          # the GUI login (token captured host-side)
         200, auth.login(app, str(body.get("username") or ""),
                         str(body.get("password") or ""))),

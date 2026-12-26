@@ -167,9 +167,10 @@ def submit(env, cfg_or_cfgs, *, n_gpu=None, build=False, plan=False):
     'Submit and return handles immediately (no staging, no waiting, zero terminal text; single = batch of 1, same shape as the public surface).'
     single = isinstance(cfg_or_cfgs, dict)
     cfgs = [cfg_or_cfgs] if single else list(cfg_or_cfgs)
+    cfgs = _payload(cfgs, n_gpu, build, plan)
     _validate(cfgs)
     cfgs = [resolve_parameters(cfg) for cfg in cfgs]
-    ids = env.client().submit(_payload(cfgs, n_gpu, build, plan))  # always batch form
+    ids = env.client().submit(cfgs)  # always batch form
     return ids[0] if single else ids
 
 def _compute(status: dict) -> dict:

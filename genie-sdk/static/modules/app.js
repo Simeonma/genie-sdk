@@ -69,6 +69,11 @@ function writeScript(save, path) {
 
 export const scriptSave = (path) => writeScript(true, path);
 
+// The editor can be ahead of the host until its debounced write completes.
+export function scriptNeedsSave() {
+  return switching || unsent || document.getElementById("script-path").classList.contains("dirty");
+}
+
 export async function switchScript(changeTarget) {
   if (switching) return;
   const ed = document.getElementById("code-editor");

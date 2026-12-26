@@ -16,6 +16,7 @@ from genie.core import material as core_material
 from genie.core import results as core_results
 from genie.core import structurelib as core_structurelib
 from genie.core.model import Model
+from genie.core.model.defaults import DEFAULT_PPW, prepare_auto_grid
 from genie.core.model.draft import PERIODIC_DRAFTS, TIME_DOMAIN_DRAFTS, to_wire
 from genie.core.model.handle import PeriodicEnvelope, SOLVER_KINDS
 from genie.net import GenieJobError
@@ -998,6 +999,8 @@ class Surface:
             cfg = to_wire(env._cfg)
             return {**cfg.pop("domain", {}), **cfg}
         out = to_wire(env._options) if env.kind in TIME_DOMAIN_DRAFTS else {}
+        if env.kind == "fdtd":
+            out.setdefault("ppw", DEFAULT_PPW)
         for user, (section, wire) in _SOLVER_FIELDS.items():
             if hasattr(env, "_FIELDS") and user in env._FIELDS:
                 out[user] = getattr(env, user)   # mode：boundary 在包络顶层
@@ -1180,7 +1183,7 @@ class Surface:
             if meta.get("quality") is None:
                 self.fit_material(name)
 
-    def _backfill_grid_tables(self, jid, solver):
+    def _backfill_grid_tables(self, jid, solver, cfg):
         comp = self._job_digest_compute(jid) or {}
         tables = (comp.get("grid") or {}).get("tables")
         if not tables:
@@ -1189,12 +1192,21 @@ class Surface:
                 f"grid.tables — the server stack predates "
                 f"protocol 2.0.10 (upgrade the relay/cluster wheels and "
                 f"retry)")
-        envlp = self._model.envelope(solver)
-        d = envlp.domain
+        if not isinstance(tables, dict) or not all(tables.get(a) for a in "xyz"):
+            raise RuntimeError(f"auto_grid: job {jid} returned incomplete grid.tables")
+        # Check the whole returned grid before writing a single draft slot.
+        # cfg is the submission copy and retains the original expressions.
+        domain = cfg["config"]["domain"]
         for a in "xyz":
-            setattr(d, f"{a}_spacing", [dict(t) for t in tables[a]])
+            domain[f"{a}_spacing"] = tables[a]
+        chain._validate([cfg])
+        d = self._model.envelope(solver).domain
+        for key in ("center", "size"):
+            if getattr(d, key) is None:
+                setattr(d, key, domain[key])
+        for a in "xyz":
+            setattr(d, f"{a}_spacing", tables[a])
         d.dx = d.dy = d.dz = None
-        return {a: len(tables[a]) for a in "xyz"}
 
     def _job_digest_compute(self, jid):
         for st in self._env.client().job_statuses([jid]):
@@ -1236,6 +1248,8 @@ class Surface:
             solver = next((s.name for s in self._model._solvers.values() if s.kind == expect),
                           solver)
         got = getattr(self._model.envelope(solver), "kind", None)
+        if not isinstance(auto_grid, bool):
+            raise TypeError("auto_grid requires True or False")
         if auto_grid:
             self._guard_result_bound()
         if got != expect:
@@ -1246,7 +1260,8 @@ class Surface:
                 f"{got!r} job)")
         env = self._env
         cfg = self._model.to_config(solver)
-        chain._validate([cfg])
+        if auto_grid:
+            prepare_auto_grid(cfg["config"]["domain"])
         kind = "build" if build else "run"
         jid = chain.submit(env, cfg, n_gpu=n_gpu,
                            build=build, plan=auto_grid)
@@ -1255,7 +1270,11 @@ class Surface:
         outcome = list(chain.as_completed(env, [jid]))[0]
         if outcome["state"] in TERMINAL_OK:
             if auto_grid:
-                self._backfill_grid_tables(jid, solver)
+                try:
+                    self._backfill_grid_tables(jid, solver, cfg)
+                except Exception as exc:
+                    chain.settle(env, env.doc_path, jid, "failed", str(exc))
+                    raise
                 # Commit the executed mesh and its digest before binding a
                 # result or settling a preview. Both read the staged archive.
                 self.save()

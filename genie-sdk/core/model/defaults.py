@@ -4,6 +4,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from genie_protocol import spacing_equal
+
 from .draft import PERIODIC_DRAFTS
 
 #: speed of light (m/s) — the default band is anchored at 1.55 µm
@@ -15,6 +17,7 @@ DEFAULT_CENTER = (0.0, 0.0, 0.0)
 DEFAULT_SIZE = 2.0e-6
 DEFAULT_SPACING = 5.0e-8
 DEFAULT_DG_SPACING = 2.0e-7
+DEFAULT_PPW = 14
 DEFAULT_TOTAL_TIME = 1.0e-12
 DEFAULT_CFL = 0.99
 DEFAULT_AUTO_SHUTOFF = 1.0e-6
@@ -93,10 +96,26 @@ def _uniform_spacing(d: dict, axes, default=DEFAULT_SPACING) -> None:
     explicit = [d[k] for k in keys if d.get(k) is not None]
     # Ambiguous choices remain absent in the view. Wire validation names
     # the missing axis on submission, so a draft can still be edited.
-    if explicit and any(v != explicit[0] for v in explicit[1:]):
-        return
+    for v in explicit[1:]:
+        base = explicit[0]
+        if v != base and (isinstance(v, str) or isinstance(base, str)
+                          or not spacing_equal(v, base)):
+            return
     for key in keys:
         _set(d, key, explicit[0] if explicit else default)
+
+
+def _window(d: dict) -> None:
+    _set(d, "center", list(DEFAULT_CENTER))
+    _set(d, "size", [DEFAULT_SIZE] * 3)
+
+
+def prepare_auto_grid(d: dict) -> None:
+    """Discard the old grid on the submission copy, before expression resolution."""
+    for a in "xyz":
+        d.pop(f"d{a}", None)
+        d.pop(f"{a}_spacing", None)
+    _window(d)
 
 
 def _domain(d: dict, *, dg: bool) -> None:
@@ -104,8 +123,7 @@ def _domain(d: dict, *, dg: bool) -> None:
     # defines the base grid itself and its window must be explicit (the
     # default window could not cover the table)
     if not any(d.get(f"{a}_spacing") for a in "xyz"):
-        _set(d, "center", list(DEFAULT_CENTER))
-        _set(d, "size", [DEFAULT_SIZE] * 3)
+        _window(d)
     _set(d, "total_time", DEFAULT_TOTAL_TIME)
     _set(d, "cfl", DEFAULT_CFL)
     _set(d, "auto_shutoff", DEFAULT_AUTO_SHUTOFF)
@@ -265,7 +283,7 @@ def _periodic(conf: dict, kind: str) -> None:
     _set(d, "center", list(DEFAULT_CENTER))
     _set(d, "l1", [1e-6, 0.])
     _set(d, "l2", [0., 1e-6])
-    _set(conf, "truncation", {"n": 10})
+    _set(conf, "truncation", {"n": 8 if kind == "eigen" else 10})
     _set(conf, "z_slice_tolerance", 5e-9)
     if kind == "eigen":
         _set(conf, "kx", 0.)
@@ -384,6 +402,8 @@ def effective_config(conf: dict, kind: str,
         _periodic(out, kind)
     else:
         _time_domain(out, kind)
+        if kind == "fdtd":
+            _set(out, "ppw", DEFAULT_PPW)
         if kind == "dgtd":
             _set(out, "element", "hex")
             _set(out, "degree", 3)

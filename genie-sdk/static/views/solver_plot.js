@@ -142,11 +142,13 @@ export function eigenControls(p, v, scale, update, redraw) {
   choice.title = caption.slice(1).join(" · ");
   if (v.eigen.verification_points) {
     const points = v.eigen.contour_points[index];
-    point.title += ` · ${points} global + ${v.eigen.verification_points[index]} verification points`;
+    const checks = v.eigen.verification_points[index];
+    point.title += ` · ${points} global + ${checks} verification = ${points + checks} points`;
     if (modes.length) {
       const drift = v.eigen.frequency_drift[offsets[index] + mode];
-      choice.title += " · Frequency drift (Hz) " + drift.map((delta, i) =>
-        `vs ${Math.floor(points / 2 ** (i + 1))} points ${delta == null ? "—" : Number(delta.toPrecision(4))}`).join(" · ");
+      // Actual global counts include refinement. Coarse subsets use the base count.
+      choice.title += " · Frequency drift (Hz) · " + drift.map((delta, i) =>
+        `${delta == null ? "—" : Number(delta.toPrecision(4))} vs 1/${2 ** (i + 1)} of base`).join(" · ");
     }
   }
   row.append(control("Result", result), control("Scale", scale), control("Display", display),

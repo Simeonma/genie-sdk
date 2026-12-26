@@ -88,10 +88,9 @@ def _connect() -> int:
                       "token": data["token"]}))
     return 0
 
-def _version_text() -> str:
+def _version_text(installed: bool) -> str:
     import genie
-    root = os.path.dirname(os.path.dirname(os.path.abspath(genie.__file__)))
-    kind = "editable" if os.path.isdir(os.path.join(root, ".git")) else "wheel"
+    kind = "wheel" if installed else "editable"
     return f"{genie.__version__} · {kind}"
 
 def _studio_args(rest):
@@ -180,19 +179,27 @@ def _studio(rest) -> int:
         return 0
     url = f"http://127.0.0.1:{studio.port}"
     win = _native_window(studio, url) if native else None
+    from .update import Updater, installed_wheel
+    installed = installed_wheel()
+    stopped = threading.Event()
+    if installed and gw == DEFAULT_GATEWAY:
+        studio.exit_for_update = win.destroy if win is not None else stopped.set
+        studio.updater = Updater(studio, native=win is not None)
     print(f"Genie Studio: {url}"
-          f" (genie {_version_text()}; workspace: {studio.workspace};"
+          f" (genie {_version_text(installed)}; workspace: {studio.workspace};"
           f" plate: {studio.plate_path}"
           + ("" if win is not None else "; Ctrl+C to stop") + ")")
     try:
         if win is None:
-            threading.Event().wait()               # browser mode: block to keep serving
+            stopped.wait()                         # Ctrl+C or the verified installer handoff
         else:
             _run_window(win, "--debug" in rest)
     except KeyboardInterrupt:
         pass
     finally:
         studio.stop()
+    if studio.updater and studio.updater.after_stop:
+        studio.updater.after_stop()
     return 0
 
 def _focus_studio_window(pid) -> bool:

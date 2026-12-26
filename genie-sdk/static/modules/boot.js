@@ -1,6 +1,7 @@
 import { bindMenu } from "../views/menu.js";
 import { runScript } from "./script.js";
 import { login, logout, status, scriptSave, switchScript } from "./app.js";
+import { initUpdate } from "./update.js";
 import { SessionSync, clearTerminal } from "./term.js";
 import { currentCursor, execChecked, onBatch, pollOnce } from "../core/ring.js";
 import { finishExec, get, post } from "../core/bus.js";
@@ -112,6 +113,17 @@ $("file-open-btn")?.addEventListener("click", () => fileOpen());
 $("file-save-btn")?.addEventListener("click", () => fileSave());
 $("file-saveas-btn")?.addEventListener("click", () => fileSave(true));
 $("file-setdir-btn")?.addEventListener("click", () => setDirectory());
+
+const updateButton = $("sdk-update");
+initUpdate(updateButton, (version, progress) => fileAction("Update", async () => {
+  await post("/update/download", { version });
+  progress.textContent = "Saving your project…";
+  const pre = await saveFirst();
+  if (!pre) return;
+  if (pre.code) await execChecked(pre.code, { ifCurrent: pre.ifCurrent });
+  await post("/update/install", { version });
+  return pre.ifCurrent;
+}));
 
 /* ══ 接线（显示链路 + 表单编辑通道；工具条等器官仍不接线） ══════ */
 /* 阶段 5b 单模式：表单编辑实时写入活动 SimConfig 并刷新全部视图；
@@ -396,6 +408,7 @@ export function connDialog(initialView) {
   document.addEventListener("keydown", onKey);
   // 闸门态：登录框不可关（没有可用的工作区可回）
   if (_authGate) {
+    $("v2-conn-save").before(updateButton);
     const x = $("v2-conn-x");
     if (x) x.style.display = "none";
     const c = $("v2-conn-cancel");   /* 没有必要给"取消"——没登录没有可去的地方 */

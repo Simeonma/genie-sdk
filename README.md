@@ -37,6 +37,19 @@ From a source checkout (the tree ships `protocol/` next to the SDK sources;
 pip install .
 ```
 
+## Update from Studio
+
+Studio checks for updates in the background. Choose **Update to …** in
+the top bar or on the sign-in screen, then **Update and restart**. Save
+your Python script and let simulations and Agent conversations finish
+first. Studio verifies the download, saves your project and restarts in
+the same Python environment. Reopen the saved project to continue.
+Python variables in memory are cleared on restart.
+
+Updates use the default Genie service and the release checksum on GitHub.
+Source checkouts and custom gateways do not offer this button. If your
+installed version predates the button, use the installer above once.
+
 ## Connect to the cloud
 
 GENIE simulations run on a cloud GPU cluster; the service endpoint is

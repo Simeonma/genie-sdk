@@ -119,30 +119,75 @@ const setVia = (addrLit) => (field, literal) => {
   edit("genie.set(" + addrLit + ", " + field + "=" + literal + ")");
 };
 
-// Base mesh 节 + 段表节：fdtd 三轴与 mode 两横轴同一副；onAuto 是 Auto 档的写腿（只有 fdtd 有）。
-function MESH_SECTIONS({ axes, d, key, path, addrLit, stepNoun, onAuto, commit }) {
-  const has = axes.some((a) => Array.isArray(d[`${a}_spacing`]));
+// 只拦截写错单位的单个字面量。表达式保持原文，由 SDK 求值。
+function meshInput(length, write) {
+  return {
+    kind: "num", unit: length ? "len" : null,
+    onSet: (value, input) => {
+      if (!Number.isNaN(parseSuffixed(input.value))) {
+        if (!length) return KIT._reject(input, "Enter a refinement factor without units.");
+        if (!lengthList(input.value)) return KIT._reject(input, "Enter a length, e.g. 15[nm].");
+      }
+      write(value);
+    },
+  };
+}
+
+// 段表与均匀步长逐轴互斥。时域求解器可规划，只有 FDTD 可设置每波长网格数。
+function MESH_SECTIONS({ axes, d, key, path, addrLit, solver, commit }) {
+  let ppwError = null;
+  const onAuto = () => {
+    if (ppwError) return toast(ppwError, "err");
+    runAfterEdits(buildCommand(solver, true), { echo: true })
+      .catch((err) => toast(err.message, "err"));
+  };
+  const uniform = axes.filter((a) => !Array.isArray(d[`${a}_spacing`]));
+  const has = uniform.length < axes.length;
   const gridItems = [{ type: "row", label: "Grid mode", controls: [{
       kind: "select", value: has ? "Auto" : "Manual",
-      options: onAuto || has ? ["Manual", "Auto"] : ["Manual"],
+      options: solver || has ? ["Manual", "Auto"] : ["Manual"],
       confirm: has
-        ? "Switching to Manual clears the auto-mesh segment tables. Continue?"
+        ? "Switching to Manual clears all mesh segment tables. Continue?"
         : null,
-      onPick: (v) => {
+      onPick: (v, select) => {
         if (v === "Auto") {
-          if (onAuto && !has) onAuto();
+          if (solver && !has) {
+            select.value = "Manual";  // 自动规划成功回填后才显示 Auto。
+            onAuto();
+          }
         } else if (has) {
           edit("genie.set(" + addrLit + ", "
             + axes.map((a) => `${a}_spacing=None`).join(", ") + ")");
         }
       } }] }];
-  if (!has) {
+  if (uniform.length) {
     gridItems.push({ type: "table", caption: "Base mesh step",
-      cols: axes.map((a) => ({ label: `d${a}`, unit: "µm" })),
-      rows: [{ cells: axes.map((a) => ({
-        kind: "num", path: `${path}.d${a}`, value: d[`d${a}`], unit: "len",
-        onSet: (v) => commit(`d${a}`, py(v)),
+      cols: uniform.map((a) => ({ label: `d${a}`, unit: "µm" })),
+      rows: [{ cells: uniform.map((a) => ({
+        path: `${path}.d${a}`, value: d[`d${a}`],
+        ...meshInput(true, (v) => commit(`d${a}`, py(v))),
       })) }] });
+  }
+  if (solver?.kind === "fdtd") {
+    gridItems.push({ type: "row", label: "Auto mesh · points per wavelength (PPW)", controls: [{
+      kind: "str", path: "fdtd.ppw", value: solver.config.ppw,
+      hint: "Enter a positive integer or a parameter expression.",
+      validate: (s) => {
+        const values = numberList(s);
+        const v = values?.[0];
+        const valid = values?.length === 1 && (typeof v === "number"
+          ? Number.isSafeInteger(v) && v > 0
+          : !looksLikeBareUnit(v) && Number.isNaN(parseSuffixed(v)));
+        ppwError = valid ? null : "PPW must be a positive integer or a parameter expression.";
+        return ppwError;
+      },
+      onSet: (s) => commit("ppw", py(numberList(s)[0])),
+    }] }, { type: "note", text: "Higher PPW targets a finer mesh in each material. "
+      + (has ? "Rebuild to replace the current mesh on all axes."
+             : "Choose Auto to apply it. Manual steps stay unchanged until then.") });
+    if (has) gridItems.push({ type: "row", controls: [{
+      kind: "button", text: "Rebuild auto mesh", onClick: onAuto,
+    }] });
   }
   const sections = [{ type: "section", key: key + ":grid", title: "Base mesh",
     open: true, items: gridItems }];
@@ -153,8 +198,7 @@ function MESH_SECTIONS({ axes, d, key, path, addrLit, stepNoun, onAuto, commit }
           text: `${d[`${a}_spacing`].length} segments · `
             + `${_fmtSeg(d[`${a}_spacing`])}` }] }));
     items.push({ type: "note",
-      text: "Segment tables are the nonuniform base mesh (mutually exclusive "
-      + `with ${stepNoun}); switching to Manual clears them.` });
+      text: "Each table replaces the step on its axis. Switching to Manual clears all tables." });
     sections.push({ type: "section", key: key + ":segments",
       title: "Auto mesh · segments", open: false, items });
   }
@@ -301,12 +345,9 @@ export function DOMAIN_SCHEMA(sv, gs, setGs, gmon, setGm) {
     }, { type: "note", text: "Spacing controls element size. Degree controls interpolation inside each element." });
   }
 
-  /* 2. Base mesh —— Manual（均匀步长）/ Auto（build 回填的段表）互斥 */
   sections.push(...MESH_SECTIONS({
     axes: ["x", "y", "z"], d, key: "domain", path: "domain", addrLit: py(sv.name),
-    stepNoun: "dx", commit,
-    onAuto: () => runAfterEdits(buildCommand(sv, true), { echo: true })
-      .catch((err) => toast(err.message, "err")),
+    solver: sv, commit,
   }));
 
   sections.push({ type: "section", key: "domain:boundary", title: "Boundary",
@@ -464,9 +505,9 @@ function eigenSections(config, commit) {
                                { label: "Decay min, max", unit: "THz" }],
         rows: [{ cells: [windowCell("frequency_range", "Frequency"), windowCell("decay_range", "Decay")] }] },
       { type: "note", text: "Positive decay means loss. Negative decay means gain." },
-      { type: "row", label: "Integration points", controls: [{
+      { type: "row", label: "Base integration points", controls: [{
         kind: "str", path: "eigen.integration_points", value: _dispValue(config.integration_points),
-        aria: "Integration points per k point", hint: "Enter an integer of at least 32 or a parameter expression.",
+        aria: "Base integration points per k point", hint: "Enter an integer of at least 32 or a parameter expression.",
         validate: (s) => {
           const v = numberList(s);
           if (v?.length !== 1 || (typeof v[0] === "number" && (!Number.isSafeInteger(v[0]) || v[0] < 32)))
@@ -474,7 +515,7 @@ function eigenSections(config, commit) {
         },
         onSet: (s) => commit("integration_points", py(numberList(s)[0])),
       }] },
-      { type: "note", text: "Per k point, including both sides of branch cuts. Verification adds 8 points per candidate circle." },
+      { type: "note", text: "Per k point, including both sides of branch cuts. One refinement pass can add up to the base count. Verification adds 8 points per circle." },
     ] },
   ];
 }
@@ -558,7 +599,7 @@ export function MODE_SCHEMA(sv, commit) {
 
   sections.push(...MESH_SECTIONS({
     axes: [t1, t2], d, key: "mode", path: "mode.domain",
-    addrLit: JSON.stringify(name), stepNoun: "d", commit }));
+    addrLit: JSON.stringify(name), commit }));
 
   /* Boundary：4 条横截面边缘 → Boundary type → Bloch → PML */
   sections.push({ type: "section", key: "mode:boundary", title: "Boundary",
@@ -697,29 +738,21 @@ function wavelengthLiteral(s) {
   return xs.length === 1 ? py(xs[0]) : py(xs);
 }
 
-let MESH_METHOD = null;
 let SIM_UNIT = "frequency";
 
 export function MESH_SCHEMA(cfg, commit, addr, m) {
-  const useAbs = MESH_METHOD
-    ? MESH_METHOD === "absolute"
-    : ["x", "y", "z"].some((a) => m[`d${a}`] != null);
-  const method = useAbs ? "absolute" : "factor";
-  const writeStep = (a, v) => {
-    const key = useAbs ? "d" + a : "factor_" + a;
-    const other = useAbs ? "factor_" + a : "d" + a;
-    edit("genie.set(" + JSON.stringify(addr) + ", " + key + "=" + py(v)
-      + ", " + other + "=None)");
+  const axes = ["x", "y", "z"];
+  const cell = (a, absolute) => {
+    const [key, other] = absolute ? ["d" + a, "factor_" + a] : ["factor_" + a, "d" + a];
+    return {
+      path: `mesh.${a}.${absolute ? "d" : "factor"}`, value: m[key],
+      hint: absolute ? "Step must not exceed the base step on this axis."
+                     : "Divide the base step by this factor. 1 keeps the base step.",
+      ...meshInput(absolute, (v) => edit("genie.set(" + py(addr) + ", " + key + "=" + py(v)
+        + ", " + other + "=None)")),
+      onClear: () => commit(key, "None"),
+    };
   };
-  const cell = (a) => (useAbs
-    ? { kind: "num", path: `mesh.${a}.d`, value: m[`d${a}`], unit: "len",
-        hint: "absolute step; must not exceed the base step on that axis",
-        onSet: (v) => writeStep(a, v),
-        onClear: () => commit(`d${a}`, "None") }
-    : { kind: "num", path: `mesh.${a}.factor`, value: m[`factor_${a}`],
-        hint: "ratio to the base step; 1 = unchanged",
-        onSet: (v) => writeStep(a, v),
-        onClear: () => commit(`factor_${a}`, "None") });
   const pair = csPair(m.center, m.size);   /* 本 render 的写腿镜像 */
   return { sections: [{
     type: "section", key: "mesh:general", title: "General settings", open: true,
@@ -731,22 +764,17 @@ export function MESH_SCHEMA(cfg, commit, addr, m) {
           csWrite(addr, pair.c, pair.z);  /* 一条 exec 写对（同 domain 先例） */
         } }),
       { type: "table", caption: "Mesh control",
-        cols: [{ label: "Refine method" }, { label: "Growth rate" }],
-        rows: [{ cells: [
-          { kind: "select", value: method, options: ["factor", "absolute"],
-            rerender: true,
-            onPick: (v) => {
-              MESH_METHOD = v;
-              /* 绝对步长留空，由用户填；默认值（factor=1）由 resolver 给。 */
-            } },
-          { kind: "num", path: "mesh.growth_rate", value: m.growth_rate,
-            hint: "refinement transition gradient; 1 = hard step",
-            onSet: (v) => commit("growth_rate", py(v)) },
-        ] }] },
-      { type: "table", caption: useAbs ? "Refine step" : "Refine factor",
-        cols: ["x", "y", "z"].map((a) => ({
-          label: a, unit: useAbs ? "µm" : "" })),
-        rows: [{ cells: ["x", "y", "z"].map(cell) }] },
+        cols: axes.map((a) => ({ label: a })),
+        rows: [
+          { label: "Factor", cells: axes.map((a) => cell(a, false)) },
+          { label: "Step", unitLabel: "µm", cells: axes.map((a) => cell(a, true)) },
+        ] },
+      { type: "note", text: "Enter a factor or a step for each axis. Editing one clears the other on that axis." },
+      { type: "row", label: "Growth rate", controls: [{
+        kind: "num", path: "mesh.growth_rate", value: m.growth_rate,
+        hint: "refinement transition gradient; 1 = hard step",
+        onSet: (v) => commit("growth_rate", py(v)),
+      }] },
     ],
   }] };
 }

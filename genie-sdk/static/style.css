@@ -214,6 +214,11 @@ button:not(:disabled):active,.tool-btn:not(:disabled):active,.tb-btn:not(:disabl
   transition: color var(--dur-base), background-color var(--dur-base),
               border-color var(--dur-base);
 }
+#sdk-update { background: transparent; cursor: pointer; white-space: nowrap; }
+#sdk-update.available { color: var(--accent-2); background: var(--bg-active); font-weight: 600; }
+#sdk-update:disabled { cursor: wait; }
+#v2-view-login #sdk-update { margin-right: auto; align-self: center; }
+body.auth-locked #v2-toasts { z-index: 10001; }
 /* 连接钮：26px 描边件 + 前置状态点。点色 = currentColor：
  * 未登录中性灰、已登录绿（.on）——一眼读出会话状态。 */
 .hdr-btn {

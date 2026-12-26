@@ -109,7 +109,8 @@ class TimeResult(_DataBase):
     """The ``.time`` axis gives electric step times in seconds.
 
     Use ``axes_of(result, comp)['time']`` for each component's sample times.
-    Magnetic fields precede the reference by half a solver step.
+    FDTD magnetic fields precede the reference by half a solver step.
+    DGTD samples both fields at the reference time.
     """
     def __init__(self, name: str, time: np.ndarray, fields: dict,
                  shape_hint=None, dims=None, coords=None, units=None,

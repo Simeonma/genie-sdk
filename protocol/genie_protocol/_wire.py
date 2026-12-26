@@ -1057,6 +1057,10 @@ def _axis_base(domain, a):
         return ("table", segs)
     return ("uniform", getattr(domain, f"d{a}"))
 
+def spacing_equal(a: float, b: float) -> bool:
+    """Allow a few rounding steps from unit conversions at any length scale."""
+    return math.isclose(a, b, rel_tol=4 * math.ulp(1.0), abs_tol=0.0)
+
 def _no_coarser(who, a, d, base, rng, base_desc, hint=""):
     kind, bv = base
     if kind == "uniform":
@@ -1064,7 +1068,7 @@ def _no_coarser(who, a, d, base, rng, base_desc, hint=""):
     else:
         covered = [s.d for s in bv if s.lo < rng[1] and rng[0] < s.hi]
         limit = min(covered) if covered else None
-    if limit is None or d <= limit:
+    if limit is None or d <= limit or spacing_equal(d, limit):
         return
     if kind == "uniform":
         what = (f"{base_desc} d{a}={limit:.6g} — a mesh refines its box, "
@@ -1081,6 +1085,14 @@ class _TimeDomainConfig(_StrictModel):
     source: list[SourceSpec] = Field(default_factory=list)
     monitor: list[MonitorSpec] = Field(default_factory=list)
     port: list[PortSpec] = Field(default_factory=list)
+
+    def with_spacing_tables(self, tables):
+        """Replace all base axes and validate local steps against the new grid."""
+        data = self.model_dump()
+        for a in "xyz":
+            data["domain"][f"d{a}"] = None
+            data["domain"][f"{a}_spacing"] = tables[a]
+        return type(self).model_validate(data)
 
     @model_validator(mode="after")
     def _check(self):
@@ -1129,6 +1141,8 @@ class _TimeDomainConfig(_StrictModel):
 
 class FdtdConfigSpec(_TimeDomainConfig):
     """Finite-difference time-domain solver on a Yee grid."""
+    ppw: Optional[int] = Field(default=None, strict=True, gt=0,
+                               description="Target cells per material wavelength for automatic meshing.")
 
 
 class DgtdConfigSpec(_TimeDomainConfig):
@@ -1500,4 +1514,6 @@ class SimConfig(_StrictModel):
             raise ValueError(
                 f"run.plan is a time-domain kernel planner mode — the "
                 f"{solver} planner copy is not migrated yet (LEDGER L-62)")
+        if self.run.plan and solver == "fdtd" and self.config.ppw is None:
+            raise ValueError("config.ppw is required for automatic FDTD meshing")
         return self

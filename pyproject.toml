@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "genie-sdk"
-version = "2.1.1a6"
+version = "2.1.1a7"
 description = "GENIE SDK v2 — build photonic FDTD simulations in Python, submit them to cloud GPUs, and keep results plus custom post_analyze in one portable .gensim document; local Studio included"
 # PEP 639 SPDX form requires setuptools>=77; LICENSE ships with the repo and the wheel.
 license = "Apache-2.0"
@@ -19,6 +19,7 @@ dependencies = [
     # environment, and install order would silently decide which copy wins
     # (2026-11-11 V100 incident; genie_protocol.__init__ now refuses that).
     "pydantic>=2,<3",
+    "packaging>=21",  # Studio compares published versions including alpha releases.
     "numpy>=1.24",
     # Result reading (genie-results-h5: the SimData behind results()/post_analyze)
     "h5py>=3.0",

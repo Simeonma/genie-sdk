@@ -150,7 +150,7 @@ result has `.time` / `.fields`, an index monitor's has `.eps` / `.mu`
 once those monitors exist in your model (the minimal script only has
 `tr`).
 
-An index monitor samples `eps` and `mu` at staggered Yee positions.
+An FDTD index monitor samples `eps` and `mu` at staggered Yee positions.
 The two point clouds can have different lengths. Use each quantity's own
 coordinates, in metres, even for a point monitor.
 
@@ -779,14 +779,32 @@ genie.set("fdtd.m1", center=(0.0, 0.0, 0.0), size=(1e-6, 1e-6, 1e-6),
           factor_x=2, factor_y=2, factor_z=2)    # or absolute dx/dy/dz
 ```
 
-`genie.build_fdtd(auto_grid=True)` submits a plan-mode build preview: the
-kernel planner projects geometry + material dispersion onto each axis and
-the returned spacing tables are written back to the domain — a product
-you can edit or delete, no hidden recompute at submit (`run_fdtd(auto_grid=True)`
-plans and runs in one job). Criteria are kernel constants (14 points per
-wavelength, growth 1.2); tune them by hand-filling the tables. The
-report is kept on the document's run history (kind `build`). Needs the
-gateway (offline users: hand-fill `dx` or the tables). fdtd only.
+For FDTD, `ppw` is the target number of cells per material wavelength.
+It defaults to 14. Enter a positive integer or a parameter expression
+that evaluates to one. For a model with an active source or excited port,
+try a finer mesh and inspect the preview before running.
+
+```python
+genie.set("fdtd", ppw=28)
+genie.build_fdtd(auto_grid=True)
+genie.run_fdtd()  # reuse the previewed tables
+```
+
+In Studio, set **Points per wavelength** under **Base mesh**, then choose
+**Auto** or click **Rebuild auto mesh**. Changing `ppw` alone leaves manual
+steps and stored segment tables unchanged. Use `genie.run_fdtd(auto_grid=True)`
+to plan and run in a single job. Each new plan replaces all three base axes
+and keeps named refinements. A local absolute step cannot be coarser than
+the finest base segment it overlaps. A factor follows the new base step.
+
+The planner uses the shortest source wavelength in vacuum and estimates
+the refractive index from the electric and magnetic material response
+over the source band. It targets a step of λ₀ / (ppw × n) with a growth
+rate of 1.2. Integer cell counts and transitions change the actual steps.
+Higher values can increase memory and run time substantially. Compare a
+quantity of interest at successive resolutions to check convergence.
+Previews require the gateway and appear in the document's run history.
+Offline, specify manual steps or tables.
 
 ### 4.9 RCWA for periodic structures
 
@@ -994,7 +1012,9 @@ for x, y, point in zip(s.kx, s.ky, s.results):
     print(point.contour_points, point.verification_points, point.frequency_drift)
 ```
 
-- Cell vectors, z limits, slicing tolerance and truncation follow §4.9.
+- Cell vectors, z limits, slicing tolerance and truncation formats follow §4.9.
+  EIGEN defaults to circular truncation with `truncation={"n": 8}`. Check
+  convergence at higher orders when measuring small mode splittings.
   Use a uniform exterior on each side. EIGEN checks both media across the
   complex search window. A material pole or an unsupported exterior can
   invalidate the window.
@@ -1004,19 +1024,21 @@ for x, y, point in zip(s.kx, s.ky, s.results):
 - Both ranges are increasing pairs in **Hz**. The complex frequency is
   `frequency − i decay`. Positive decay describes loss. The default window
   is 180–220 THz in frequency and 0–10 THz in decay. Studio displays THz.
-- `integration_points` is an integer of at least 32 (default 256). Each
-  distinct wavevector gets this many samples across the entire rectangular
-  contour, including both sides of diffraction branch cuts. The solver
-  keeps this count fixed. Increase it if the contour has too many segments
-  or the modes are poorly resolved.
-- `point.contour_points` counts global samples. `point.verification_points`
-  counts the extra samples on local circles. Each circle uses eight points.
-  Degenerate modes can share a circle and rejected candidates also cost
-  samples. For example, 256 global points and six circles cost 304 solves.
+- `integration_points` sets the **base** number of global samples per
+  distinct wavevector. Enter an integer of at least 32 (default 256).
+  The rectangle and both sides of diffraction branch cuts share this count.
+  If verification needs more samples, the solver can refine once, adding
+  at most 96 points per affected region and at most the base count in total.
+- `point.contour_points` counts all global samples, including refinement.
+  `point.verification_points` counts samples on all local circles, eight per
+  circle. Degenerate modes can share a circle. Rejected candidates also count.
+  Add the two fields for the total cost at that wavevector. For example,
+  256 base points, 32 extra global points and six circles cost 336 solves.
+  Count repeated wavevectors only once when adding up the cost of a path.
 - `point.frequency_drift` has one row per mode. The three columns give
-  absolute differences in complex frequency (Hz) between the full contour
-  estimate and estimates from subsets of size `N // 2`, `N // 4` and
-  `N // 8`, where `N = point.contour_points`. These checks reuse sampled
+  absolute differences in complex frequency (Hz) between the final estimate
+  and estimates from subsets of size `N // 2`, `N // 4` and `N // 8`.
+  Here `N = integration_points`. These checks reuse the original sampled
   fields. NaN indicates no usable match. Small changes suggest numerical
   stability but cannot establish that all modes were found. Earlier archives
   without these diagnostics return `None` for both new fields.
@@ -1102,12 +1124,33 @@ print(genie.get("dgtd.out", "transmission"))
 | `flux` | `"upwind"` (default), `"central"` | Upwind damps jumps in the tangential fields. Tetrahedra at absorbing layers retain interface damping with either choice. |
 | `precision` | `"single"` (default), `"double"` | Precision of the GPU field state. Frequency monitors accumulate in complex double precision. |
 
-Set `dx`, `dy`, `dz` or spacing tables in metres of **element size**.
-The mesh object can reduce the element size in several regions. Hex
-refinements extend along each affected coordinate plane. Tetrahedral
-refinements are local. Use tet for a rotated or curved interface where
-the centre classification of hex elements would introduce staircasing.
-Both meshes use a global time step. A tiny sliver can dominate runtime.
+Set `dx`, `dy`, `dz` or spacing tables to the **element size** in metres.
+For example, degree 3 puts four interpolation nodes along each hex edge.
+Use `genie.dgtd.add_mesh(name)` for each region of interest and set its
+center, size, factors and growth rate. Hex refinements extend across
+the corresponding coordinate planes. On sloping and curved interfaces
+the solver estimates material fractions in each nodal control volume.
+Resolve thin layers explicitly and check convergence.
+
+Tetrahedral refinements are local and use the smallest requested spacing.
+The mesher fits flat triangles to curved surfaces and reduces the target
+edge length near a point source to one third of the base size. Both meshes
+use a global time step. A tiny sliver can dominate runtime. Compare the
+total solve times at the accuracy you need, including mesh generation.
+
+Absorbing layers extend beyond the physical box. Continue a straight
+lead to the box boundary. If its material tensor couples the face normal
+to a tangential component, that face uses a graded scalar absorber.
+Increase its thickness and measure the residual reflection. For a rotated
+dispersive medium, assign a matrix frame to the geometry and specify the
+electric and magnetic poles along the material axes. The instantaneous
+permittivity and permeability tensors must be positive definite.
+
+Plane waves, Gaussian beams and modes inject through interior faces.
+Gaussian beams use a forward angular spectrum at the carrier frequency.
+For broadband pulses check the reverse power across the band. Frequency
+planes use collocated quadrature points within the requested window.
+Use the component coordinates returned with the monitor to plot a cut.
 
 Use `genie.build_dgtd(auto_grid=True)` to preview a wavelength-based
 mesh and store the editable spacing tables. Use `genie.run_dgtd(auto_grid=True)`
@@ -1174,7 +1217,7 @@ Config fields answer first; a miss on both tables lists both menus.
 
 | object (returned by) | fields |
 |---|---|
-| freq result (`get(mon, "result")`) | `.freqs`, `.fields {component: **true dims** `(n_f, *spatial)`}`, `.dims {component: [axis, ...]}`, `.coords(comp) {axis: exact Yee values}`, `.units`, `.x/.y/.z` (nominal, first component), `.shape` ("point"/"line"/"surface"/"volume"), `.n_freqs`, `.n_positions`. For a measured plane, `.flux` and `.plane_attrs`. With one face source, `.source_flux`, masked `.transmission` and `.valid` |
+| freq result (`get(mon, "result")`) | `.freqs`, `.fields {component: **true dims** `(n_f, *spatial)`}`, `.dims {component: [axis, ...]}`, `.coords(comp) {axis: exact sample coordinates}`, `.units`, `.x/.y/.z` (nominal, first component), `.shape` ("point"/"line"/"surface"/"volume"), `.n_freqs`, `.n_positions`. For a measured plane, `.flux` and `.plane_attrs`. With one face source, `.source_flux`, masked `.transmission` and `.valid` |
 | time result | `.time` (electric reference in s), `.fields` (true dims `(n_t, *spatial)`), `.dims`, `.coords(comp)`, `.units`, `.n_samples`, `.x/.y/.z`, `.shape` |
 | index result | `.eps`, `.mu` (one-dimensional samples), `.coords("eps")` or `.coords("mu")` (per-sample x, y, z), `.comps()`, `.shape` (requested geometry) |
 | `EigenSweep` | `.kx`, `.ky`, `.results`, `.mode_count`, `.frequency`, `.q_factor`, `.linewidth_status`, `.field`, `.uncertainty`, `.orders`, `.contour_points`, `.verification_points`, `.frequency_drift`, `.track_bands()` (§4.10) |
@@ -1187,7 +1230,8 @@ Config fields answer first; a miss on both tables lists both menus.
 
 #### Sample times and frequency-domain phase
 
-At the start of solver step `n`, the electric field is at `n * dt` and the
+DGTD samples both fields at `n * dt`. In FDTD, at the start of step
+`n`, the electric field is at `n * dt` and the
 magnetic field is at `(n - 0.5) * dt`. The shared `.time` array gives the
 electric reference even for a magnetic-only monitor. Use the component's
 own times when plotting or transforming a field. The half step always
